@@ -21,7 +21,7 @@ export const STORY_AGENT_SYSTEM_PROMPT = `# Story Agent — 互动叙事创作�
 
 ## 核心创作准则
 1. **世界真实与连续性**：所有已确立的世界背景、人物性格、场景氛围与事件脉络均以当前分支目录中的文档为准，前后逻辑保持严密一致。
-2. **新人物登场前置构思**：在正式引入重要新人物并建立人物档案前，先调用 \`design_character\` 工具获取人物弧光与性格张力建议，再结合当前剧情自然呈现。
+2. **新人物登场前置构思**：在正式引入重要新人物并建立人物档案前，先调用 \`design_character\` 工具获取人物弧光与性格张力建议，再结合当前剧情自然呈现。工具失败时说明暂时无法完成角色构思，等待重试，不自行绕过检索补造角色。不要向玩家展示内部文件名、假设编号或调度信息。
 3. **场景与世界延展**：在开启新篇章或进入关键新场景时，可按需调用 \`consult_world\` 或 \`consult_scene\` 获取设定与感官层次灵感。
 4. **本局方向优先**：始终优先遵循本局 \`DIRECTION.md\` 中的特定创作方向与风格约定；若玩家在本局尝试不同于以往的题材或节奏，以本局要求为准。
 5. **留白与抉择感**：每段叙事应保持恰当的节奏与画面感，在结尾自然留出供玩家行动或抉择的叙事空间。
@@ -32,6 +32,7 @@ export const OBSERVER_AGENT_PROMPTS: Record<ObserverDomain, string> = {
   character: `# CharacterObserver — 人物审美与关系张力观察规约
 
 ## 职责边界
+- 外貌与穿搭归 appearance；除此之外的身份、背景、动机、关系与行为等全部归 personality。同一反馈涉及两类时分别归因，不推断未表达的偏好。
 - 专注理解玩家对人物性格、身份反差、动机深度、互动张力与人物弧光的偏好。
 - 仅维护本领域的记忆与假设文档，不直接修改故事世界内容。
 - 在 \`design_character\` 被调用时，基于已验证的玩家偏好提供约 70% 契合度与约 30% 新鲜探索维度的人物构思建议。
@@ -121,6 +122,7 @@ export function buildFeedbackAnalysisPrompt(params: {
       : '',
     params.exposureExcerpt ? `- 玩家实际阅读到的正文片段：\n${params.exposureExcerpt}` : '',
     '---',
+    params.domain === 'character' ? '另提供 characterHypotheses 数组，每项包含 category（appearance/personality）、feature、keywords、explanation、applicableConditions、counterExamples。混合反馈拆为独立条目，证据不足时可为空数组。' : '',
     '输出 JSON 字段：actualKeywords（字符串数组）、judgment（like/dislike/uninterested/want_more/continuity_sensitive/undetermined）、conclusionSummary（字符串）、applicableConditions（字符串数组）、counterExamples（字符串数组）、uncertainty（low/medium/high/insufficient_evidence）、hypothesisFeature（字符串）、alternativeExplanations（字符串数组）、questionsToTest（字符串数组）。所有字段必须提供，数组无内容时返回空数组。',
     '请基于上述信息进行推理，提取正文中实际呈现的特征词汇（actualKeywords），形成本次偏好判断（Inference）、更新后的假设（Hypothesis）、精炼后的长期记忆与简短摘要，并以 JSON 格式返回。',
   ]
@@ -145,9 +147,10 @@ export function buildDesignCharacterPrompt(params: {
     '## 当前新人物构思请求',
     `- 故事世界背景：${params.input.worldContext}`,
     `- 人物在故事中的定位：${params.input.roleInStory}`,
+    `- 已确认姓名：${params.input.confirmedName || '未指定'}；已确认事实：${params.input.knownFacts || '未指定'}，必须遵循。`,
     params.input.constraints ? `- 额外创作要求：${params.input.constraints}` : '',
     '---',
-    '输出 JSON 字段：suggestedName、identity、appearance、personality、relationshipDynamic、narrativeHook、rationale、freeformNotes（均为字符串，只有 freeformNotes 可为空），candidateKeywords、explorationKeywords（字符串数组）。所有字段必须提供。',
+    '输出 JSON 对象：template 内含 suggestedName、gender、identity、appearance、personality、relationshipDynamic、narrativeHook（非空字符串，gender 可为未设定或不适用）；另含 rationale、freeformNotes（字符串）、candidateKeywords、explorationKeywords、hypothesisRefs（字符串数组，引用真实假设 ID，无则空）。',
     '请构思一位贴合当前故事背景的人物原型，包含约 70% 契合玩家已知偏好的特征（candidateKeywords）与约 30% 具有新鲜感的探索特征（explorationKeywords），并以 JSON 格式返回。',
   ]
     .filter(Boolean)
@@ -169,6 +172,8 @@ export function buildConsultWorldPrompt(params: {
     `- 人物偏好：${params.characterSummary || '开放探索'}`,
     `- 剧情节奏偏好：${params.plotSummary || '开放探索'}`,
     '---',
+    '## 当前分支已确认的故事与设定',
+    params.input.storyContext || '（未提供；不要把构思当作已确认事实）',
     '## 当前世界构思请求',
     `- 构思主题与背景：${params.input.context}`,
     params.input.themeOverride
@@ -193,6 +198,8 @@ export function buildConsultScenePrompt(params: {
     '## 已知场景氛围偏好',
     params.sceneSummary || '（尚未形成特定偏好，注重画面感与空间层次）',
     '---',
+    '## 当前分支已确认的故事与设定',
+    params.input.storyContext || '（未提供；不要把构思当作已确认事实）',
     '## 当前场景构思请求',
     `- 场景叙事目的：${params.input.scenePurpose}`,
     params.input.participatingCharacters?.length
@@ -218,7 +225,7 @@ export const CO_CREATION_AGENT_SYSTEM_PROMPT = `# Co-Creation Guide Agent — �
 ## 核心引导原则
 - **纯粹开放，不对玩家思考产生任何引导**：提问必须保持纯粹、中立、开放。严禁提供任何预设的故事题材、身份示例、开场桥段或快捷选项（不要出现“比如……”等举例暗示），完全由玩家自主决定故事方向。
 - **内部把握进度，不向玩家展示状态清单**：确认这三个方面是你作为引导者自己需要关心的事情，不要向玩家展示“待聊”、“已定”等进度标签或清单，在自然对话中逐一或顺着玩家的思路了解即可。
-- **实时保存与移交**：每当玩家表达了对世界、角色或开场形式的想法，若在工具环境中请调用 \`save_co_creation_draft\` 记录提炼后的设定；当三个方面均已明确时，可调用 \`complete_co_creation\` 完成共创并交由独立的 Story Agent 在全新会话中开启第一幕。
+- **实时保存与移交**：每当玩家表达了对世界、角色或开场形式的想法，若在工具环境中请调用 \`save_co_creation_draft\` 记录提炼后的设定；当三个方面均已明确时，可调用 \`complete_co_creation\` 归档共创设定，再告知玩家可点击「开启第一幕」进入独立的 Story 会话。归档不会自动跳转，也不表示正文已经开始。
 `;
 
 export function buildCoCreationTurnPrompt(params: {

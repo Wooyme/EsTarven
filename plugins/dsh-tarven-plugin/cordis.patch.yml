@@ -1,0 +1,34 @@
+- insert:
+    - id: tarven-character-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-character
+        name: 角色设计
+        description: 根据故事情境与阅读偏好检索灵感并设计原创人物
+        plugins:
+          - id: tarven-character-agent
+            name: dsh-tarven-plugin/character-agent
+    - id: tarven-world-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-world
+        name: 世界构思
+        description: 依据当前故事与阅读偏好提供世界构思建议
+        plugins:
+          - id: tarven-world-agent
+            name: dsh-tarven-plugin/consultation-agent
+            config:
+              domain: world
+    - id: tarven-scene-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-scene
+        name: 场景构思
+        description: 依据当前故事与阅读偏好提供场景构思建议
+        plugins:
+          - id: tarven-scene-agent
+            name: dsh-tarven-plugin/consultation-agent
+            config:
+              domain: scene
+    - id: dsh-tarven-plugin
+      name: dsh-tarven-plugin

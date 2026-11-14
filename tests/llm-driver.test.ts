@@ -13,16 +13,8 @@ const cases = [
         continueSeeingRating: 'high', freeText: '希望继续看到对手戏' },
     }),
     response: { actualKeywords: ['对手戏'], judgment: 'undetermined', conclusionSummary: '需要更多证据',
-      applicableConditions: [], counterExamples: [], uncertainty: 'high', hypothesisFeature: '对手戏',
+      applicableConditions: [], counterExamples: [], uncertainty: 'high', hypothesisFeature: '对手戏', characterHypotheses: [],
       alternativeExplanations: [], questionsToTest: [] },
-  },
-  {
-    name: 'character', json: true,
-    run: () => driver.designCharacter({ agentPrompt: '', summaryMd: '', hypothesesMd: '',
-      input: { worldContext: '世界', roleInStory: '角色' } }),
-    response: { suggestedName: '角色甲', identity: '旅人', appearance: '灰衣', personality: '谨慎',
-      relationshipDynamic: '同行', narrativeHook: '失踪信件', candidateKeywords: ['谨慎'],
-      explorationKeywords: [], rationale: '符合当前情境', freeformNotes: '' },
   },
   {
     name: 'world', json: true,

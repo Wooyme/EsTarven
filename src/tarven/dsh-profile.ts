@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import os from 'node:os';
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 
 export function resolveDshProfile(projectRoot: string, env: NodeJS.ProcessEnv = process.env) {
@@ -12,6 +13,7 @@ export function resolveDshProfile(projectRoot: string, env: NodeJS.ProcessEnv = 
   const profileDir = path.join(homeDir, 'profiles', profileName);
   return {
     rootDir,
+    personaCapsDirectory: path.resolve(rootDir, (env.TARVEN_PERSONA_CAPS_DIR?.trim() || '../AniGamePersonaCaps').replace(/^~(?=\/|$)/, os.homedir())),
     homeDir,
     profileName,
     profileDir,
@@ -84,6 +86,6 @@ export function setupDshProfile(paths: DshProfilePaths): void {
     { id: 'storage-json', config: { root: storagesDir } },
     { id: 'session-persistence-jsonl', config: { root: sessionsDir } },
     { id: 'working-directory', config: { defaultDirectory: workspaceDir } },
-    { id: 'dsh-tarven-plugin', config: { workspaceDirectory: workspaceDir } },
+    { id: 'dsh-tarven-plugin', config: { workspaceDirectory: workspaceDir, personaCapsDirectory: paths.personaCapsDirectory } },
   ]);
 }

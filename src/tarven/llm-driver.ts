@@ -1,9 +1,9 @@
 /**
  * Tarven — Prompt-Driven LLM Execution Driver
  *
- * Executes all Observer reasoning, active tool consultations, independent Co-Creation Agent turns,
- * and Story Agent narrative generation through DeepSeek API (deepseek-chat)
- * with zero regex or hardcoded keyword tables.
+ * Direct DeepSeek execution for feedback and standalone runtime paths, plus shared
+ * result validation. The native plugin injects DSH runners for active consultations.
+ * No regex or hardcoded keyword tables.
  */
 
 import type {
@@ -24,7 +24,6 @@ import {
   buildCoCreationTurnPrompt,
   buildConsultScenePrompt,
   buildConsultWorldPrompt,
-  buildDesignCharacterPrompt,
   buildFeedbackAnalysisPrompt,
   buildStoryTurnPrompt,
 } from './prompts.ts';
@@ -37,6 +36,14 @@ export interface FeedbackAnalysisResult {
   counterExamples: string[];
   uncertainty: InferencePayload['uncertainty'];
   hypothesisFeature: string;
+  characterHypotheses?: Array<{
+    category: 'appearance' | 'personality';
+    feature: string;
+    keywords: string[];
+    explanation: string;
+    applicableConditions: string[];
+    counterExamples: string[];
+  }>;
   alternativeExplanations: string[];
   questionsToTest: string[];
   crossDomainHints: CrossDomainHint[];
@@ -226,6 +233,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
       counterExamples: readStrings(data, 'counterExamples'),
       uncertainty: readEnum(data, 'uncertainty', ['low', 'medium', 'high', 'insufficient_evidence']),
       hypothesisFeature: readString(data, 'hypothesisFeature'),
+      ...(params.domain === 'character' ? { characterHypotheses: readCharacterHypotheses(data.characterHypotheses) } : {}),
       alternativeExplanations: readStrings(data, 'alternativeExplanations'),
       questionsToTest: readStrings(data, 'questionsToTest'),
       crossDomainHints: [],
@@ -238,23 +246,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     hypothesesMd: string;
     input: DesignCharacterInput;
   }): Promise<Omit<DesignCharacterOutput, 'toolCallId' | 'exposureId'>> {
-    const prompt = buildDesignCharacterPrompt(params);
-    const data = await callDeepSeekJson(prompt, 12000);
-    return {
-      template: {
-        suggestedName: readString(data, 'suggestedName'),
-        identity: readString(data, 'identity'),
-        appearance: readString(data, 'appearance'),
-        personality: readString(data, 'personality'),
-        relationshipDynamic: readString(data, 'relationshipDynamic'),
-        narrativeHook: readString(data, 'narrativeHook'),
-      },
-      candidateKeywords: readStrings(data, 'candidateKeywords'),
-      explorationKeywords: readStrings(data, 'explorationKeywords'),
-      rationale: readString(data, 'rationale'),
-      hypothesisRefs: [],
-      freeformNotes: readString(data, 'freeformNotes', true),
-    };
+    throw new Error('角色设计需要注入 DSH CharacterDesignRunner');
   }
 
   async consultWorld(params: {
@@ -266,47 +258,11 @@ export class PromptDrivenLlmDriver implements LlmDriver {
   }): Promise<Omit<ConsultWorldOutput, 'toolCallId'>> {
     const prompt = buildConsultWorldPrompt(params);
     const data = await callDeepSeekJson(prompt, 12000);
-    if (!Array.isArray(data.proposals) || data.proposals.length === 0) {
-      throw new Error('DeepSeek 未返回世界构思提案');
-    }
-    return {
-      proposals: data.proposals.map((value) => {
-        const proposal = readObject(value);
-        return {
-          id: readString(proposal, 'id'),
-          title: readString(proposal, 'title'),
-          genre: readString(proposal, 'genre'),
-          coreConflict: readString(proposal, 'coreConflict'),
-          openingHook: readString(proposal, 'openingHook'),
-          matchedKeywords: readStrings(proposal, 'matchedKeywords'),
-          explorationElement: readString(proposal, 'explorationElement'),
-        };
-      }),
-      rationale: readString(data, 'rationale'),
-      hypothesisRefs: [],
-      freeformNotes: readString(data, 'freeformNotes', true),
-    };
+    return parseWorldConsultation(data);
   }
 
-  async consultScene(params: {
-    agentPrompt: string;
-    sceneSummary: string;
-    input: ConsultSceneInput;
-  }): Promise<Omit<ConsultSceneOutput, 'toolCallId'>> {
-    const prompt = buildConsultScenePrompt(params);
-    const data = await callDeepSeekJson(prompt, 12000);
-    return {
-      sceneTemplate: {
-        suggestedLocation: readString(data, 'suggestedLocation'),
-        atmosphere: readString(data, 'atmosphere'),
-        sensoryDetails: readStrings(data, 'sensoryDetails'),
-        stagingDynamic: readString(data, 'stagingDynamic'),
-      },
-      candidateKeywords: readStrings(data, 'candidateKeywords'),
-      rationale: readString(data, 'rationale'),
-      hypothesisRefs: [],
-      freeformNotes: readString(data, 'freeformNotes', true),
-    };
+  async consultScene(params: Parameters<LlmDriver['consultScene']>[0]): Promise<Omit<ConsultSceneOutput, 'toolCallId'>> {
+    return parseSceneConsultation(await callDeepSeekJson(buildConsultScenePrompt(params), 12000));
   }
 
   async runCoCreationTurn(params: {
@@ -367,4 +323,84 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     const prompt = buildStoryTurnPrompt(params);
     return callDeepSeekCompletion({ prompt, timeoutMs: 22000 });
   }
+}
+
+export function readCharacterHypotheses(value: unknown) {
+  if (!Array.isArray(value)) throw new Error('缺少分类人物假设');
+  return value.map(item => {
+    const data = readObject(item);
+    return {
+      category: readEnum(data, 'category', ['appearance', 'personality']),
+      feature: readString(data, 'feature'),
+      keywords: readStrings(data, 'keywords'),
+      explanation: readString(data, 'explanation'),
+      applicableConditions: readStrings(data, 'applicableConditions'),
+      counterExamples: readStrings(data, 'counterExamples'),
+    };
+  });
+}
+
+export function parseCharacterDesign(value: unknown): Omit<DesignCharacterOutput, 'toolCallId' | 'exposureId'> {
+  const data = readObject(value);
+  const template = readObject(data.template);
+  return {
+    template: {
+      suggestedName: readString(template, 'suggestedName'),
+      gender: readString(template, 'gender'),
+      identity: readString(template, 'identity'),
+      appearance: readString(template, 'appearance'),
+      personality: readString(template, 'personality'),
+      relationshipDynamic: readString(template, 'relationshipDynamic'),
+      narrativeHook: readString(template, 'narrativeHook'),
+    },
+    candidateKeywords: readStrings(data, 'candidateKeywords'),
+    explorationKeywords: readStrings(data, 'explorationKeywords'),
+    hypothesisRefs: readStrings(data, 'hypothesisRefs'),
+    rationale: readString(data, 'rationale'),
+    freeformNotes: readString(data, 'freeformNotes', true),
+  };
+}
+
+export type CharacterDesignRunner = (params: Parameters<LlmDriver['designCharacter']>[0]) => ReturnType<LlmDriver['designCharacter']>;
+
+export type ConsultationRunners = Pick<LlmDriver, 'consultWorld' | 'consultScene'>;
+
+export function parseWorldConsultation(value: unknown): Omit<ConsultWorldOutput, 'toolCallId'> {
+  const data = readObject(value);
+  if (!Array.isArray(data.proposals) || data.proposals.length === 0) {
+    throw new Error('DeepSeek 未返回世界构思提案');
+  }
+  return {
+    proposals: data.proposals.map((value) => {
+      const proposal = readObject(value);
+      return {
+        id: readString(proposal, 'id'),
+        title: readString(proposal, 'title'),
+        genre: readString(proposal, 'genre'),
+        coreConflict: readString(proposal, 'coreConflict'),
+        openingHook: readString(proposal, 'openingHook'),
+        matchedKeywords: readStrings(proposal, 'matchedKeywords'),
+        explorationElement: readString(proposal, 'explorationElement'),
+      };
+    }),
+    rationale: readString(data, 'rationale'),
+    hypothesisRefs: [],
+    freeformNotes: readString(data, 'freeformNotes', true),
+  };
+}
+
+export function parseSceneConsultation(value: unknown): Omit<ConsultSceneOutput, 'toolCallId'> {
+  const data = readObject(value);
+  return {
+    sceneTemplate: {
+      suggestedLocation: readString(data, 'suggestedLocation'),
+      atmosphere: readString(data, 'atmosphere'),
+      sensoryDetails: readStrings(data, 'sensoryDetails'),
+      stagingDynamic: readString(data, 'stagingDynamic'),
+    },
+    candidateKeywords: readStrings(data, 'candidateKeywords'),
+    rationale: readString(data, 'rationale'),
+    hypothesisRefs: [],
+    freeformNotes: readString(data, 'freeformNotes', true),
+  };
 }

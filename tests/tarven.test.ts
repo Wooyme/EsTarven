@@ -737,7 +737,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.ok(agentsMd.includes('sidebar.panellist'));
 
     const clientPluginJs = fs.readFileSync(
-      path.resolve(process.cwd(), 'plugins/dsh-tarven-plugin/lib/client.js'),
+      path.resolve(process.cwd(), 'plugins/dsh-tarven-plugin/src/client.js'),
       'utf-8',
     );
     // Peer tabs registered on conversation.view
@@ -791,7 +791,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
     // Client plugin uses DSH sessions.create and uiWorkspace.openSession for new conversation creation
     const clientPluginJs = fs.readFileSync(
-      path.resolve(process.cwd(), 'plugins/dsh-tarven-plugin/lib/client.js'),
+      path.resolve(process.cwd(), 'plugins/dsh-tarven-plugin/src/client.js'),
       'utf-8',
     );
     assert.ok(clientPluginJs.includes("sessionsRef"));

@@ -2,7 +2,7 @@
 import type { LlmDriver } from '../../src/tarven/llm-driver.ts';
 
 export class FixtureLlmDriver implements LlmDriver {
-  async analyzeFeedback(params: Parameters<LlmDriver['analyzeFeedback']>[0]) {
+  async analyzeFeedback(params: Parameters<LlmDriver['analyzeFeedback']>[0]): ReturnType<LlmDriver['analyzeFeedback']> {
     const note = params.feedback.freeText || params.target.id;
     return {
       actualKeywords: [note],
@@ -13,6 +13,7 @@ export class FixtureLlmDriver implements LlmDriver {
       counterExamples: [],
       uncertainty: 'low' as const,
       hypothesisFeature: note,
+      characterHypotheses: [{ category: 'personality' as const, feature: note, keywords: [note], explanation: note, applicableConditions: [], counterExamples: [] }],
       alternativeExplanations: [],
       questionsToTest: [],
       crossDomainHints: [],
@@ -23,6 +24,7 @@ export class FixtureLlmDriver implements LlmDriver {
     return {
       template: {
         suggestedName: params.input.roleInStory,
+        gender: '未设定',
         identity: params.input.roleInStory,
         appearance: '测试人物外貌',
         personality: '测试人物性格',

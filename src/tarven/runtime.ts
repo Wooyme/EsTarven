@@ -19,7 +19,7 @@ import { ProtocolEventStore } from './protocol-store.ts';
 import { ObserverManager } from './observers.ts';
 import { WorldBranchManager, type EntityCard } from './git-world.ts';
 import { PromptContextAssembler, type PromptCacheMetrics } from './prompt-context.ts';
-import { PromptDrivenLlmDriver, type LlmDriver } from './llm-driver.ts';
+import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners } from './llm-driver.ts';
 import { CO_CREATION_AGENT_SYSTEM_PROMPT, STORY_AGENT_SYSTEM_PROMPT } from './prompts.ts';
 
 export interface StoryTurnExecutionResult {
@@ -53,6 +53,8 @@ export class TarvenRuntime {
       maxTurnsPerSession?: number;
       maxContextBytes?: number;
       llmDriver?: LlmDriver;
+      characterDesignRunner?: CharacterDesignRunner;
+      consultationRunners?: ConsultationRunners;
     },
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
@@ -63,6 +65,9 @@ export class TarvenRuntime {
       maxTurnsPerSession: options?.maxTurnsPerSession ?? 5,
       maxContextBytes: options?.maxContextBytes ?? 16384,
       llmDriver: this.llmDriver,
+      characterDesignRunner: options?.characterDesignRunner,
+      consultationRunners: options?.consultationRunners,
+      onCharacterDesigned: (input, output) => this.world.persistCharacterDesign(input, output),
     });
     this.world = new WorldBranchManager(this.workspaceRoot, this.store, this.observers, this.llmDriver);
     this.promptContext = new PromptContextAssembler(this.observers, this.world);
@@ -147,7 +152,7 @@ export class TarvenRuntime {
     return { game };
   }
 
-  public getDshPromptBundle(gameId?: string) {
+  public getDshPromptBundle(gameId?: string, requestedBranchId?: string, sessionPhase?: 'co_creation' | 'playing') {
     let targetGameId = gameId || this.getActiveGameId();
     const games = this.world.listGames();
     if (!targetGameId || !games.some((g) => g.gameId === targetGameId)) {
@@ -162,7 +167,7 @@ export class TarvenRuntime {
     }
 
     const game = this.world.getGame(targetGameId);
-    if (game.phase === 'co_creation') {
+    if (sessionPhase === 'co_creation' || game.phase === 'co_creation') {
       const draftLines = [
         '## 当前新篇共创内部记录（仅供引导者内部参考，切勿向玩家展示“待聊/已定”清单）',
         `- 暂定标题：${game.title || ''}`,
@@ -181,20 +186,24 @@ export class TarvenRuntime {
         gameId: game.gameId,
         title: game.title,
         systemSectionText: CO_CREATION_AGENT_SYSTEM_PROMPT,
-        runtimeContextText: draftLines,
+        runtimeContextText: game.coCreation.confirmed
+          ? draftLines + '\n共创设定已经归档。请提示玩家进入独立的故事会话，不在本会话开始正文。'
+          : draftLines,
       };
     }
 
-    const worldFiles = this.world.readBranchWorldFiles(game.gameId, game.activeBranchId);
-    const trailing = this.promptContext.buildTrailingContext(game.gameId, game.activeBranchId);
+    const worldFiles = this.world.readBranchWorldFiles(game.gameId, requestedBranchId || game.activeBranchId);
+    const trailing = this.promptContext.buildTrailingContext(game.gameId, requestedBranchId || game.activeBranchId);
     const storyContext = [
-      `## 当前故事：《${game.title}》（分支：${game.activeBranchId}）`,
+      `## 当前故事：《${game.title}》（分支：${requestedBranchId || game.activeBranchId}）`,
       '### 世界设定 (WORLD.md)',
       worldFiles['WORLD.md'] || '（开放世界）',
       '### 本局创作方向 (DIRECTION.md)',
       worldFiles['DIRECTION.md'] || '（自然叙事）',
       '### 既往故事脉络 (STORY.md)',
       worldFiles['STORY.md'] || '（第一幕刚刚开启）',
+      '### 当前分支设定集',
+      this.world.listBranchEntityCards(game.gameId, requestedBranchId || game.activeBranchId).map(card => card.content).join('\n\n'),
       trailing.renderedText ? `\n${trailing.renderedText}` : '',
     ]
       .filter(Boolean)
@@ -211,6 +220,11 @@ export class TarvenRuntime {
 
   public recordNativeStoryTurn(input: {
     gameId?: string;
+    branchId?: string;
+    nativeTurn?: string;
+    sessionSeq?: number;
+    assistantMessageId?: string;
+    toolCallIds?: string[];
     playerInput: string;
     assistantText: string;
   }) {
@@ -219,11 +233,13 @@ export class TarvenRuntime {
     const game = this.world.getGame(targetGameId);
     if (game.phase !== 'playing') return null;
 
-    const branchId = game.activeBranchId;
+    const branchId = input.branchId || game.activeBranchId;
     const checkpoints = this.world.listCheckpoints(targetGameId, branchId);
     const lastTurnNumber = checkpoints.reduce((max, c) => Math.max(max, c.turnNumber), 0);
+    const existing = checkpoints.find(c => input.nativeTurn && c.nativeTurn === input.nativeTurn);
+    if (existing) return existing;
     const lastCp = checkpoints[checkpoints.length - 1];
-    if (lastCp && lastCp.assistantText.trim() === input.assistantText.trim()) {
+    if (!input.nativeTurn && lastCp && lastCp.assistantText.trim() === input.assistantText.trim()) {
       return lastCp;
     }
 
@@ -231,7 +247,7 @@ export class TarvenRuntime {
     const branchDir = this.world.getBranchDir(targetGameId, branchId);
     const worldFiles = this.world.readBranchWorldFiles(targetGameId, branchId);
     const existingStory = worldFiles['STORY.md'] || `# ${game.title}\n`;
-    const assistantMessageId = `msg-${targetGameId}-${branchId}-t${nextTurnNumber}`;
+    const assistantMessageId = input.assistantMessageId || `msg-${targetGameId}-${branchId}-t${nextTurnNumber}`;
 
     fs.writeFileSync(
       path.join(branchDir, 'STORY.md'),
@@ -252,10 +268,11 @@ export class TarvenRuntime {
       gameId: targetGameId,
       branchId,
       turnNumber: nextTurnNumber,
-      sessionSeq: nextTurnNumber,
+      sessionSeq: input.sessionSeq ?? nextTurnNumber,
+      nativeTurn: input.nativeTurn,
       assistantMessageId,
       assistantText: input.assistantText.trim(),
-      toolCallIds: [],
+      toolCallIds: input.toolCallIds ?? [],
     });
   }
 
@@ -473,6 +490,9 @@ export class TarvenRuntime {
         turnId,
         worldContext: game.title,
         roleInStory: charSpec.role,
+        entityId: charSpec.id,
+        confirmedName: charSpec.name,
+        knownFacts: charSpec.actualStoryParagraph || charSpec.narrativeNeed,
         constraints: charSpec.constraints,
       });
       invokedTools.push('design_character');
@@ -515,27 +535,6 @@ export class TarvenRuntime {
           id: charSpec.id,
           version: snapshotId,
         },
-      });
-
-      const charTargetPath = path.join(branchDir, 'characters', `${charSpec.id}.md`);
-      assertFilePermission(this.workspaceRoot, storyActor, charTargetPath, 'write');
-      const charContent = [
-        `# ${charSpec.name}`,
-        '',
-        `- 定位：${charSpec.role}`,
-        '',
-        storyParagraph,
-        '',
-      ].join('\n');
-      fs.writeFileSync(charTargetPath, charContent, 'utf-8');
-      this.world.upsertEntityCardRecord(gameId, branchId, {
-        id: charSpec.id,
-        name: charSpec.name,
-        type: 'character',
-        filePath: `characters/${charSpec.id}.md`,
-        summary: `${charSpec.role} — ${charSpec.narrativeNeed}`,
-        keywords: designRes.candidateKeywords,
-        content: charContent,
       });
 
       toolOutputs.push(storyParagraph);
@@ -685,7 +684,7 @@ export class TarvenRuntime {
     return { feedbackEnvelope: fbEnv, observerResult };
   }
 
-  public getDashboardState(gameId?: string) {
+  public getDashboardState(gameId?: string, requestedBranchId?: string) {
     const games = this.world.listGames();
     const targetGameId = gameId || this.getActiveGameId();
     const playerId = this.defaultPlayerId;
@@ -725,7 +724,8 @@ export class TarvenRuntime {
       };
     }
 
-    const game = this.world.getGame(targetGameId);
+    const storedGame = this.world.getGame(targetGameId);
+    const game = { ...storedGame, activeBranchId: requestedBranchId || storedGame.activeBranchId };
     const branches = this.world.listBranches(targetGameId);
     const activeBranch = this.world.getBranchMeta(targetGameId, game.activeBranchId);
     const checkpoints = this.world.listCheckpoints(targetGameId, game.activeBranchId);

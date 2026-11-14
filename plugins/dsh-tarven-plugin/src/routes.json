@@ -1,0 +1,12 @@
+{
+  "/feedback": "feedback",
+  "/entities/upsert": "entitiesUpsert",
+  "/rollback": "rollback",
+  "/branches/switch": "branchesSwitch",
+  "/preference-correction": "preferenceCorrection",
+  "/games/co-create/start": "gamesCoCreateStart",
+  "/games/co-create/draft": "gamesCoCreateDraft",
+  "/state": "state",
+  "/bind": "bind",
+  "/games/confirm-co-creation": "gamesConfirmCoCreation"
+}

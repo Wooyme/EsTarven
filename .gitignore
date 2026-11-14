@@ -6,4 +6,4 @@ coverage/
 .env*
 !.env.example
 .idea/
-plugins/
+plugins/*/lib/

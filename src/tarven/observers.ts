@@ -32,7 +32,7 @@ import {
 import { assertFilePermission } from './permissions.ts';
 import { ProtocolEventStore } from './protocol-store.ts';
 import { OBSERVER_AGENT_PROMPTS } from './prompts.ts';
-import { PromptDrivenLlmDriver, type LlmDriver } from './llm-driver.ts';
+import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners } from './llm-driver.ts';
 
 export class ObserverManager {
   private readonly domainQueues = new Map<string, Promise<unknown>>();
@@ -46,6 +46,9 @@ export class ObserverManager {
       maxTurnsPerSession?: number;
       maxContextBytes?: number;
       llmDriver?: LlmDriver;
+      characterDesignRunner?: CharacterDesignRunner;
+      consultationRunners?: ConsultationRunners;
+      onCharacterDesigned?: (input: DesignCharacterInput, output: DesignCharacterOutput) => void;
     } = {},
   ) {
     this.llmDriver = options.llmDriver ?? new PromptDrivenLlmDriver();
@@ -124,7 +127,7 @@ export class ObserverManager {
     if (items.length === 0) return '';
     const lines = [`# ${domain.toUpperCase()} 待验证偏好假设\n`];
     for (const item of items) {
-      lines.push(`## [${item.hypothesisId}] ${item.feature} (${item.status})`);
+      lines.push(`## ${item.category === 'appearance' ? '外貌' : item.category === 'personality' ? '性格' : ''} [${item.hypothesisId}] ${item.feature} (${item.status})`);
       lines.push(`- **特征**：${item.keywords.join('、')}`);
       lines.push(`- **假设说明**：${item.explanation}`);
       lines.push(`- **适用条件**：${item.applicableConditions.join('；')}`);
@@ -215,14 +218,12 @@ export class ObserverManager {
     const key = `${playerId}:${domain}`;
     const prev = this.domainQueues.get(key) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
-    this.domainQueues.set(
-      key,
-      next.finally(() => {
-        if (this.domainQueues.get(key) === next) {
-          this.domainQueues.delete(key);
-        }
-      }),
-    );
+    // Keep a settled queue tail; callers receive the original rejection below.
+    // A detached rejecting finally() promise would crash the native host.
+    const tail = next.then(() => {}, () => {}).then(() => {
+      if (this.domainQueues.get(key) === tail) this.domainQueues.delete(key);
+    });
+    this.domainQueues.set(key, tail);
     return next;
   }
 
@@ -413,7 +414,7 @@ export class ObserverManager {
       const files = this.readObserverFiles(playerId, domain);
       const analysis = await this.llmDriver.analyzeFeedback({
         domain,
-        agentPrompt: files.agentMd,
+        agentPrompt: files.agentMd + '\n' + OBSERVER_AGENT_PROMPTS[domain],
         currentMemory: files.memoryMd,
         currentHypotheses: files.hypothesesMd,
         currentSummary: files.summaryMd,
@@ -458,29 +459,36 @@ export class ObserverManager {
         },
       });
 
-      const hypId = `hyp-${domain}-${crypto.randomUUID().slice(0, 6)}`;
-      const newHypothesis: HypothesisPayload = {
-        hypothesisId: hypId,
-        feature: analysis.hypothesisFeature,
-        keywords: analysis.actualKeywords,
-        explanation: analysis.conclusionSummary,
-        applicableConditions: analysis.applicableConditions,
-        counterExamples: analysis.counterExamples,
-        evidenceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
-        alternativeExplanations: analysis.alternativeExplanations,
-        questionsToTest: analysis.questionsToTest,
-        status: 'revised',
-      };
-      this.eventStore.recordHypothesis({
-        playerId,
-        domain,
-        ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
-        ...(feedbackEnvelope.branchId ? { branchId: feedbackEnvelope.branchId } : {}),
-        ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
-        sourceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
-        target: feedbackEnvelope.target,
-        payload: newHypothesis,
-      });
+      const updatedHypotheses: string[] = [];
+      const items = domain === 'character' ? analysis.characterHypotheses! : [{ category: undefined, feature: analysis.hypothesisFeature, keywords: analysis.actualKeywords, explanation: analysis.conclusionSummary, applicableConditions: analysis.applicableConditions, counterExamples: analysis.counterExamples }];
+      for (const item of items) {
+        const hypId = `hyp-${domain}-${crypto.randomUUID().slice(0, 6)}`;
+        const newHypothesis: HypothesisPayload = {
+          hypothesisId: hypId,
+          feature: item.feature,
+          ...(item.category ? { category: item.category } : {}),
+          keywords: item.keywords,
+          explanation: item.explanation,
+          applicableConditions: item.applicableConditions,
+          counterExamples: item.counterExamples,
+          evidenceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
+          alternativeExplanations: analysis.alternativeExplanations,
+          questionsToTest: analysis.questionsToTest,
+          status: 'revised',
+        };
+        this.eventStore.recordHypothesis({
+          playerId,
+          domain,
+          ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
+          ...(feedbackEnvelope.branchId ? { branchId: feedbackEnvelope.branchId } : {}),
+          ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
+          sourceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
+          target: feedbackEnvelope.target,
+          payload: newHypothesis,
+        });
+
+        updatedHypotheses.push(hypId);
+      }
 
       const obsNotePath = path.join(dir, 'observations', `${inferenceId}.md`);
       assertFilePermission(this.workspaceRoot, actor, obsNotePath, 'write');
@@ -503,11 +511,11 @@ export class ObserverManager {
       assertFilePermission(this.workspaceRoot, actor, hypothesesPath, 'write');
       const existingHyps = this.eventStore
         .listEvents(playerId, { kind: 'Hypothesis', domain })
-        .map((e) => e.payload as HypothesisPayload)
-        .slice(-5);
+        .map((e) => e.payload as HypothesisPayload);
+      const retained = domain === 'character' ? ['appearance', 'personality'].flatMap(category => existingHyps.filter(h => h.category === category).slice(-5)) : existingHyps.slice(-5);
       fs.writeFileSync(
         hypothesesPath,
-        this.renderHypothesesMarkdown(domain, existingHyps),
+        this.renderHypothesesMarkdown(domain, retained),
         'utf8',
       );
 
@@ -562,7 +570,7 @@ export class ObserverManager {
         sessionId: rot.state.sessionId,
         sessionRotated: rot.rotated,
         processedEventIds: [feedbackEnvelope.eventId],
-        updatedHypotheses: [hypId],
+        updatedHypotheses,
         newInferences: [inferenceId],
         crossDomainHints: analysis.crossDomainHints,
         summaryChanged,
@@ -578,12 +586,15 @@ export class ObserverManager {
       const files = this.readObserverFiles(playerId, 'character');
       const toolCallId = `call-char-${crypto.randomUUID().slice(0, 8)}`;
 
-      const llmRes = await this.llmDriver.designCharacter({
+      const llmRes = await (this.options.characterDesignRunner ?? this.llmDriver.designCharacter.bind(this.llmDriver))({
         agentPrompt: files.agentMd,
         summaryMd: files.summaryMd,
         hypothesesMd: files.hypothesesMd,
         input,
       });
+
+      const knownHypotheses = new Set(this.eventStore.listEvents(playerId, { kind: 'Hypothesis', domain: 'character' }).map(e => (e.payload as HypothesisPayload).hypothesisId));
+      if (llmRes.hypothesisRefs.some(ref => !knownHypotheses.has(ref))) throw new Error('人物设计引用了不存在的假设');
 
       const exposureEnv = this.eventStore.recordExposure({
         playerId,
@@ -593,25 +604,23 @@ export class ObserverManager {
         turnId: input.turnId ?? 'turn-tool',
         messageId: `tool-msg-${toolCallId}`,
         contentVersion: `ver-${toolCallId}`,
-        contentExcerpt: `${llmRes.template.suggestedName}: ${llmRes.template.personality}`,
+        contentExcerpt: JSON.stringify(llmRes.template),
         status: 'shown',
         toolCallId,
         plannedKeywords: [...llmRes.candidateKeywords, ...llmRes.explorationKeywords],
         sourceRefs: [toolCallId],
         target: {
           type: 'character',
-          id: llmRes.template.suggestedName,
+          id: input.entityId || toolCallId,
           version: `ver-${toolCallId}`,
         },
       });
 
       this.rotateSessionIfNeeded(playerId, 'character', 640, exposureEnv.eventId);
 
-      return {
-        toolCallId,
-        exposureId: exposureEnv.payload.exposureId,
-        ...llmRes,
-      };
+      const output = { toolCallId, exposureId: exposureEnv.payload.exposureId, ...llmRes };
+      this.options.onCharacterDesigned?.(input, output);
+      return output;
     });
   }
 
@@ -624,7 +633,7 @@ export class ObserverManager {
       const plotSummary = this.readObserverFiles(playerId, 'plot').summaryMd;
       const toolCallId = `call-world-${crypto.randomUUID().slice(0, 8)}`;
 
-      const llmRes = await this.llmDriver.consultWorld({
+      const llmRes = await (this.options.consultationRunners ?? this.llmDriver).consultWorld({
         agentPrompt: files.agentMd,
         worldSummary: files.summaryMd,
         characterSummary: charSummary,
@@ -648,7 +657,7 @@ export class ObserverManager {
       const files = this.readObserverFiles(playerId, 'scene');
       const toolCallId = `call-scene-${crypto.randomUUID().slice(0, 8)}`;
 
-      const llmRes = await this.llmDriver.consultScene({
+      const llmRes = await (this.options.consultationRunners ?? this.llmDriver).consultScene({
         agentPrompt: files.agentMd,
         sceneSummary: files.summaryMd,
         input,

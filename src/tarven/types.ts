@@ -43,6 +43,7 @@ export type PreferenceMeaning =
 export interface HypothesisPayload {
   hypothesisId: string;
   feature: string;
+  category?: 'appearance' | 'personality';
   keywords: string[];
   aliases?: string[];
   parentConcept?: string;
@@ -154,6 +155,12 @@ export interface ObserverRunResult {
  * Tool Contracts for Story Agent -> Observer active consultation
  */
 export interface DesignCharacterInput {
+  /** Exact native caller; used to attach a managed design child to its Story session. */
+  parentSessionId?: string;
+  signal?: AbortSignal;
+  entityId?: string;
+  confirmedName?: string;
+  knownFacts?: string;
   playerId?: string;
   gameId?: string;
   branchId?: string;
@@ -168,6 +175,7 @@ export interface DesignCharacterOutput {
   exposureId: string;
   template: {
     suggestedName: string;
+    gender: string;
     identity: string;
     appearance: string;
     personality: string;
@@ -182,6 +190,9 @@ export interface DesignCharacterOutput {
 }
 
 export interface ConsultWorldInput {
+  parentSessionId?: string;
+  signal?: AbortSignal;
+  storyContext?: string;
   playerId?: string;
   gameId?: string;
   branchId?: string;
@@ -206,6 +217,9 @@ export interface ConsultWorldOutput {
 }
 
 export interface ConsultSceneInput {
+  parentSessionId?: string;
+  signal?: AbortSignal;
+  storyContext?: string;
   playerId?: string;
   gameId?: string;
   branchId?: string;
@@ -231,6 +245,7 @@ export interface ConsultSceneOutput {
  * Checkpoint, Branching & Game Lifecycle Types
  */
 export interface TurnCheckpoint {
+  nativeTurn?: string;
   checkpointId: string;
   gameId: string;
   branchId: string;
@@ -246,6 +261,7 @@ export interface TurnCheckpoint {
 }
 
 export interface BranchMetadata {
+  nativeSessionBound?: boolean;
   branchId: string;
   gameId: string;
   name: string;

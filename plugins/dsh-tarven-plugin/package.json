@@ -1,0 +1,38 @@
+{
+  "name": "dsh-tarven-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./character-agent": "./lib/character-agent.js",
+    "./consultation-agent": "./lib/consultation-agent.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "link:../../../deepseek-harness/packages/core/tools",
+    "@deepseek-ai/dsh-subagent": "link:../../../deepseek-harness/packages/subagent/subagent",
+    "@deepseek-ai/dsh-typert-protocol": "link:../../../deepseek-harness/packages/typert/protocol",
+    "@deepseek-ai/dsh-typert-registry": "link:../../../deepseek-harness/packages/typert/registry",
+    "@deepseek-ai/cordis": "link:../../../deepseek-harness/vendor/cordis",
+    "zod": "4.6.6",
+    "@deepseek-ai/dsh-tool-bash": "link:../../../deepseek-harness/packages/shell/tool-bash",
+    "@deepseek-ai/dsh-llm": "link:../../../deepseek-harness/packages/llm/llm"
+  }
+}

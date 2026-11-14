@@ -1,11 +1,16 @@
+> 当前架构：独立服务器与模型代理已删除。Host、Client、Remote 构建入口为 `scripts/build-plugin.ts`；原生启动入口为 `scripts/start-dsh.ts`。本文旧阶段评估数据保留供参考。
+
 # Tarven — DSH 仓库勘察与实施笔记 (`IMPLEMENTATION_NOTES.md`)
 
 ## 1. 仓库现状与 DSH 安装版本核对
 
 - **包管理与本地宿主**：默认使用 `pnpm@12.16.1`，插件纳入 `pnpm-workspace.yaml`，只维护 `pnpm-lock.yaml`。`@deepseek-ai/dsh` 链接到 `../deepseek-harness/apps/cli`，插件的工具 API 链接到同一宿主源码包，避免重复安装 DSH 引发服务身份冲突。安装、构建与启动命令以 [README](../README.md#2-快速运行与验证命令) 为准。
-- **Profile 目录隔离**：`server.ts` 以脚本位置解析项目根目录，`src/tarven/dsh-profile.ts` 直接调用 DSH 的 `resolveDshHome()`，沿用全局 home（默认 `~/.dsh`，可由 `DSH_HOME` 覆盖）。为当前 `TARVEN_PROFILE`（默认 `EsTarven`）生成运行时 overlay，将 JSON 存储、会话持久化与默认 cwd 定位到 profile 内。插件通过 `workspaceRegistry.initializeDefault()` 登记同一个 `workspace/`，不依赖系统 Documents 路径或 `xdg-user-dir` shim。旧的工作区登记和 Session header 会保留历史绝对 cwd，单改启动 cwd 无法修复；本次不提供兼容或自动迁移，旧文件由用户自行拷贝。
+- **Profile 目录隔离**：`scripts/start-dsh.ts` 以脚本位置解析项目根目录，`src/tarven/dsh-profile.ts` 直接调用 DSH 的 `resolveDshHome()`，沿用全局 home（默认 `~/.dsh`，可由 `DSH_HOME` 覆盖）。为当前 `TARVEN_PROFILE`（默认 `EsTarven`）生成运行时 overlay，将 JSON 存储、会话持久化与默认 cwd 定位到 profile 内。插件通过 `workspaceRegistry.initializeDefault()` 登记同一个 `workspace/`，不依赖系统 Documents 路径或 `xdg-user-dir` shim。旧的工作区登记和 Session header 会保留历史绝对 cwd，单改启动 cwd 无法修复；本次不提供兼容或自动迁移，旧文件由用户自行拷贝。
 - **开发 profile**：启动服务自动创建全局 DSH home 下的 `profiles/EsTarven/`，加载 Base、Web App 与 Tarven bundle；重启保留已有用户配置，更新插件链接和运行时目录 overlay。模型密钥通过环境或 `.env` 配置。
-- **启动兼容修正**：Host 插件通过 Cordis 的服务名称数组声明 `tools`、`systemPrompt`、`credentials`、`agents` 依赖；旧 `{ optional: [...] }` 写法会被解释成等待名为 `optional` 的服务。服务接收 SIGINT/SIGTERM 后终止 DSH 子进程并退出，以便重启释放端口。
+- **启动兼容修正**：Host 插件通过 Cordis 的服务名称数组声明 `tools`、`systemPrompt`、`agents`、`workspaceRegistry`、`typert`、`subagents` 依赖；旧 `{ optional: [...] }` 写法会被解释成等待名为 `optional` 的服务。服务接收 SIGINT/SIGTERM 后终止 DSH 子进程并退出，以便重启释放端口。
+- **原生 Character 子会话**：`design_character` 将当前执行 Agent 传给 `ctx.subagents.startActivation()`，使用 `spawn`、独立 `tarven-character` preset 与 `delivery: 'caller'`。原生管理器记录父会话 catalog、子会话 lineage 和 preset，提供 `structured_output` 捕获及生命周期清理；超时或父调用取消时释放 activation。Character preset 在创建/恢复时安装只读 shell、检索先决条件与结构化结果校验。Tarven 的共创绑定、Story prompt、归档及输入栏排除原生子会话。可从 DSH 页头子 Agent 菜单进入子会话再查看「轨迹」，无需另建日志 UI。
+- **会话导航回归修复**：删除依赖 `game.phase` 从共创变为正文的前端自动跳转 effect；初次加载的空状态和已完成篇章之间的切换不能视为“刚完成共创”。移除 Host 的未绑定会话自动建篇与默认共创 prompt，状态刷新不再调用 `/bind`；绑定只发生在用户明确创建会话后、打开和发送首条消息之前。完成共创保留原会话，按钮明确进入正文并优先复用分支已有的原生会话。
+- **世界与场景原生子会话**：`consult_world` / `consult_scene` 通过 `ConsultationRunners` 接入原生 `spawn`；与角色设计共用 `managed-task.ts` 的父会话校验、超时、取消及释放流程。`TarvenService` 注入当前分支故事、设定集与正确的玩家标识，Observer 再补领域摘要。独立 preset 禁用继承工具，只保留 activation 内的 `structured_output`，在提交时校验必填字段。工具返回形状不变；直接 HTTP driver 留给独立运行路径与测试，原生调用失败不降级。UI 反馈分析没有改成 Story 工具子会话。
 - **本地数据修复**：现有 `game-1/main` 缺少 `.tarven-branch.json`，已根据游戏 ID 与原始创建时间补齐主线元数据，保留已有故事文件。
 
 - **仓库初始状态**：初始仓库为空白模板（无历史单 Observer 或旧版记忆目录），因此可直接建立符合 PLAN v3 规范的 `workspace/` 目录结构，无旧数据兼容包袱。
@@ -68,7 +73,7 @@
 
 | 功能模块 | DSH 已有实现 / 本机能力 | 需要补充的最小适配 (`dsh-tarven-plugin`) | 验证方式 |
 |---|---|---|---|
-| **DSH 宿主与 WebUI 启动** | `@deepseek-ai/dsh` (`dsh --profile EsTarven`), `@deepseek-ai/dsh-host-webserver`, `@deepseek-ai/dsh-client-connection` | 编写 `dsh-tarven-plugin` 包与 `cordis.patch.yml`；`server.ts` 在 `0.0.0.0:3000` 反向代理 `127.0.0.1:3080` 并自动完成 Launch Token Cookie 握手 | 浏览器打开 `http://localhost:3000` 验证渲染原生 DSH WebUI 及 Tarven Slot 扩展 |
+| **DSH 宿主与 WebUI 启动** | `@deepseek-ai/dsh` (`dsh --profile EsTarven`), `@deepseek-ai/dsh-host-webserver`, `@deepseek-ai/dsh-client-connection` | 编写 `dsh-tarven-plugin` 包与 `cordis.patch.yml`；启动准备脚本直接启动 DSH，浏览器使用原生启动链接与 Cookie 认证；插件通过 Typert Remote 提供业务服务 | 浏览器打开 `http://localhost:3000` 验证渲染原生 DSH WebUI 及 Tarven Slot 扩展 |
 | **受限 Shell 与文件世界** | `@deepseek-ai/dsh-tool-bash`, Node `fs`, `child_process`, `/usr/bin/git`, `find`, `grep` | 沙箱化路径校验器（限制在当前分支 `workspace/games/<id>/branches/<branch>/` 可写，`players/<id>/PROFILE.md` 与 `SUMMARY.md` 只读，禁止写 Observer 私有目录） | 单元测试验证越权写拦截；集成测试验证 Story Agent 读写世界文件 |
 | **回合检查点与 Git 分支回退** | `ctx.on('session/event')` (`turn/end`), `ctx.sessions.fork()`, `/usr/bin/git` | 在 `turn/end` 将活动分支目录提交 Git Commit 并绑定 Session `seq` + `messageId`；回退时从目标 Commit 检出新分支目录并标记旧分支后续 `Exposure` 为 `rejected` | 单元测试与 E2E 验证角色死亡回退后新分支不保留死亡状态，且旧 Exposure 保留在 `observer-events/` |
 | **统一偏好观测协议 (POP v1)** | JSONL 文件追加存储 | 实现 `Hypothesis`、`Exposure`、`Feedback`、`Inference` 四类版本化 Envelope、幂等 `eventId`、稳定消息/工具引用及跨分支状态追踪 | 单元测试验证四类记录读写、幂等去重、跨分支引用与 `rejected` 状态转换 |

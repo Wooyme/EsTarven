@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  type DesignCharacterInput,
+  type DesignCharacterOutput,
   type BranchMetadata,
   type GameMetadata,
   type TurnCheckpoint,
@@ -98,6 +100,19 @@ export class WorldBranchManager {
       existing.push(card);
     }
     fs.writeFileSync(indexPath, JSON.stringify(existing, null, 2), 'utf-8');
+  }
+
+  public persistCharacterDesign(input: DesignCharacterInput, output: DesignCharacterOutput): void {
+    if (!input.gameId) throw new Error('角色设计缺少篇章');
+    const game = this.getGame(input.gameId);
+    const branchId = input.branchId || game.activeBranchId;
+    const id = input.entityId || output.toolCallId;
+    const t = { ...output.template, suggestedName: input.confirmedName || output.template.suggestedName };
+    const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n## 关系\n${t.relationshipDynamic}\n\n${t.narrativeHook}\n\n${input.knownFacts || ''}\n`;
+    const filePath = `characters/${id}.md`;
+    if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效角色 ID');
+    fs.writeFileSync(path.join(this.getBranchDir(game.gameId, branchId), filePath), content);
+    this.upsertEntityCardRecord(game.gameId, branchId, { id, name: t.suggestedName, type: 'character', filePath, summary: t.personality, keywords: [...output.candidateKeywords, ...output.explorationKeywords], content });
   }
 
   private runGit(cwd: string, args: string[]): string {
@@ -784,32 +799,12 @@ export class WorldBranchManager {
         turnId: 'turn-1',
         worldContext: distilledWorld,
         roleInStory: char.role,
+        entityId: char.id,
+        confirmedName: char.name,
+        knownFacts: char.description,
         constraints: char.keywords.join('、'),
       });
       toolCallIds.push(designRes.toolCallId);
-
-      const charContent = [
-        `# ${char.name}`,
-        '',
-        `- 定位：${char.role}`,
-        '',
-        char.description,
-        '',
-      ].join('\n');
-      fs.writeFileSync(
-        path.join(branchDir, 'characters', `${char.id}.md`),
-        charContent,
-        'utf-8',
-      );
-      this.upsertEntityCardRecord(game.gameId, branchId, {
-        id: char.id,
-        name: char.name,
-        type: 'character',
-        filePath: `characters/${char.id}.md`,
-        summary: `${char.role} — ${char.description}`,
-        keywords: char.keywords,
-        content: charContent,
-      });
     } else if (distilledProtagonist) {
       const designRes = await this.observers.designCharacter({
         playerId: game.playerId,
@@ -818,32 +813,10 @@ export class WorldBranchManager {
         turnId: 'turn-1',
         worldContext: distilledWorld,
         roleInStory: '主角',
+        entityId: 'protagonist',
         constraints: distilledProtagonist,
       });
       toolCallIds.push(designRes.toolCallId);
-
-      const protagonistContent = [
-        `# 主角`,
-        '',
-        `- 定位：玩家扮演角色`,
-        '',
-        distilledProtagonist,
-        '',
-      ].join('\n');
-      fs.writeFileSync(
-        path.join(branchDir, 'characters', 'protagonist.md'),
-        protagonistContent,
-        'utf-8',
-      );
-      this.upsertEntityCardRecord(game.gameId, branchId, {
-        id: 'protagonist',
-        name: '主角',
-        type: 'character',
-        filePath: 'characters/protagonist.md',
-        summary: distilledProtagonist,
-        keywords: [distilledProtagonist],
-        content: protagonistContent,
-      });
     }
 
     const directionPath = path.join(branchDir, 'DIRECTION.md');
@@ -896,6 +869,7 @@ export class WorldBranchManager {
   }
 
   public commitTurnCheckpoint(input: {
+    nativeTurn?: string;
     gameId: string;
     branchId: string;
     turnNumber: number;
@@ -959,6 +933,7 @@ export class WorldBranchManager {
     let gitCommitHash = this.runGit(branchDir, ['rev-parse', 'HEAD']);
 
     const checkpoint: TurnCheckpoint = {
+      ...(input.nativeTurn ? { nativeTurn: input.nativeTurn } : {}),
       checkpointId: `cp-${input.gameId}-${input.branchId}-${input.turnNumber}`,
       gameId: input.gameId,
       branchId: input.branchId,
