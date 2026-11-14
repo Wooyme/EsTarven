@@ -2,5 +2,5 @@
   "name": "Tarven DSH Plugin",
   "description": "Long-term interactive narrative system plugin for DeepSeek Harness (DSH) with five domain preference observers, file-based memory, Git worktree branching, and native DSH WebUI slot extensions.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

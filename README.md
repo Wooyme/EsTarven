@@ -38,14 +38,16 @@ pnpm run lint
 pnpm test
 pnpm run build
 
-# 3. 可选：运行 Stage F 离线评估，避免模型 API 调用
-TARVEN_FORCE_LOCAL_LLM=1 pnpm run evaluate
+# 3. 可选：使用显式测试驱动运行 Stage F 离线评估
+pnpm run evaluate
 
-# 4. 按需配置模型密钥，再启动 DSH 原生 WebUI
+# 4. 配置 DeepSeek 模型密钥，再启动 DSH 原生 WebUI
 cp .env.example .env
 # 编辑 .env，填写自己的 DEEPSEEK_API_KEY
 pnpm start
 ```
+
+模型执行仅使用 DeepSeek。密钥缺失、请求失败或响应无效时直接报错，不切换模型，也不生成本地替代内容。测试与离线评估显式注入固定测试驱动，不调用模型 API。
 
 启动使用 DSH 原生全局 home（默认 `~/.dsh`），自动创建 `~/.dsh/profiles/EsTarven/`，按顺序加载 DSH Base、Web App 和 Tarven 插件。可用 `TARVEN_PROFILE` 选择其他 profile，用 `DSH_HOME` 覆盖全局 home；路径解析遵循 DSH 原生规则，支持 `~`，相对路径以启动进程的当前目录为基准，空值按未设置处理。当前 profile 的数据分别存放在：
 

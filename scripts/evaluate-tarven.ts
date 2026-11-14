@@ -2,11 +2,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { FixtureLlmDriver } from '../tests/helpers/fixture-llm-driver.ts';
 import { OBSERVER_DOMAINS } from '../src/tarven/types.ts';
 
 async function runStageFEvaluation() {
   const evalWs = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-eval-stage-f-'));
   const rt = new TarvenRuntime(evalWs, {
+    llmDriver: new FixtureLlmDriver(),
     maxTurnsPerSession: 4,
     maxContextBytes: 8192,
   });

@@ -121,7 +121,8 @@ export function buildFeedbackAnalysisPrompt(params: {
       : '',
     params.exposureExcerpt ? `- 玩家实际阅读到的正文片段：\n${params.exposureExcerpt}` : '',
     '---',
-    '请基于上述信息进行推理，提取正文中实际呈现的特征词汇（actualKeywords），形成本次偏好判断（Inference）、更新后的假设（Hypothesis）、精炼后的长期记忆（updatedMemoryMarkdown）与简短摘要（updatedSummaryMarkdown），并以 JSON 格式返回。',
+    '输出 JSON 字段：actualKeywords（字符串数组）、judgment（like/dislike/uninterested/want_more/continuity_sensitive/undetermined）、conclusionSummary（字符串）、applicableConditions（字符串数组）、counterExamples（字符串数组）、uncertainty（low/medium/high/insufficient_evidence）、hypothesisFeature（字符串）、alternativeExplanations（字符串数组）、questionsToTest（字符串数组）。所有字段必须提供，数组无内容时返回空数组。',
+    '请基于上述信息进行推理，提取正文中实际呈现的特征词汇（actualKeywords），形成本次偏好判断（Inference）、更新后的假设（Hypothesis）、精炼后的长期记忆与简短摘要，并以 JSON 格式返回。',
   ]
     .filter(Boolean)
     .join('\n');
@@ -146,6 +147,7 @@ export function buildDesignCharacterPrompt(params: {
     `- 人物在故事中的定位：${params.input.roleInStory}`,
     params.input.constraints ? `- 额外创作要求：${params.input.constraints}` : '',
     '---',
+    '输出 JSON 字段：suggestedName、identity、appearance、personality、relationshipDynamic、narrativeHook、rationale、freeformNotes（均为字符串，只有 freeformNotes 可为空），candidateKeywords、explorationKeywords（字符串数组）。所有字段必须提供。',
     '请构思一位贴合当前故事背景的人物原型，包含约 70% 契合玩家已知偏好的特征（candidateKeywords）与约 30% 具有新鲜感的探索特征（explorationKeywords），并以 JSON 格式返回。',
   ]
     .filter(Boolean)
@@ -173,6 +175,7 @@ export function buildConsultWorldPrompt(params: {
       ? `- 本局特定风格覆盖（仅本局生效）：${params.input.themeOverride}`
       : '',
     '---',
+    '输出 JSON 字段：proposals（对象数组）、rationale（字符串）、freeformNotes（可为空的字符串）。每个 proposal 包含 id、title、genre、coreConflict、openingHook、explorationElement（非空字符串），以及 matchedKeywords（字符串数组）。所有字段必须提供。',
     '请生成 3 个方向各异、富有叙事张力的世界构建与开场提案，以 JSON 格式返回。',
   ]
     .filter(Boolean)
@@ -196,6 +199,7 @@ export function buildConsultScenePrompt(params: {
       ? `- 在场人物：${params.input.participatingCharacters.join('、')}`
       : '',
     '---',
+    '输出 JSON 字段：suggestedLocation、atmosphere、stagingDynamic、rationale（非空字符串），sensoryDetails、candidateKeywords（字符串数组），freeformNotes（可为空的字符串）。所有字段必须提供。',
     '请构思匹配的场景空间、氛围细节与人物动线建议，以 JSON 格式返回。',
   ]
     .filter(Boolean)

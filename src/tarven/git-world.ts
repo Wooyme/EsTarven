@@ -43,6 +43,7 @@ export class WorldBranchManager {
     workspaceRoot: string,
     store: ProtocolEventStore,
     observers: ObserverManager,
+    private readonly llmDriver: LlmDriver,
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.store = store;
@@ -222,7 +223,6 @@ export class WorldBranchManager {
   public async startCoCreationSession(input?: {
     playerId?: string;
     gameId?: string;
-    llmDriver?: LlmDriver;
     skipInitialLlmGreeting?: boolean;
   }): Promise<{
     game: GameMetadata;
@@ -251,8 +251,8 @@ export class WorldBranchManager {
     const writingSummaryPref = this.observers.readObserverFiles(playerId, 'writing').summaryMd;
 
     const openingTurn: CoCreationTurnResult =
-      input?.llmDriver && !input?.skipInitialLlmGreeting
-        ? await input.llmDriver.runCoCreationTurn({
+      !input?.skipInitialLlmGreeting
+        ? await this.llmDriver.runCoCreationTurn({
             worldSummaryPref,
             characterSummaryPref,
             plotSummaryPref,
@@ -261,8 +261,7 @@ export class WorldBranchManager {
             conversationHistory: [],
           })
         : {
-            reply:
-              '你好！在正式开启新篇之前，我想先听听你的想法：你这次想要什么样的世界、想扮演什么样的角色，以及想以什么形式开场？',
+            reply: '',
             suggestedReplies: [],
             title: '待定新篇',
             worldSummary: '',
@@ -338,7 +337,6 @@ export class WorldBranchManager {
   public async sendCoCreationMessage(input: {
     gameId: string;
     playerMessage: string;
-    llmDriver: LlmDriver;
   }): Promise<{
     game: GameMetadata;
     turnResult: CoCreationTurnResult;
@@ -357,7 +355,7 @@ export class WorldBranchManager {
       text: m.text,
     }));
 
-    const turnResult = await input.llmDriver.runCoCreationTurn({
+    const turnResult = await this.llmDriver.runCoCreationTurn({
       worldSummaryPref,
       characterSummaryPref,
       plotSummaryPref,
@@ -695,7 +693,6 @@ export class WorldBranchManager {
       keywords: string[];
       description: string;
     };
-    llmDriver?: LlmDriver;
     systemPromptPrefix?: string;
     trailingPreferenceContext?: string;
   }): Promise<{
@@ -854,32 +851,20 @@ export class WorldBranchManager {
       ? fs.readFileSync(directionPath, 'utf-8')
       : `# 本局创作方向 — ${game.title}\n`;
 
-    let actOneNarrative = '';
-    if (input.llmDriver && !input.worldSettingSummary) {
-      actOneNarrative = await input.llmDriver.generateActOneOpening({
-        systemPromptPrefix: input.systemPromptPrefix || STORY_AGENT_SYSTEM_PROMPT,
-        title: openingSceneTitle,
-        worldMd: worldMdContent,
-        directionMd,
-        protagonistSummary: distilledProtagonist,
-        openingSummary: distilledOpening,
-        trailingPreferenceContext: input.trailingPreferenceContext || '',
-      });
-    } else {
-      actOneNarrative = [
-        `### 第一幕：${openingSceneTitle}`,
-        '',
-        distilledWorld,
-        ...(distilledProtagonist ? ['', `主角设定：${distilledProtagonist}`] : []),
-        ...(distilledOpening ? ['', `开篇情境：${distilledOpening}`] : []),
-        ...(input.openingProtagonistCompanion
-          ? [
-              '',
-              `${input.openingProtagonistCompanion.name}（${input.openingProtagonistCompanion.role}）：${input.openingProtagonistCompanion.description}`,
-            ]
-          : []),
-      ].join('\n');
-    }
+    const actOneNarrative = await this.llmDriver.generateActOneOpening({
+      systemPromptPrefix: input.systemPromptPrefix || STORY_AGENT_SYSTEM_PROMPT,
+      title: openingSceneTitle,
+      worldMd: worldMdContent,
+      directionMd,
+      protagonistSummary: distilledProtagonist,
+      openingSummary: [
+        distilledOpening,
+        input.openingProtagonistCompanion
+          ? `开场同行人物：${input.openingProtagonistCompanion.name}（${input.openingProtagonistCompanion.role}），${input.openingProtagonistCompanion.description}`
+          : '',
+      ].filter(Boolean).join('\n'),
+      trailingPreferenceContext: input.trailingPreferenceContext || '',
+    });
 
     fs.writeFileSync(
       path.join(branchDir, 'STORY.md'),

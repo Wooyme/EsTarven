@@ -64,7 +64,7 @@ export class TarvenRuntime {
       maxContextBytes: options?.maxContextBytes ?? 16384,
       llmDriver: this.llmDriver,
     });
-    this.world = new WorldBranchManager(this.workspaceRoot, this.store, this.observers);
+    this.world = new WorldBranchManager(this.workspaceRoot, this.store, this.observers, this.llmDriver);
     this.promptContext = new PromptContextAssembler(this.observers, this.world);
     this.observers.ensurePlayerInitialized(this.defaultPlayerId);
   }
@@ -116,7 +116,6 @@ export class TarvenRuntime {
     const out = await this.world.startCoCreationSession({
       playerId: this.defaultPlayerId,
       gameId: input?.gameId,
-      llmDriver: this.llmDriver,
       skipInitialLlmGreeting: input?.skipInitialLlmGreeting,
     });
     this.activeGameId = out.game.gameId;
@@ -269,7 +268,6 @@ export class TarvenRuntime {
     const out = await this.world.sendCoCreationMessage({
       gameId: targetGameId,
       playerMessage: input.playerMessage,
-      llmDriver: this.llmDriver,
     });
     this.activeGameId = out.game.gameId;
     return out;
@@ -301,7 +299,6 @@ export class TarvenRuntime {
           : undefined),
       openingSceneTitle:
         input?.openingSceneTitle || (selectedProposal ? selectedProposal.title : undefined),
-      llmDriver: this.llmDriver,
       systemPromptPrefix: this.promptContext.getStableSystemPromptPrefix(),
       trailingPreferenceContext: trailing.renderedText,
     });
@@ -358,7 +355,6 @@ export class TarvenRuntime {
       const coRes = await this.world.sendCoCreationMessage({
         gameId,
         playerMessage: input.playerInput,
-        llmDriver: this.llmDriver,
       });
       const promptTelemetry = this.promptContext.recordTurnPromptTelemetry(
         gameId,

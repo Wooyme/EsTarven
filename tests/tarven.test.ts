@@ -3,16 +3,16 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { TarvenRuntime } from './runtime.ts';
-import { resolveDshProfile, setupDshProfile } from './dsh-profile.ts';
+import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { resolveDshProfile, setupDshProfile } from '../src/tarven/dsh-profile.ts';
 import {
   checkFilePermission,
   executeSandboxedShell,
   SandboxViolationError,
-} from './permissions.ts';
-import type { ExposurePayload, InferencePayload, ObservationEnvelope } from './types.ts';
+} from '../src/tarven/permissions.ts';
+import type { ExposurePayload, InferencePayload, ObservationEnvelope } from '../src/tarven/types.ts';
 
-process.env.TARVEN_FORCE_LOCAL_LLM = '1';
+import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 
 function createTempWorkspace(prefix = 'tarven-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -139,7 +139,7 @@ async function seedTestStoryGame(rt: TarvenRuntime, gameId = 'game-1'): Promise<
 describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
   it('1. 权限与隔离测试 (Permissions & Isolation)', async () => {
     const ws = createTempWorkspace('tarven-perm-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
     const playerId = rt.defaultPlayerId;
 
@@ -279,7 +279,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('2. 回退一致性测试 (Git Branch Rollback & Exposure Rejection)', async () => {
     const ws = createTempWorkspace('tarven-rollback-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
 
     await rt.world.createGameInCoCreation({
       gameId: 'game-rb',
@@ -378,7 +378,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('3. 统一协议完备性测试 (POP v1 Integrity & Idempotency)', async () => {
     const ws = createTempWorkspace('tarven-pop-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     const allEvents = rt.store.readAllRaw(rt.defaultPlayerId);
@@ -403,7 +403,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('4. 多域独立性与错误容忍测试 (Direct UI Routing & Fault Containment)', async () => {
     const ws = createTempWorkspace('tarven-isolation-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     // Simulate failure in SceneObserver
@@ -447,7 +447,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
   it('5. 记忆整合与会话轮转测试 (Memory Consolidation & Session Rotation)', async () => {
     const ws = createTempWorkspace('tarven-rotate-');
     // Set maxTurnsPerSession to 5
-    const rt = new TarvenRuntime(ws, { maxTurnsPerSession: 5 });
+    const rt = new TarvenRuntime(ws, { maxTurnsPerSession: 5, llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     const initialState = rt.observers.getSessionState(rt.defaultPlayerId, 'plot');
@@ -483,7 +483,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('6. 偏好归因测试 (Nuanced Attribution: Hate Person vs Love Tension, Uninterested, Conditional Style)', async () => {
     const ws = createTempWorkspace('tarven-attribution-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     // Case A: Player dislikes character as a person, but rates continueSeeingRating='high'
@@ -524,7 +524,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('7. 关键词闭环测试 (Prompt-Driven Character Design & Attribution)', async () => {
     const ws = createTempWorkspace('tarven-keywords-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     const turnRes = await rt.executeStoryTurn({
@@ -566,7 +566,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('8. 跨局开局共创测试 (Cross-Game PROFILE.md & DIRECTION.md Override Isolation)', async () => {
     const ws = createTempWorkspace('tarven-cocreation-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     const profileBeforeGame2 = fs.readFileSync(
@@ -612,7 +612,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('9. 低成本路径与缓存命中测试 (Zero-Observer Pure Turns & Stable Prefix Cache Hits)', async () => {
     const ws = createTempWorkspace('tarven-cache-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
     const charTurnBefore = rt.observers.getSessionState(rt.defaultPlayerId, 'character').turnCount;
@@ -661,7 +661,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('10. 独立共创引导 Agent 对话与上下文隔离测试 (Independent Co-Creation Agent & Context Isolation)', async () => {
     const ws = createTempWorkspace('tarven-indep-cocreate-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
 
     // 1. Start independent Co-Creation session
     const started = await rt.startCoCreationSession({ gameId: 'game-indep' });
@@ -755,7 +755,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
   it('12. Clicking 开启新篇 creates a brand-new DSH session and isolated clean game context', async () => {
     const ws = createTempWorkspace('tarven-new-story-isolation-');
-    const rt = new TarvenRuntime(ws);
+    const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await rt.ensureDefaultDemoGameSeeded();
 
     // First game has an active story / co-creation history
@@ -801,3 +801,26 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 });
 
 
+describe('Required opening generation', () => {
+  it('propagates opening generation failures even when a world summary is supplied', async (t) => {
+    const ws = createTempWorkspace('tarven-opening-failure-');
+    t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+    const llmDriver = new FixtureLlmDriver();
+    const rt = new TarvenRuntime(ws, { llmDriver });
+    await rt.world.createGameInCoCreation({ gameId: 'game-failure', title: '开篇测试', context: '世界' });
+    const storyBefore = rt.world.readBranchWorldFiles('game-failure', 'main')['STORY.md'];
+    const checkpointsBefore = rt.world.listCheckpoints('game-failure', 'main');
+    const generate = t.mock.method(llmDriver, 'generateActOneOpening', async () => {
+      throw new Error('Opening generation failed');
+    });
+
+    await assert.rejects(rt.world.confirmCoCreationAndStartActOne({
+      gameId: 'game-failure', worldSettingSummary: '玩家明确提供的世界摘要',
+    }), /Opening generation failed/);
+
+    assert.equal(generate.mock.callCount(), 1);
+    assert.equal(rt.world.getGame('game-failure').phase, 'co_creation');
+    assert.deepEqual(rt.world.listCheckpoints('game-failure', 'main'), checkpointsBefore);
+    assert.equal(rt.world.readBranchWorldFiles('game-failure', 'main')['STORY.md'], storyBefore);
+  });
+});

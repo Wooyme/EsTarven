@@ -1,6 +1,6 @@
 # Tarven DSH Plugin v3 — 长程记忆与偏好学习评估报告 (Stage F Evaluation)
 
-本报告基于 `pnpm run evaluate` 与 `pnpm test` (`src/tarven/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨分支回退、跨局开局共创下的表现。
+本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨分支回退、跨局开局共创下的表现。
 
 ---
 
