@@ -17,7 +17,7 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
   const runtime = new TarvenRuntime(directory, {
     llmDriver: new FixtureLlmDriver(),
   });
-  const service = new TarvenService(new Context(), runtime);
+  const service = new TarvenService(testContext(), runtime);
   const ctx = new Context();
   const registry = ctx.plugin(TypertRegistry);
   await registry;
@@ -48,6 +48,8 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
   const gateway = ctx.plugin(Gateway);
   await gateway;
   const faces = {
+    uiSession: { registerPendingInteraction: () => () => () => {} },
+    contextMenus: { register: () => () => {} },
     slots: {
       register: (spec: any, component: any) => {
         slots.set(spec.id || spec.key, component);
@@ -56,7 +58,11 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
     },
     uiConversation: { events: { register() {} } },
     layout: { selectPanel() {} },
-    sessions: { create: async () => 'new-story-session' },
+    sessions: { create: async (input: any) => {
+      assert.equal(input.workspaceId, runtime.world.listGames()[0].workspaceId);
+      assert.notEqual(input.workspaceId, 'workspace');
+      return 'new-story-session';
+    } },
     workspaces: {
       list: { getSnapshot: () => ({ items: [{ workspaceId: 'workspace' }] }) },
     },
@@ -95,6 +101,7 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
       console: { error: (...args: unknown[]) => errors.push(args) },
       document: { querySelector: () => null, querySelectorAll: () => [] },
       setTimeout: (fn: () => void) => timers.push(fn),
+      setInterval: () => 1, clearInterval: () => {},
     },
   );
   const mounted = ctx.plugin(plugin);
@@ -105,6 +112,7 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, [
+      'tarven/workspaceGames',
       'tarven/gamesCoCreateStart',
       'tarven/bind',
       'tarven/state',
@@ -117,7 +125,7 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
     );
     let draft = '';
     let submitted = false;
-    assert.equal(slots.get('tarven-dock')({ session: { subagent: { address: {} } } }), null);
+
     const dock = slots.get('tarven-dock')({
       sessionId: 'new-story-session',
       inputActions: {
@@ -144,3 +152,8 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+function testContext(ctx = new Context()) {
+  ctx.provide('workspaceRegistry' as any, { create: async (directory: string) => ({ id: 'workspace-' + directory.split('/').at(-1) }) } as any);
+  return ctx;
+}

@@ -207,6 +207,7 @@ export class WorldStore {
             suggestedReplies: [],
             title: '待定新篇',
             worldSummary: '',
+            playerName: '',
             protagonistSummary: '',
             openingSummary: '',
             toneNotes: '',
@@ -239,10 +240,11 @@ export class WorldStore {
         customDirection: '',
         customOpening: '',
         worldSummary: openingTurn.worldSummary,
+        playerName: openingTurn.playerName,
         protagonistSummary: openingTurn.protagonistSummary,
         openingSummary: openingTurn.openingSummary,
         toneNotes: openingTurn.toneNotes,
-        readyToStart: openingTurn.readyToStart,
+        readyToStart: Boolean(openingTurn.playerName?.trim()) && openingTurn.readyToStart,
         suggestedReplies: openingTurn.suggestedReplies,
         negotiationHistory: input?.skipInitialLlmGreeting
           ? []
@@ -290,6 +292,7 @@ export class WorldStore {
       currentDraft: {
         title: game.title,
         worldSummary: game.coCreation.worldSummary,
+        playerName: game.coCreation.playerName,
         protagonistSummary: game.coCreation.protagonistSummary,
         openingSummary: game.coCreation.openingSummary,
         toneNotes: game.coCreation.toneNotes,
@@ -316,10 +319,11 @@ export class WorldStore {
       game.title = turnResult.title;
     }
     game.coCreation.worldSummary = turnResult.worldSummary;
+    game.coCreation.playerName = turnResult.playerName;
     game.coCreation.protagonistSummary = turnResult.protagonistSummary;
     game.coCreation.openingSummary = turnResult.openingSummary;
     game.coCreation.toneNotes = turnResult.toneNotes;
-    game.coCreation.readyToStart = turnResult.readyToStart;
+    game.coCreation.readyToStart = Boolean(turnResult.playerName?.trim()) && turnResult.readyToStart;
     game.coCreation.suggestedReplies = turnResult.suggestedReplies;
     if (turnResult.toneNotes) {
       game.coCreation.customDirection = turnResult.toneNotes;
@@ -357,6 +361,7 @@ export class WorldStore {
     gameId: string;
     title?: string;
     worldSummary?: string;
+    playerName?: string;
     protagonistSummary?: string;
     openingSummary?: string;
     toneNotes?: string;
@@ -370,6 +375,7 @@ export class WorldStore {
     if (input.worldSummary !== undefined && input.worldSummary.trim()) {
       game.coCreation.worldSummary = input.worldSummary.trim();
     }
+    if (input.playerName !== undefined) game.coCreation.playerName = input.playerName.trim();
     if (input.protagonistSummary !== undefined && input.protagonistSummary.trim()) {
       game.coCreation.protagonistSummary = input.protagonistSummary.trim();
     }
@@ -382,7 +388,7 @@ export class WorldStore {
       game.coCreation.customDirection = input.toneNotes.trim();
     }
     game.coCreation.readyToStart = Boolean(
-      game.coCreation.worldSummary &&
+      game.coCreation.playerName?.trim() && game.coCreation.worldSummary &&
         game.coCreation.protagonistSummary &&
         game.coCreation.openingSummary,
     );
@@ -690,18 +696,6 @@ export class WorldStore {
         constraints: char.keywords.join('、'),
       });
       toolCallIds.push(designRes.toolCallId);
-    } else if (distilledProtagonist) {
-      const designRes = await this.observers.designCharacter({
-        playerId: game.playerId,
-        gameId: game.gameId,
-        branchId,
-        turnId: 'turn-1',
-        worldContext: distilledWorld,
-        roleInStory: '主角',
-        entityId: 'protagonist',
-        constraints: distilledProtagonist,
-      });
-      toolCallIds.push(designRes.toolCallId);
     }
 
     const directionPath = path.join(branchDir, 'DIRECTION.md');
@@ -819,6 +813,7 @@ export class WorldStore {
 
     const cardsByKey = new Map<string, EntityCard>();
     for (const c of indexedCards) {
+      if (c.type === 'character' && c.id === 'protagonist') continue;
       const fullPath = path.join(branchDir, c.filePath);
       if (fs.existsSync(fullPath)) {
         cardsByKey.set(`${c.type}:${c.id}`, {
@@ -837,6 +832,7 @@ export class WorldStore {
       for (const file of fs.readdirSync(dir)) {
         if (!file.endsWith('.md')) continue;
         const id = path.parse(file).name;
+        if (type === 'character' && id === 'protagonist') continue;
         const key = `${type}:${id}`;
         if (cardsByKey.has(key)) continue;
 
@@ -875,10 +871,19 @@ export class WorldStore {
     return Array.from(cardsByKey.values());
   }
 
+  public getPlayerCharacter(gameId: string) {
+    const game = this.getGame(gameId);
+    if (game.playerCharacter) return game.playerCharacter;
+    const legacy = path.join(this.getWorldDir(gameId), 'characters', 'protagonist.md');
+    return { name: game.coCreation.playerName || '',
+      description: fs.existsSync(legacy) ? fs.readFileSync(legacy, 'utf8').split('\n').slice(1).join('\n').trim() : game.coCreation.protagonistSummary || '', revision: 0 };
+  }
+
   public readWorldFiles(gameId: string): Record<string, string> {
     const branchDir = this.getWorldDir(gameId);
     const files = ['WORLD.md', 'DIRECTION.md', 'ATTENTION.md'];
-    const result: Record<string, string> = {};
+    const player = this.getPlayerCharacter(gameId);
+    const result: Record<string, string> = { 'PLAYER.md': `# 玩家角色\n姓名：${player.name || '尚未取名'}\n${player.description}\n这是玩家直接维护的自身资料，不得调用人物设计工具为其重建档案或推断人物偏好。` };
     for (const f of files) {
       const p = path.join(branchDir, f);
       result[f] = fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : '';

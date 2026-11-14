@@ -494,7 +494,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       themeOverride: '轻松太空日常与冷幽默单元剧',
     });
     assert.equal(game2Init.game.phase, 'co_creation');
-    assert.ok(game2Init.proposals.length >= 3);
+    assert.ok(game2Init.proposals.length === 1);
     assert.ok(game2Init.proposals[0].title.includes('轻松太空日常与冷幽默单元剧'));
 
     // Negotiate co-creation direction
@@ -605,7 +605,10 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       playerMessage: '想从一次暴风雨夜接到神秘飞艇送来的停摆怀表委托开场',
     });
     assert.ok(step3.turnResult.openingSummary.includes('停摆怀表委托'));
-    assert.equal(step3.turnResult.readyToStart, true);
+    assert.equal(step3.turnResult.readyToStart, false);
+    const named = await rt.sendCoCreationMessage({ gameId: 'game-indep', playerMessage: '阿舟' });
+    assert.equal(named.turnResult.playerName, '阿舟');
+    assert.equal(named.turnResult.readyToStart, true);
 
     // Verify STORY.md does NOT contain the Co-Creation Agent's chat dialogue before confirmation
     const storyBeforeConfirm = rt.world.readWorldFiles('game-indep')['STORY.md'];
@@ -636,7 +639,8 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.ok(!worldFiles['WORLD.md'].includes('停摆怀表委托'));
     assert.equal(worldFiles['STORY.md'], undefined);
     const cards = rt.world.listEntityCards('game-indep');
-    assert.ok(cards.some((c) => c.id === 'protagonist' && c.type === 'character'));
+    assert.ok(!cards.some((c) => c.id === 'protagonist'));
+    assert.equal(rt.world.getPlayerCharacter('game-indep').name, '阿舟');
   });
 
   it('11. Peer Conversation View Tabs, Left Sidebar New Story Menu, Optional Feedback Inputs & AGENTS.md Modal Rule', () => {

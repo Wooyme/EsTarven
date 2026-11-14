@@ -22,7 +22,7 @@ async function fixture() {
     characterDesignRunner: driver.designCharacter.bind(driver),
   });
   const ctx = new Context();
-  const service = new TarvenService(ctx, runtime);
+  const service = new TarvenService(testContext(ctx), runtime);
   const { game } = await service.gamesCoCreateStart({
     skipInitialLlmGreeting: true,
   });
@@ -34,7 +34,7 @@ test('reading an unbound native conversation reports the error without creating 
   try {
     const before = f.runtime.world.listGames().length;
     assert.throws(() => f.service.resolve('blank-chat'), /会话尚未绑定篇章/);
-    assert.throws(() => f.service.state({ dshSessionId: 'blank-chat' }), /会话尚未绑定篇章/);
+    await assert.rejects(f.service.state({ dshSessionId: 'blank-chat' }), /会话尚未绑定篇章/);
     assert.equal(f.runtime.world.listGames().length, before);
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
@@ -44,17 +44,17 @@ test('reading an unbound native conversation reports the error without creating 
 test('native service keeps co-creation bound and archives without generating the opening', async () => {
   const f = await fixture();
   try {
-    f.service.bind({ gameId: f.game.gameId, dshSessionId: 'guide' });
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'guide' });
     await f.service.gamesCoCreateDraft({
       gameId: f.game.gameId,
       worldSummary: '世界',
-      protagonistSummary: '主角',
+      playerName: '阿舟', protagonistSummary: '主角',
       openingSummary: '开篇',
     });
     await f.service.gamesConfirmCoCreation({ gameId: f.game.gameId });
-    f.service.bind({ gameId: f.game.gameId, dshSessionId: 'guide' });
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'guide' });
     assert.equal(f.service.resolve('guide').phase, 'co_creation');
-    f.service.bind({ gameId: f.game.gameId, dshSessionId: 'story' });
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'story' });
     assert.equal(f.service.resolve('story').phase, 'playing');
     assert.equal(
       f.runtime.turns.list(f.game.gameId).length,
@@ -275,13 +275,15 @@ test('turn projection shows only successful design results and deduplicates repl
   };
   vm.runInNewContext(
     fs.readFileSync('plugins/dsh-tarven-plugin/src/client.js', 'utf8'),
-    { window },
+    { window, setInterval: () => 1, clearInterval: () => {} },
   );
   const context = {
     inject: async (_names: string[], callback: any) => callback(context),
-    remote: { $mount() {} },
+    remote: { $mount() {}, tarven: { workspaceGames: async () => ({ok:true,value:[]}) } },
+    effect: (fn: any) => fn(),
+    contextMenus: { register: () => () => {} },
     slots: {
-      register: (spec: any, component: any) => slots.set(spec.id, component),
+      register: (spec: any, component: any) => slots.set(spec.id || spec.key, component),
       inject: (_n: any, callback: any) => callback(),
     },
     uiConversation: {
@@ -330,10 +332,23 @@ test('turn projection shows only successful design results and deduplicates repl
   state = definition.update({ state }, result);
   state = definition.update({ state }, result);
   assert.equal(state.cards.length, 1);
-  const render = slots.get('tarven-characters');
-  const element = render({
-    turn: { data: new Map([['tarven-characters', state.cards]]) },
-  });
-  assert.ok(JSON.stringify(element).includes('原创名字'));
-  assert.equal(render({ turn: { data: new Map() } }), null);
+  assert.equal(slots.has('tarven-characters'), false);
+  for (const name of ['design_character', 'consult_world', 'consult_scene']) assert.equal(typeof slots.get(name), 'function');
+});
+
+function testContext(ctx = new Context()) {
+  ctx.provide('workspaceRegistry' as any, { create: async (directory: string) => ({ id: 'workspace-' + directory.split('/').at(-1) }) } as any);
+  return ctx;
+}
+
+test('binding a Story keeps the native opening flow free of session writes', async () => {
+  const f = await fixture();
+  try {
+    await f.service.gamesCoCreateDraft({gameId:f.game.gameId,worldSummary:'世界',playerName: '阿舟', protagonistSummary:'主角',openingSummary:'进入城镇'});
+    await f.service.gamesConfirmCoCreation({gameId:f.game.gameId});
+    f.service.initializeStorySession = async () => { throw new Error('binding must not prepare a model request'); };
+    await f.service.bind({gameId:f.game.gameId,dshSessionId:'native-opening'});
+    await f.service.bind({gameId:f.game.gameId,dshSessionId:'native-opening'});
+    assert.equal(f.service.resolve('native-opening').phase,'playing');
+  } finally { fs.rmSync(f.dir,{recursive:true,force:true}); }
 });

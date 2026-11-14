@@ -1,19 +1,32 @@
+import { ConsultationReviews } from './consultation-review';
 import { ChapterStore } from '../../../src/tarven/chapters.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
 import type { ObserverDomain } from '../../../src/tarven/types.ts';
+import type { UserMessage } from '@deepseek-ai/dsh-llm';
 export class TarvenService extends TypertRemoteService {
   runtime: TarvenRuntime;
   chapters: ChapterStore;
+  reviews: ConsultationReviews;
+  consultationsState(input: any) { return this.reviews.state(input); }
+  consultationsDecide(input: any) { return this.reviews.decide(input); }
   effectiveMessageIds?: (sessionId: string) => Set<string> | undefined;
-  chaptersDraft!: (input: any) => Promise<any>;
+  chaptersEnd!: (input: any) => Promise<any>;
+  initializeStorySession?: (id: string) => Promise<UserMessage | undefined>;
+  readSummarySource!: (id: string, offset?: number) => Promise<any>;
+  saveSummary!: (agent: any, input: any) => Promise<any>;
+  archiveState!: (sessionId: string) => Promise<any>;
+  confirmSummary!: (input: any) => Promise<any>;
+  cancelSummary!: (input: any) => Promise<any>;
   sessionEdit!: (input: any) => Promise<any>;
-  constructor(ctx: any, runtime: TarvenRuntime) {
-    super(ctx, 'tarven');
+  constructor(private host: any, runtime: TarvenRuntime) {
+    super(host, 'tarven');
     this.runtime = runtime;
+    this.reviews = new ConsultationReviews(this);
     this.chapters = new ChapterStore(runtime.workspaceRoot);
+    for (const game of runtime.world.listGames()) if (this.chapters.exists(game.gameId)) this.chapters.initialize(game.gameId);
   }
   resolve(sessionId: string) {
     for (const game of this.runtime.world.listGames()) {
@@ -24,14 +37,14 @@ export class TarvenService extends TypertRemoteService {
           phase: 'co_creation' as const,
         };
       if (this.chapters.exists(game.gameId)) {
-        const chapter = this.chapters.list(game.gameId).find(c => c.sessionId === sessionId);
+        const chapter = this.chapters.list(game.gameId).find(c => c.sessionId === sessionId || c.summarySessionId === sessionId);
         if (chapter) return { gameId: game.gameId, branchId: 'main', chapterId: chapter.id, phase: 'playing' as const };
       }
 
     }
     throw new Error('会话尚未绑定篇章');
   }
-  bind(input: any) {
+  async bind(input: any) {
     if (!input.dshSessionId || !input.gameId) throw new Error('缺少会话或篇章');
     try {
       const existing = this.resolve(input.dshSessionId);
@@ -55,7 +68,7 @@ export class TarvenService extends TypertRemoteService {
     }
     return { ok: true };
   }
-  state(input: any) {
+  async state(input: any) {
     const binding = input.dshSessionId
       ? this.resolve(input.dshSessionId)
       : undefined;
@@ -68,13 +81,13 @@ export class TarvenService extends TypertRemoteService {
     const chapter = chapters.find(c => c.id === binding?.chapterId);
     const effective = chapter?.sessionId && this.effectiveMessageIds?.(chapter.sessionId);
     if (effective) state.checkpoints = state.checkpoints.filter(c => effective.has(c.assistantMessageId));
-    return { ...state, chapters, chapter, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
+    return { ...state, chapters, chapter, summary: chapter?.summarySessionId ? await this.archiveState?.(chapter.summarySessionId) : undefined, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
   }
   async gamesConfirmCoCreation(input: any) {
     const game = this.runtime.world.getGame(input.gameId);
     if (game.coCreation.confirmed) return { game };
-    if (!game.coCreation.readyToStart)
-      throw new Error('请先完成世界、主角与开篇设定');
+    if (!game.coCreation.readyToStart || !game.coCreation.playerName?.trim())
+      throw new Error('请先确认世界、角色设定、开篇，并为自己取一个名字');
     const dir = this.runtime.world.getWorldDir(
       game.gameId,
     );
@@ -84,7 +97,7 @@ export class TarvenService extends TypertRemoteService {
     );
     if (!this.chapters.list(game.gameId).length) this.chapters.create(game.gameId, { kind: 'mainline', opening: game.coCreation.openingSummary }, []);
     fs.mkdirSync(path.join(dir, 'characters'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'characters', 'protagonist.md'), '# 主角\n\n' + game.coCreation.protagonistSummary);
+    game.playerCharacter = { name: game.coCreation.playerName.trim(), description: game.coCreation.protagonistSummary || '', revision: 1 };
     game.phase = 'playing';
     game.coCreation.confirmed = true;
     this.runtime.world.saveGame(game);
@@ -95,18 +108,15 @@ export class TarvenService extends TypertRemoteService {
     if (!game.coCreation.confirmed) throw new Error('请先完成共创');
     return this.chapters.create(game.gameId, input, this.runtime.world.listEntityCards(game.gameId));
   }
-  chaptersConfirm(input: any) {
-    const changes = input.changes || [];
-    const cards = this.runtime.world.listEntityCards(input.gameId);
-    if (!Array.isArray(changes) || changes.some(c => typeof c.content !== 'string' || !c.content.trim() ||
-      !(c.type === 'world' && c.id === 'world' || cards.some(card => card.id === c.id && card.type === c.type)))) throw new Error('无效设定变更');
-    return this.chapters.publish(input.gameId, input.chapterId, input.revision, input.text, changes);
+  chaptersConfirm(input: any) { return this.confirmSummary(input); }
+  chaptersCancel(input: any) { return this.cancelSummary(input); }
+  archivesEdit(input: any) {
+    return this.chapters.editArchive(input.gameId, input.chapterId, input.revision, input.expectedText, input.text);
   }
-  chaptersCancel(input: any) {
-    return this.chapters.update(input.gameId, input.chapterId, c => {
-      if (c.status !== 'review') throw new Error('章节不在确认状态');
-      c.status = 'playing'; delete c.draft;
-    });
+  workspaceGames() { return this.runtime.world.listGames().filter(g => g.workspaceId).map(g => ({ workspaceId: g.workspaceId, gameId: g.gameId })); }
+  workspaceState(input: any) {
+    const game = this.runtime.world.listGames().find(g => g.workspaceId === input.workspaceId);
+    return game ? this.state({ gameId: game.gameId }) : null;
   }
   archivesList(input: any) { return this.chapters.archives(input.gameId, input.offset); }
   archivesRead(input: any) {
@@ -159,7 +169,20 @@ export class TarvenService extends TypertRemoteService {
     return this.runtime.observers.consultScene(this.consultationInput(input));
   }
 
+  playerCharacterUpdate(input: any) {
+    const binding = this.resolve(input.dshSessionId);
+    const game = this.runtime.world.getGame(binding.gameId);
+    if (!game.coCreation.confirmed) throw new Error('请在共创对话中确认自己的角色');
+    const current = this.runtime.world.getPlayerCharacter(game.gameId);
+    if (input.revision !== current.revision) throw new Error('资料已更新，请刷新后编辑');
+    if (typeof input.name !== 'string' || !input.name.trim() || typeof input.description !== 'string') throw new Error('请填写自己的名字');
+    game.playerCharacter = { name: input.name.trim(), description: input.description, revision: current.revision + 1 };
+    this.runtime.world.saveGame(game);
+    return game.playerCharacter;
+  }
+
   async feedback(input: any) {
+    if (input?.target?.type === 'character' && input.target.id === 'protagonist') throw new Error('玩家资料请直接编辑，不记录人物偏好');
     const out = await this.runtime.submitExplicitUiFeedback({
       gameId: input?.gameId,
       branchId: input?.branchId,
@@ -226,12 +249,18 @@ export class TarvenService extends TypertRemoteService {
       skipInitialLlmGreeting: Boolean(input?.skipInitialLlmGreeting),
     });
     this.chapters.initialize(out.game.gameId);
+    if (!out.game.workspaceId) {
+      const directory = path.join(this.runtime.workspaceRoot, 'games', out.game.gameId);
+      const workspace = await this.host.workspaceRegistry.create(directory, out.game.title);
+      out.game.workspaceId = workspace.id;
+      this.runtime.world.saveGame(out.game);
+    }
     const dshSessionId =
       typeof input?.dshSessionId === 'string' && input.dshSessionId.trim()
         ? input.dshSessionId.trim()
         : undefined;
     if (dshSessionId && out.game?.gameId) {
-      this.bind({ dshSessionId, gameId: out.game.gameId });
+      await this.bind({ dshSessionId, gameId: out.game.gameId });
     }
     return out;
   }
@@ -243,6 +272,7 @@ export class TarvenService extends TypertRemoteService {
       gameId: input?.gameId,
       title: input?.title,
       worldSummary: input?.worldSummary,
+      playerName: input?.playerName,
       protagonistSummary: input?.protagonistSummary,
       openingSummary: input?.openingSummary,
       toneNotes: input?.toneNotes,

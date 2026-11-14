@@ -4,8 +4,8 @@ import crypto from 'node:crypto';
 export type ChapterKind = 'mainline' | 'episode';
 export interface Chapter {
   id: string; kind: ChapterKind; number: number; title: string;
-  status: 'playing' | 'review' | 'archived'; sessionId?: string;
-  opening: string; characterIds: string[]; locationId?: string;
+  status: 'playing' | 'review' | 'archived'; sessionId?: string; summarySessionId?: string;
+  opening?: string; characterIds: string[]; locationId?: string;
   changes?: Array<{ id: string; type: 'world' | 'character' | 'location'; content: string }>;
   feedback?: Record<string, any>;
   draft?: string; archive?: string; revision: number;
@@ -19,14 +19,33 @@ export class ChapterStore {
     return path.join(this.root, 'games', gameId, 'chapters.json');
   }
   exists(gameId: string) { return fs.existsSync(this.file(gameId)); }
-  initialize(gameId: string) { if (!this.exists(gameId)) this.save(gameId, []); }
+  initialize(gameId: string) {
+    if (!this.exists(gameId)) { this.save(gameId, []); return; }
+    const raw = (JSON.parse(fs.readFileSync(this.file(gameId), 'utf8')) as Ledger).chapters;
+    if (!raw.some(c => c.archive !== undefined)) return;
+    for (const c of raw) if (c.status === 'archived' && c.archive !== undefined) {
+      const file = this.archiveFile(gameId, c.id);
+      if (!fs.existsSync(file)) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const temp = file + '.' + crypto.randomUUID();
+        fs.writeFileSync(temp, c.archive); fs.renameSync(temp, file);
+      }
+    }
+    this.save(gameId, raw);
+  }
   list(gameId: string): Chapter[] {
     if (!this.exists(gameId)) throw new Error('此故事使用旧存档格式，请开启新篇');
-    return (JSON.parse(fs.readFileSync(this.file(gameId), 'utf8')) as Ledger).chapters;
+    return (JSON.parse(fs.readFileSync(this.file(gameId), 'utf8')) as Ledger).chapters.map(c => {
+      if (c.status === 'archived') {
+        const file = this.archiveFile(gameId, c.id);
+        if (fs.existsSync(file)) c.archive = fs.readFileSync(file, 'utf8');
+      }
+      return c;
+    });
   }
   private save(gameId: string, chapters: Chapter[]) {
     const file = this.file(gameId), temp = file + '.' + crypto.randomUUID();
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, chapters }, null, 2));
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, chapters: chapters.map(({ archive, ...index }) => index) }, null, 2));
     fs.renameSync(temp, file);
   }
   get(gameId: string, id: string) {
@@ -65,16 +84,29 @@ export class ChapterStore {
     const current = this.get(gameId, id);
     if (current.status === 'archived' && current.archive === text) return current;
     return this.update(gameId, id, c => {
-      if (c.status !== 'review' || c.revision !== revision || !text.trim()) throw new Error('存档草稿已变化，请刷新后确认');
+      if (c.status === 'archived' || c.revision !== revision || !text.trim()) throw new Error('章节已变化，请刷新后确认');
+      if (c.kind === 'episode' && changes.length) throw new Error('单元剧只发布总结');
       const dir = path.join(path.dirname(this.file(gameId)), 'chapters', id);
       fs.mkdirSync(dir, { recursive: true });
       const archive = path.join(dir, 'ARCHIVE.md');
       fs.writeFileSync(archive + '.tmp', text);
       fs.renameSync(archive + '.tmp', archive);
-      if (c.kind === 'episode' && changes.length) throw new Error('单元剧只发布总结');
       c.changes = changes;
       c.archive = text; delete c.draft; c.status = 'archived';
     });
+  }
+  private archiveFile(gameId: string, id: string) {
+    if (!id || path.basename(id) !== id || id === '..') throw new Error('无效章节编号');
+    return path.join(path.dirname(this.file(gameId)), 'chapters', id, 'ARCHIVE.md');
+  }
+  editArchive(gameId: string, id: string, revision: number, expectedText: string, text: string) {
+    const current = this.get(gameId, id);
+    if (current.status !== 'archived' || current.revision !== revision || current.archive !== expectedText)
+      throw new Error('总结已变化，请重新读取后保存');
+    if (!text.trim()) throw new Error('总结不能为空');
+    const file = this.archiveFile(gameId, id), temp = file + '.' + crypto.randomUUID();
+    fs.writeFileSync(temp, text); fs.renameSync(temp, file);
+    return this.update(gameId, id, c => { c.archive = text; });
   }
   archives(gameId: string, offset = 0) {
     const all = this.list(gameId).filter(c => c.status === 'archived');

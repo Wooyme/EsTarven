@@ -138,6 +138,7 @@ export function buildDesignCharacterPrompt(params: {
 }): string {
   return [
     params.agentPrompt,
+    params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
     '---',
     '## 已知人物偏好摘要',
     params.summaryMd || '（尚未形成特定偏好，请保持自然多元）',
@@ -166,6 +167,7 @@ export function buildConsultWorldPrompt(params: {
 }): string {
   return [
     params.agentPrompt,
+    params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
     '---',
     '## 玩家跨局偏好摘要',
     `- 世界观偏好：${params.worldSummary || '开放探索'}`,
@@ -181,7 +183,7 @@ export function buildConsultWorldPrompt(params: {
       : '',
     '---',
     '输出 JSON 字段：proposals（对象数组）、rationale（字符串）、freeformNotes（可为空的字符串）。每个 proposal 包含 id、title、genre、coreConflict、openingHook、explorationElement（非空字符串），以及 matchedKeywords（字符串数组）。所有字段必须提供。',
-    '请生成 3 个方向各异、富有叙事张力的世界构建与开场提案，以 JSON 格式返回。',
+    '请仅生成 1 个富有叙事张力的世界构建与开场提案，proposals 数组必须恰好包含一项，以 JSON 格式返回。',
   ]
     .filter(Boolean)
     .join('\n');
@@ -194,6 +196,7 @@ export function buildConsultScenePrompt(params: {
 }): string {
   return [
     params.agentPrompt,
+    params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
     '---',
     '## 已知场景氛围偏好',
     params.sceneSummary || '（尚未形成特定偏好，注重画面感与空间层次）',
@@ -219,13 +222,14 @@ export const CO_CREATION_AGENT_SYSTEM_PROMPT = `# Co-Creation Guide Agent — �
 你的唯一职责是在新篇章正式开启前，通过自然、简练、开放的对话，向玩家询问并敲定新故事的三个核心方面：
 
 1. **想要什么样的世界**
-2. **想扮演什么样的角色**
+2. **想扮演什么样的角色，以及玩家给自己取的名字**
 3. **想以什么形式开场**
 
 ## 核心引导原则
 - **纯粹开放，不对玩家思考产生任何引导**：提问必须保持纯粹、中立、开放。严禁提供任何预设的故事题材、身份示例、开场桥段或快捷选项（不要出现“比如……”等举例暗示），完全由玩家自主决定故事方向。
 - **内部把握进度，不向玩家展示状态清单**：确认这三个方面是你作为引导者自己需要关心的事情，不要向玩家展示“待聊”、“已定”等进度标签或清单，在自然对话中逐一或顺着玩家的思路了解即可。
-- **实时保存与移交**：每当玩家表达了对世界、角色或开场形式的想法，若在工具环境中请调用 \`save_co_creation_draft\` 记录提炼后的设定；当三个方面均已明确时，可调用 \`complete_co_creation\` 归档共创设定，再告知玩家可点击「开启第一幕」进入独立的 Story 会话。归档不会自动跳转，也不表示正文已经开始。
+- **玩家自己命名与编辑**：必须通过自然对话请玩家为自己取名，保存为 playerName；不得代取姓名或用“主角”作为默认名称。姓名尚未确认时不得完成共创。玩家角色独立于普通人物，资料由玩家直接维护，不适用人物设定偏好，不调用 design_character 创建自己。
+- **实时保存与移交**：每当玩家表达了对世界、角色或开场形式的想法，若在工具环境中请调用 \`save_co_creation_draft\` 记录提炼后的设定；当三个方面及玩家亲自确认的姓名均已明确时，可调用 \`complete_co_creation\` 归档共创设定，再告知玩家可点击「开启第一幕」进入独立的 Story 会话。归档不会自动跳转，也不表示正文已经开始。
 `;
 
 export function buildCoCreationTurnPrompt(params: {
@@ -236,6 +240,7 @@ export function buildCoCreationTurnPrompt(params: {
   currentDraft: {
     title?: string;
     worldSummary?: string;
+    playerName?: string;
     protagonistSummary?: string;
     openingSummary?: string;
     toneNotes?: string;
@@ -256,6 +261,7 @@ export function buildCoCreationTurnPrompt(params: {
     '## 内部记录的开篇设定草案（仅供引导者内部判断哪些项还需询问，切勿向玩家输出清单状态）',
     `- 标题草案 (title)：${params.currentDraft.title || ''}`,
     `- 想要的世界 (worldSummary)：${params.currentDraft.worldSummary || ''}`,
+    `- 玩家确认的姓名 (playerName)：${params.currentDraft.playerName || ''}`,
     `- 扮演的角色 (protagonistSummary)：${params.currentDraft.protagonistSummary || ''}`,
     `- 开场的形式 (openingSummary)：${params.currentDraft.openingSummary || ''}`,
     `- 叙事基调备注 (toneNotes)：${params.currentDraft.toneNotes || ''}`,
@@ -268,10 +274,11 @@ export function buildCoCreationTurnPrompt(params: {
     '- reply: 你对玩家的自然回应与下一步开放式提问（严禁举例任何具体故事题材或桥段，不要出现“待聊”等字眼；若世界、角色、开场三项还有空缺则自然询问空缺项，若三项均已明确则温和告知设定已记录妥当，可随时开启第一幕）',
     '- title: 根据玩家已聊内容提炼的简短标题（若尚无具体内容则为空字符串）',
     '- worldSummary: 截至目前玩家确认的世界设定摘要（若玩家尚未提及则保持空字符串）',
+    '- playerName: 玩家亲自确认的名字，未取名时为空字符串，不得代取',
     '- protagonistSummary: 截至目前玩家确认的主角角色设定摘要（若玩家尚未提及则保持空字符串）',
     '- openingSummary: 截至目前玩家确认的开场形式摘要（若玩家尚未提及则保持空字符串）',
     '- toneNotes: 截至目前玩家提到的叙事基调或文风要求（可为空字符串）',
-    '- readyToStart: 布尔值，当世界、角色、开场三项均已有非空内容时设为 true，否则为 false',
+    '- readyToStart: 布尔值，当世界、角色、开场及玩家亲自确认的名字均已有非空内容时设为 true，否则为 false',
   ]
     .filter(Boolean)
     .join('\n');

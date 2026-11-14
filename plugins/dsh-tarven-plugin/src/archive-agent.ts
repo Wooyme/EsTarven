@@ -1,7 +1,19 @@
+import { defineTool } from '@deepseek-ai/dsh-tools';
 export const name = 'tarven-archive-agent';
-export const inject = ['tools', 'systemPrompt'];
+export const inject = ['tools', 'systemPrompt', 'tarven'];
 export function apply(ctx: any) {
   ctx.systemPrompt.section({ name: 'archive', order: 0, complete: true, interpolate: false,
-    text: '你负责整理已经发生的故事。只依据提供的有效对话和确认设定，不创作事件，不把构思建议当成事实。遵循请求中的存档粒度，输出中文 Markdown，不向玩家展示内部文件名、工具编号或调度细节。单元剧只总结事件。主线记录关键事件、人物变化、未决线索、接续位置和待确认设定变更。必须通过 structured_output 返回 text 字段。' });
-  ctx.on('agent/created', ({ agent }: any) => { agent.ctx.tools.restrict({ allow: [] }); });
+    text: '你负责整理已经发生的故事。先调用 read_chapter_source 分页读完有效历史。只依据记录和确认设定，不创作事件，不把构思当事实。主线总结关键事件、人物变化、未决线索和接续位置，可提出已有设定变更；单元剧只总结事件，不修改设定。与玩家自然对话，每次调整后调用 set_chapter_summary，并展示完整中文 Markdown 总结与变更。内容只记录在当前会话，玩家点击确认归档才发布。不得暴露内部文件名、编号或调度细节。' });
+  ctx.tools.register(defineTool({ name: 'read_chapter_source', description: '分页读取本章有效历史与设定',
+    parameters: { offset: { type: 'number', description: '记录偏移，首次为零' } },
+    output: { schema: { type: 'string' }, render: (_: any, value: any) => [{ type: 'text', text: value }] },
+    execute: async (args: any, exec: any) => JSON.stringify(await ctx.tarven.readSummarySource(exec.agent.id, args.offset)) }));
+  ctx.tools.register(defineTool({ name: 'set_chapter_summary', description: '在当前会话中记录最新总结，等待玩家确认归档',
+    parameters: { text: { type: 'string', required: true, description: '完整章节总结' },
+      changes: { type: 'array', description: '已有设定变更，单元剧必须为空', items: { type: 'object', properties: {
+        id: { type: 'string', required: true }, type: { type: 'string', enum: ['world','character','location'], required: true }, content: { type: 'string', required: true }
+      }, additionalProperties: false } } },
+    output: { schema: { type: 'string' }, render: (_: any, value: any) => [{ type: 'text', text: value }] },
+    execute: (args: any, exec: any) => ctx.tarven.saveSummary(exec.agent, args) }));
+  ctx.on('agent/created', ({ agent }: any) => { agent.ctx.tools.restrict({ allow: ['read_chapter_source', 'set_chapter_summary'] }); });
 }

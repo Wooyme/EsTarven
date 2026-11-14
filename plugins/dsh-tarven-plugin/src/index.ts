@@ -1,4 +1,4 @@
-import { installChapterSessions } from './chapter-session';
+import { installChapterSessions, chapterMessageSource } from './chapter-session';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
 import { createCharacterDesignRunner } from './character-design';
@@ -13,6 +13,8 @@ export const inject = [
   'workspaceRegistry',
   'typert',
   'subagents',
+  'sessionPersistence',
+  'sessions',
 ];
 export async function apply(ctx: any, config: any) {
   await ctx.workspaceRegistry.initializeDefault(
@@ -24,6 +26,7 @@ export async function apply(ctx: any, config: any) {
   });
   await runtime.ensureDefaultDemoGameSeeded();
   const service = new TarvenService(ctx, runtime);
+  ctx.on('dispose', () => service.reviews.dispose());
   installChapterSessions(ctx, service);
   ctx.typert.register({
     package: 'dsh-tarven-plugin',
@@ -37,10 +40,10 @@ export async function apply(ctx: any, config: any) {
     const result = runtime.getDshPromptBundle(b.gameId, b.branchId, b.phase);
     if (b.chapterId) {
       const c = service.chapters.get(b.gameId, b.chapterId);
-      if (c.status !== 'playing') throw new Error('本章正在确认存档或已经结束');
+      if (c.status !== 'playing' || c.summarySessionId) throw new Error('本章正在确认存档或已经结束');
       const cards = runtime.world.listEntityCards(b.gameId).filter(card => c.kind !== 'episode' || c.characterIds.includes(card.id) || c.locationId === card.id);
-      result.runtimeContextText = [runtime.world.readWorldFiles(b.gameId)['WORLD.md'],
-        `当前章节：${c.title}\n开篇要求：${c.opening}`,
+      result.runtimeContextText = [Object.values(runtime.world.readWorldFiles(b.gameId)).join('\n\n'),
+        `当前章节：${c.title}\n开篇要求：${chapterMessageSource(agent.session.snapshotEvents().find((e: any) => chapterMessageSource(e)?.kind === 'tarven-chapter-opening'))?.opening || c.opening || ''}`,
         c.kind === 'episode' ? '本章是单元剧，只允许以下人物登场，只在所选地点发生。不得新增人物或地点。' : '',
         c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name }))),
         '已确认章节目录（分页读取工具可查看全部）：' + JSON.stringify(service.archivesList(b)),
@@ -53,8 +56,14 @@ export async function apply(ctx: any, config: any) {
     const scope = agent.ctx;
     scope.on('agent/pre-step', async (_payload: any, next: any) => {
       const binding = service.resolve(agent.session.id);
-      if (binding.chapterId && service.chapters.get(binding.gameId, binding.chapterId).status !== 'playing') return { kind: 'reject' };
-      return next();
+      if (binding.chapterId) {
+        const c = service.chapters.get(binding.gameId, binding.chapterId);
+        if (c.status !== 'playing' || c.summarySessionId) return { kind: 'reject' };
+      }
+      const decision = await next();
+      if (decision.kind !== 'enter' || !binding.chapterId) return decision;
+      const opening = await service.initializeStorySession?.(agent.session.id);
+      return opening ? { ...decision, messages: [opening, ...decision.messages] } : decision;
     });
     scope.systemPrompt.suppressRuntimeContext();
     scope.systemPrompt.section({
@@ -105,7 +114,9 @@ export async function apply(ctx: any, config: any) {
           if (binding.chapterId && service.chapters.get(binding.gameId, binding.chapterId).status !== 'playing') throw new Error('本章已暂停或结束');
           if (binding.phase !== phase) throw new Error('工具不适用于当前会话');
           return JSON.stringify(
-            await run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id }),
+            await (['design_character', 'consult_world', 'consult_scene'].includes(toolName)
+              ? service.reviews.run(toolName, { ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId: exec.callId }, run)
+              : run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id })),
           );
         },
       }),
@@ -121,7 +132,8 @@ export async function apply(ctx: any, config: any) {
     {
       title: str('标题'),
       worldSummary: str('世界'),
-      protagonistSummary: str('主角'),
+      playerName: str('玩家亲自确认的姓名；未确认不得代取'),
+      protagonistSummary: str('玩家自己的角色设定'),
       openingSummary: str('开场'),
       toneNotes: str('文风'),
     },
@@ -137,7 +149,7 @@ export async function apply(ctx: any, config: any) {
   );
   register(
     'design_character',
-    '重要角色登场前调用，检索灵感并保存原创人物档案',
+    '重要角色登场前调用，生成原创人物并等待玩家接受后保存；拒绝后不得自动重新调用',
     {
       worldContext: str('当前剧情情境', true),
       roleInStory: str('人物定位', true),
@@ -148,14 +160,14 @@ export async function apply(ctx: any, config: any) {
   );
   register(
     'consult_world',
-    '获取世界构思',
+    '生成一个世界构思，等待玩家接受后才采纳；拒绝后不得自动重新调用',
     { context: str('主题', true), themeOverride: str('本局方向') },
     'playing',
     (a: any) => service.consultWorld(a),
   );
   register(
     'consult_scene',
-    '获取场景构思并保存场景风物档案',
+    '生成场景构思，等待玩家接受后保存档案；拒绝后不得自动重新调用',
     { scenePurpose: str('场景目的', true) },
     'playing',
     (a: any) => service.consultScene(a),

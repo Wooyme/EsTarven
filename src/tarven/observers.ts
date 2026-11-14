@@ -620,7 +620,7 @@ export class ObserverManager {
       this.rotateSessionIfNeeded(playerId, 'character', 640, exposureEnv.eventId);
 
       const output = { toolCallId, exposureId: exposureEnv.payload.exposureId, ...llmRes };
-      this.options.onCharacterDesigned?.(input, output);
+      if (!input.deferPersistence) this.options.onCharacterDesigned?.(input, output);
       return output;
     });
   }
@@ -670,7 +670,7 @@ export class ObserverManager {
         toolCallId,
         ...llmRes,
       };
-      this.options.onSceneConsulted?.(input, output);
+      if (!input.deferPersistence) this.options.onSceneConsulted?.(input, output);
       return output;
     });
   }

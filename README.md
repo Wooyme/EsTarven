@@ -76,6 +76,8 @@ pnpm start
 
 `consult_world`、`consult_scene` 同样使用原生子会话，菜单中分别显示「世界构思：…」「场景构思：…」。只有当前 Story 实际创建子会话后，原生页头才显示子 Agent 入口。两类顾问收到当前世界设定、设定集及相应偏好摘要，使用独立的 `tarven-world` / `tarven-scene` preset，只提供 `structured_output`，不继承 Story 的操作工具。三个构思工具统一使用 `delivery: 'caller'` 返回结果，失败不回退到独立 HTTP 推理。`save_co_creation_draft`、`complete_co_creation` 为数据操作，不创建子 Agent。
 
+三个构思工具会先在当前聊天中展示候选卡片，并在原生输入区等待「接受 / 重试 / 拒绝」。只有接受才保存设定；世界构思每次仅提供一个候选。可选偏好会随决定返回主 Agent，并进入长期阅读偏好分析。重试携带先前版本和偏好重新生成；拒绝不会保存候选。浏览器刷新可恢复当前确认，服务重启后未完成的确认标记为中断。
+
 Linux 需要可用的 DSH 只读沙箱（Bubblewrap 或 Landlock）。源码宿主若未构建 Landlock，可在具备 `musl-gcc` 的环境运行 `pnpm --dir ../deepseek-harness/native/system build:native`，或安装对应版本的官方平台预编译包；后端不可用时保留报错，不放宽资料库权限。检索使用管道和内存筛选，不依赖临时文件。
 
 人物 Hypothesis 区分外貌／穿搭与其他特征（性格、身份、背景等），不迁移或兼容历史未分类记录。成功设计保存人物档案，并在原生回合结束后展示姓名、性别、外貌和性格卡片；历史卡片仅依赖原生回放，完整档案始终在设定集查看。

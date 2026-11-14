@@ -50,6 +50,7 @@ export interface FeedbackAnalysisResult {
 }
 
 export interface CoCreationTurnResult {
+  playerName: string;
   reply: string;
   suggestedReplies: string[];
   title: string;
@@ -103,6 +104,7 @@ export interface LlmDriver {
     currentDraft: {
       title?: string;
       worldSummary?: string;
+      playerName?: string;
       protagonistSummary?: string;
       openingSummary?: string;
       toneNotes?: string;
@@ -273,6 +275,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     currentDraft: {
       title?: string;
       worldSummary?: string;
+      playerName?: string;
       protagonistSummary?: string;
       openingSummary?: string;
       toneNotes?: string;
@@ -290,6 +293,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
       suggestedReplies: [],
       title: readString(data, 'title', true),
       worldSummary: readString(data, 'worldSummary', true),
+      playerName: readString(data, 'playerName', true),
       protagonistSummary: readString(data, 'protagonistSummary', true),
       openingSummary: readString(data, 'openingSummary', true),
       toneNotes: readString(data, 'toneNotes', true),
@@ -367,8 +371,8 @@ export type ConsultationRunners = Pick<LlmDriver, 'consultWorld' | 'consultScene
 
 export function parseWorldConsultation(value: unknown): Omit<ConsultWorldOutput, 'toolCallId'> {
   const data = readObject(value);
-  if (!Array.isArray(data.proposals) || data.proposals.length === 0) {
-    throw new Error('DeepSeek 未返回世界构思提案');
+  if (!Array.isArray(data.proposals) || data.proposals.length !== 1) {
+    throw new Error('DeepSeek 必须返回且仅返回一个世界构思提案');
   }
   return {
     proposals: data.proposals.map((value) => {

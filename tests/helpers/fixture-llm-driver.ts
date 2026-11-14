@@ -42,7 +42,7 @@ export class FixtureLlmDriver implements LlmDriver {
   async consultWorld(params: Parameters<LlmDriver['consultWorld']>[0]) {
     const topic = params.input.themeOverride || params.input.context;
     return {
-      proposals: [1, 2, 3].map((i) => ({
+      proposals: [1].map((i) => ({
         id: `proposal-${i}`, title: `${topic} ${i}`, genre: topic,
         coreConflict: `测试冲突 ${i}`, openingHook: `测试开场 ${i}`,
         matchedKeywords: [topic], explorationElement: `测试探索 ${i}`,
@@ -64,17 +64,17 @@ export class FixtureLlmDriver implements LlmDriver {
 
   async runCoCreationTurn(params: Parameters<LlmDriver['runCoCreationTurn']>[0]) {
     const draft = {
-      title: '', worldSummary: '', protagonistSummary: '', openingSummary: '', toneNotes: '',
+      title: '', worldSummary: '', playerName: '', protagonistSummary: '', openingSummary: '', toneNotes: '',
       ...params.currentDraft,
     };
     if (params.playerMessage) {
       const field = !draft.worldSummary ? 'worldSummary' :
-        !draft.protagonistSummary ? 'protagonistSummary' : 'openingSummary';
+        !draft.protagonistSummary ? 'protagonistSummary' : !draft.openingSummary ? 'openingSummary' : 'playerName';
       draft[field] = params.playerMessage;
     }
     return {
       ...draft, reply: '已记录测试设定，请继续。', suggestedReplies: [],
-      readyToStart: Boolean(draft.worldSummary && draft.protagonistSummary && draft.openingSummary),
+      readyToStart: Boolean(draft.playerName && draft.worldSummary && draft.protagonistSummary && draft.openingSummary),
     };
   }
 

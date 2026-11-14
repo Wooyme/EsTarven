@@ -157,6 +157,9 @@ export interface ObserverRunResult {
  */
 export interface DesignCharacterInput {
   /** Exact native caller; used to attach a managed design child to its Story session. */
+  /** Internal: native review defers publication until acceptance. */
+  deferPersistence?: boolean;
+  revisionContext?: string;
   parentSessionId?: string;
   signal?: AbortSignal;
   entityId?: string;
@@ -192,6 +195,9 @@ export interface DesignCharacterOutput {
 }
 
 export interface ConsultWorldInput {
+  /** Internal: native review defers publication until acceptance. */
+  deferPersistence?: boolean;
+  revisionContext?: string;
   parentSessionId?: string;
   signal?: AbortSignal;
   storyContext?: string;
@@ -220,6 +226,9 @@ export interface ConsultWorldOutput {
 }
 
 export interface ConsultSceneInput {
+  /** Internal: native review defers publication until acceptance. */
+  deferPersistence?: boolean;
+  revisionContext?: string;
   parentSessionId?: string;
   signal?: AbortSignal;
   storyContext?: string;
@@ -274,6 +283,7 @@ export interface CoCreationDraft {
   customDirection: string;
   customOpening: string;
   worldSummary?: string;
+  playerName?: string;
   protagonistSummary?: string;
   openingSummary?: string;
   toneNotes?: string;
@@ -288,6 +298,8 @@ export interface CoCreationDraft {
 }
 
 export interface GameMetadata {
+  playerCharacter?: { name: string; description: string; revision: number };
+  workspaceId?: string;
   gameId: string;
   playerId: string;
   title: string;

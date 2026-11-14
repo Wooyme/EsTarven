@@ -8,7 +8,7 @@ const strings = { type: 'array', items: text } as const;
 export const WORLD_SCHEMA = {
   type: 'object',
   properties: {
-    proposals: { type: 'array', items: {
+    proposals: { type: 'array', description: '必须且只能包含一个候选', items: {
       type: 'object', properties: {
         id: text, title: text, genre: text, coreConflict: text, openingHook: text,
         matchedKeywords: strings, explorationElement: text,

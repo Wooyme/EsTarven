@@ -32,21 +32,7 @@ window.__ModuleLoader__.load({
 
     var remoteRef = null;
     var requestedCharacterId = null;
-    var routeMethods = {
-  "/feedback": "feedback",
-  "/entities/upsert": "entitiesUpsert",
-  "/preference-correction": "preferenceCorrection",
-  "/games/co-create/start": "gamesCoCreateStart",
-  "/games/co-create/draft": "gamesCoCreateDraft",
-  "/state": "state",
-  "/bind": "bind",
-  "/games/confirm-co-creation": "gamesConfirmCoCreation",
-  "/chapters/create": "chaptersCreate",
-  "/chapters/draft": "chaptersDraft",
-  "/chapters/confirm": "chaptersConfirm",
-  "/chapters/cancel": "chaptersCancel",
-  "/session/edit": "sessionEdit"
-};
+    var routeMethods = {"/feedback": "feedback", "/entities/upsert": "entitiesUpsert", "/preference-correction": "preferenceCorrection", "/games/co-create/start": "gamesCoCreateStart", "/games/co-create/draft": "gamesCoCreateDraft", "/state": "state", "/bind": "bind", "/games/confirm-co-creation": "gamesConfirmCoCreation", "/chapters/create": "chaptersCreate", "/chapters/confirm": "chaptersConfirm", "/chapters/cancel": "chaptersCancel", "/session/edit": "sessionEdit", "/chapters/end": "chaptersEnd", "/archives/edit": "archivesEdit", "/workspace/state": "workspaceState", "/workspace/games": "workspaceGames", "/consultations/state": "consultationsState", "/consultations/decide": "consultationsDecide", "/player-character/update": "playerCharacterUpdate"};
     function remoteCall(endpoint, body) {
       return Promise.resolve().then(function () {
         return remoteRef.tarven[routeMethods[endpoint]](JSON.parse(JSON.stringify(body || {})));
@@ -229,6 +215,8 @@ window.__ModuleLoader__.load({
         '  align-items: center;',
         '  gap: 5px;',
         '  height: 28px;',
+        '  flex-shrink: 0;',
+        '  white-space: nowrap;',
         '  padding: 0 8px;',
         '  border: none;',
         '  border-radius: var(--dsw-radius-sm, 8px);',
@@ -248,17 +236,21 @@ window.__ModuleLoader__.load({
         '  background: var(--dsw-alias-button-secondary-fill, var(--dsw-alias-bg-layer-2));',
         '  color: var(--dsw-alias-label-primary);',
         '}',
+        '.tv-dock-error { margin: 6px 8px; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-size-body-sm, 13px); }',
         '.tv-msg-actions {',
         '  display: inline-flex;',
         '  align-items: center;',
         '  gap: 2px;',
         '  margin-left: 2px;',
+        '  min-width: 0;',
         '}',
         '.tv-msg-btn {',
         '  display: inline-flex;',
         '  align-items: center;',
         '  gap: 4px;',
         '  height: 28px;',
+        '  flex-shrink: 0;',
+        '  white-space: nowrap;',
         '  padding: 0 8px;',
         '  border: none;',
         '  border-radius: var(--dsw-radius-sm, 8px);',
@@ -268,7 +260,9 @@ window.__ModuleLoader__.load({
         '  cursor: pointer;',
         '  transition: background-color .14s ease, color .14s ease;',
         '}',
-        '.tv-msg-btn:hover {',
+        '.tv-msg-btn:disabled { opacity: .4; cursor: default; }',
+        '.tv-msg-btn:focus-visible { outline: 2px solid var(--dsw-alias-border-focus); outline-offset: 2px; }',
+        '.tv-msg-btn:not(:disabled):hover {',
         '  background: var(--dsw-alias-interactive-bg-hover);',
         '  color: var(--dsw-alias-label-primary);',
         '}',
@@ -590,28 +584,15 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function resolvePrimaryWorkspaceId() {
-      try {
-        if (workspacesRef && workspacesRef.list && typeof workspacesRef.list.getSnapshot === 'function') {
-          var snap = workspacesRef.list.getSnapshot();
-          var items = (snap && snap.items) || [];
-          if (items[0] && items[0].workspaceId) {
-            return items[0].workspaceId;
-          }
-        }
-      } catch (e) {}
-      return null;
-    }
-
     // Create a brand-new DSH session via DSH's sessions service and open it in the conversation panel
-    function createAndOpenFreshDshSession(bindGameId, chapterId) {
+    function createAndOpenFreshDshSession(bindGameId, chapterId, explicitWorkspaceId) {
       if (layoutRef && typeof layoutRef.selectPanel === 'function') {
         try {
           layoutRef.selectPanel(null);
         } catch (e) {}
       }
 
-      var workspaceId = resolvePrimaryWorkspaceId();
+      var workspaceId = explicitWorkspaceId || (sharedStore.state && sharedStore.state.game && sharedStore.state.game.gameId === bindGameId && sharedStore.state.game.workspaceId);
       if (sessionsRef && typeof sessionsRef.create === 'function' && workspaceId) {
         return sessionsRef
           .create({ workspaceId: workspaceId })
@@ -641,30 +622,10 @@ window.__ModuleLoader__.load({
             }
             return newSessionId || null;
           })
-          .catch(function () {
-            return null;
-          });
+          .catch(function (error) { throw error; });
       }
 
-      // Fallback if DSH services are not available: click New Session button in sidebar
-      try {
-        var newBtn = document.querySelector('button[aria-label="New session"]');
-        if (!newBtn) {
-          var buttons = document.querySelectorAll('button, a');
-          for (var i = 0; i < buttons.length; i++) {
-            var btn = buttons[i];
-            var txt = (btn.textContent || '').trim();
-            if (txt.indexOf('New Session') === 0 || txt.indexOf('新建会话') === 0) {
-              newBtn = btn;
-              break;
-            }
-          }
-        }
-        if (newBtn) {
-          newBtn.click();
-        }
-      } catch (e) {}
-      return Promise.resolve(null);
+      return Promise.reject(new Error('未找到故事工作区'));
     }
 
     function submitPromptInDshSession(targetSessionId, promptTextToSend) {
@@ -805,7 +766,7 @@ window.__ModuleLoader__.load({
         .then(function (res) {
           var createdGame = res && res.game;
           var createdGameId = createdGame && createdGame.gameId;
-          return createAndOpenFreshDshSession(createdGameId).then(function (newSessionId) {
+          return createAndOpenFreshDshSession(createdGameId, undefined, createdGame.workspaceId).then(function (newSessionId) {
             if (newSessionId && createdGameId) {
               sessionGameMap[newSessionId] = createdGameId;
             }
@@ -850,6 +811,25 @@ window.__ModuleLoader__.load({
     // Full-page view for complex character profiles, locations, world settings,
     // and Codex Preference Feedback with an always-available optional input box.
     // ============================================================================
+    function PlayerCharacterEditor(props) {
+      var profile = props.profile || {name:'',description:'',revision:0};
+      var nameState=useState(profile.name), descriptionState=useState(profile.description), busyState=useState(false), errorState=useState('');
+      useEffect(function(){nameState[1](profile.name);descriptionState[1](profile.description);errorState[1]('');},[props.game && props.game.gameId,profile.revision]);
+      function save() {
+        busyState[1](true);errorState[1]('');
+        postTarven('/player-character/update',{dshSessionId:currentDshSessionId,revision:profile.revision,name:nameState[0],description:descriptionState[0]})
+          .then(function(){return sharedStore.refresh(props.game.gameId);})
+          .catch(function(e){errorState[1](e.message);}).finally(function(){busyState[1](false);});
+      }
+      if (!props.game || !props.game.coCreation.confirmed) return h('p',null,'请在共创对话中为自己取名并确认角色设定。');
+      return h('div',{className:'tv-longtext-box','data-testid':'tarven-player-editor'},
+        h('h3',null,'我的角色'),h('p',null,'你可以直接修改自己的名字与资料，保存后用于后续故事。'),
+        h('label',null,'我的名字',h('input',{className:'tv-input',value:nameState[0],disabled:busyState[0],onChange:function(e){nameState[1](e.target.value);}})),
+        h('label',null,'我的资料',h('textarea',{className:'tv-textarea',rows:16,value:descriptionState[0],disabled:busyState[0],onChange:function(e){descriptionState[1](e.target.value);}})),
+        errorState[0] ? h('p',{role:'alert'},errorState[0]) : null,
+        renderActionButton(busyState[0]?'保存中…':'保存我的资料',save,'primary',busyState[0] || !nameState[0].trim()));
+    }
+
     function TarvenCodexTabView() {
       var snap = useSharedTarvenState();
       var state = snap.state;
@@ -1015,6 +995,7 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'tv-tab-group' },
             [
+              { id: 'player', label: '我的角色' },
               { id: 'character', label: '登场人物 (' + characters.length + ')' },
               { id: 'location', label: '场景风物 (' + locations.length + ')' },
               { id: 'world', label: '世界背景' },
@@ -1035,7 +1016,7 @@ window.__ModuleLoader__.load({
                 t.label
               );
             }),
-            tab !== 'world'
+            (tab === 'character' || tab === 'location')
               ? renderActionButton(
                   creating ? '收起表单' : tab === 'character' ? '+ 补充人物' : '+ 补充场景',
                   function () {
@@ -1047,7 +1028,7 @@ window.__ModuleLoader__.load({
               : null
           )
         ),
-        creating && tab !== 'world'
+        creating && (tab === 'character' || tab === 'location')
           ? h(
               'div',
               { className: 'tv-pref-box' },
@@ -1068,7 +1049,7 @@ window.__ModuleLoader__.load({
                 className: 'tv-textarea',
                 placeholder:
                   tab === 'character'
-                    ? '描述TA的身份、气场、性格特征或与主角的渊源'
+                    ? '描述TA的身份、气场、性格特征或与你的渊源'
                     : '描述这里的风貌、气氛、历史细节或潜藏的秘密',
                 value: newDesc,
                 onChange: function (e) {
@@ -1095,7 +1076,7 @@ window.__ModuleLoader__.load({
               )
             )
           : null,
-        tab === 'world'
+        tab === 'player' ? h(PlayerCharacterEditor, { game: activeGame, profile: state && state.playerCharacter }) : tab === 'world'
           ? h(
               'div',
               { className: 'tv-codex-detail' },
@@ -1374,19 +1355,35 @@ window.__ModuleLoader__.load({
     // ============================================================================
     function TarvenTimelineTabView() {
       var state = useSharedTarvenState().state;
+      var _id = useState(null), id = _id[0], setId = _id[1];
+      var _text = useState(null), text = _text[0], setText = _text[1];
+      var _base = useState(null), base = _base[0], setBase = _base[1];
+      var _busy = useState(false), busy = _busy[0], setBusy = _busy[1];
+      var chapters = (state && state.chapters || []).filter(function(c) { return c.status === 'archived'; });
+      var chapter = chapters.find(function(c) { return c.id === id; }) || chapters[0];
+      return h('div', {className:'tv-peer-tab-view','data-testid':'tarven-tab-timeline'}, h('h2',null,'故事脉络'),
+        chapters.length ? h('div',null,
+          h('div',{className:'tv-tab-group'}, chapters.map(function(c) { return renderActionButton(c.title,function() { setId(c.id);setText(null);setBase(null); },'secondary'); })),
+          h('h3',null,chapter.title), renderMarkdownOrText(chapter.archive),
+          h('textarea',{className:'tv-textarea',rows:20,'aria-label':'编辑章节总结',value:text === null ? chapter.archive : text,onChange:function(e) { if (!base) setBase({text:chapter.archive,revision:chapter.revision});setText(e.target.value); }}),
+          renderActionButton('保存总结',function() {
+            setBusy(true); remoteCall('/archives/edit',{gameId:state.game.gameId,chapterId:chapter.id,revision:base.revision,expectedText:base.text,text:text})
+              .then(function() {setText(null);setBase(null);return sharedStore.refresh();}).catch(function(e){showToast(e.message,'error');}).finally(function(){setBusy(false);});
+          },'primary',busy || text === null)) : h('p',null,'尚无已归档章节'));
+    }
+
+    var chapterSetupState = null;
+    function TarvenChapterSetup() {
+      var state = chapterSetupState;
       var game = state && state.game;
       var _selection = useState(null), selected = _selection[0], setSelected = _selection[1];
-      var _kind = useState('mainline'), kind = _kind[0], setKind = _kind[1];
+      var _kind = useState('episode'), kind = _kind[0], setKind = _kind[1];
       var _characters = useState([]), characters = _characters[0], setCharacters = _characters[1];
       var _search = useState(''), search = _search[0], setSearch = _search[1];
       var _location = useState(''), location = _location[0], setLocation = _location[1];
       var _opening = useState(''), opening = _opening[0], setOpening = _opening[1];
-      var _changes = useState(null), changes = _changes[0], setChanges = _changes[1];
-      var _draft = useState(null), draft = _draft[0], setDraft = _draft[1];
       var _busy = useState(false), busy = _busy[0], setBusy = _busy[1];
       var _error = useState(''), error = _error[0], setError = _error[1];
-      var _domain = useState('plot'), domain = _domain[0], setDomain = _domain[1];
-      var _reason = useState(''), reason = _reason[0], setReason = _reason[1];
       if (!game) return h('div', { className: 'tv-empty' }, '请先开启新篇');
       var chapters = state.chapters || [], cards = state.cards || [];
       var chapter = chapters.find(function(c) { return c.id === selected; }) || state.chapter;
@@ -1395,37 +1392,15 @@ window.__ModuleLoader__.load({
         return Promise.resolve().then(work).catch(function(e) { setError(e.message || '操作失败，请重试'); }).finally(function() { setBusy(false); });
       }
       function open(c) {
-        return (c.sessionId ? Promise.resolve(c.sessionId) : createAndOpenFreshDshSession(game.gameId, c.id)).then(function(id) {
+        return (c.sessionId ? Promise.resolve(c.sessionId) : createAndOpenFreshDshSession(game.gameId, c.id, game.workspaceId)).then(function(id) {
           if (!id) throw new Error('创建章节会话失败');
           currentDshSessionId = id; sessionGameMap[id] = game.gameId;
-          uiWorkspaceRef.openSession(id);
+          uiWorkspaceRef.openSession(id); layoutRef.selectPanel(null);
           return sharedStore.refresh(game.gameId, id);
         });
       }
       function request(route, body) { return postTarven(route, Object.assign({ gameId: game.gameId, chapterId: chapter && chapter.id, dshSessionId: chapter && chapter.sessionId }, body || {})); }
-      return h('div', { className: 'tv-peer-tab-view', 'data-testid': 'tarven-tab-timeline' },
-        h('h2', null, '故事脉络'), error ? h('p', { role: 'alert' }, error) : null,
-        h('div', { className: 'tv-tab-group' }, chapters.map(function(c) {
-          return h(Button || 'button', { key: c.id, onClick: function() { setSelected(c.id); setDraft(c.draft || ''); setChanges(c.changes || []); } }, c.title + ' · ' + ({playing:'进行中', review:'待确认', archived:'已存档'})[c.status]);
-        })),
-        chapter ? h('section', { className: 'tv-longtext-box' }, h('h3', null, chapter.title),
-          renderActionButton('查看对话', function() { act(function() { return open(chapter); }); }, 'secondary', busy),
-          chapter.status === 'archived' ? renderMarkdownOrText(chapter.archive) : null,
-          chapter.status === 'playing' ? renderActionButton('结束本章并整理存档', function() { act(function() {
-            return open(chapter).then(function() { return request('/chapters/draft', { dshSessionId: currentDshSessionId }); }).then(function(c) { setDraft(c.draft); setChanges(c.changes || []); return sharedStore.refresh(); });
-          }); }, 'primary', busy) : null,
-          chapter.status === 'review' ? h('div', null,
-            h('textarea', { className: 'tv-textarea', rows: 20, value: draft === null ? chapter.draft || '' : draft, onChange: function(e) { setDraft(e.target.value); }, 'aria-label': '编辑章节存档' }),
-            (changes || chapter.changes || []).map(function(change, i) { return h('div', {key:change.type+change.id}, h('h4',null,'设定变更：' + (change.type === 'world' ? '世界背景' : (cards.find(function(card) { return card.id === change.id; }) || {}).name || '人物或地点')), h('textarea', {className:'tv-textarea',rows:8,value:change.content,onChange:function(e) { var next=(changes || chapter.changes).slice(); next[i]=Object.assign({},change,{content:e.target.value});setChanges(next); }})); }),
-            renderActionButton('确认存档', function() { act(function() { return request('/chapters/confirm', { revision: chapter.revision, text: draft === null ? chapter.draft : draft, changes: changes || chapter.changes || [] }).then(function() { return sharedStore.refresh(); }); }); }, 'primary', busy),
-            renderActionButton('返回故事', function() { act(function() { return request('/chapters/cancel').then(function() { return sharedStore.refresh(); }); }); }, 'secondary', busy)) : null,
-          chapter.status === 'playing' && chapter.sessionId === currentDshSessionId ? h('div', { className: 'tv-pref-box' },
-            h('h4', null, '最后一轮'),
-            renderActionButton('撤回上一次操作', function() { act(function() { return request('/session/edit', { action: 'undo', expectedMessageId: (state.checkpoints[state.checkpoints.length - 1] || {}).assistantMessageId }).then(function(r) { var actions = inputActionsBySession[currentDshSessionId]; if (actions) actions.setDraft(r.draft); switchToConversationTab('对话'); }); }); }, 'secondary', busy),
-            h('select', { className: 'tv-input', value: domain, onChange: function(e) { setDomain(e.target.value); }, 'aria-label': '重新生成的反馈领域' }, Object.entries({plot:'情节',writing:'文笔',character:'人物',scene:'场景',world:'世界设定'}).map(function(pair) { return h('option', { key: pair[0], value: pair[0] }, pair[1]); })),
-            h('textarea', { className: 'tv-textarea', value: reason, placeholder: '选填：希望怎样改进这次回复', onChange: function(e) { setReason(e.target.value); } }),
-            renderActionButton('按反馈重新生成', function() { act(function() { return request('/session/edit', { action: 'regenerate', expectedMessageId: (state.checkpoints[state.checkpoints.length - 1] || {}).assistantMessageId, domain: domain, reason: reason }).then(function() { switchToConversationTab('对话'); }); }); }, 'primary', busy)) : null
-        ) : null,
+      return h('div', {className:'tv-peer-tab-view'}, error ? h('p',{role:'alert'},error) : null,
         h('section', { className: 'tv-longtext-box' }, h('h3', null, '开启新章'),
           h('select', { className: 'tv-input', value: kind, onChange: function(e) { setKind(e.target.value); } }, h('option', {value:'mainline'}, '主线'), h('option', {value:'episode'}, '单元剧')),
           kind === 'episode' ? h('div', null,
@@ -1798,7 +1773,6 @@ window.__ModuleLoader__.load({
     // and `开启新篇` lives in the left sidebar menu bar.
     // ============================================================================
     function TarvenQuietDockBar(props) {
-      if (props && props.session && props.session.subagent) return null;
       return h(TarvenRootDockBar, props);
     }
 
@@ -1827,6 +1801,7 @@ window.__ModuleLoader__.load({
       var _busy = useState(false);
       var busy = _busy[0];
       var setBusy = _busy[1];
+      var _actionError = useState(''), actionError = _actionError[0], setActionError = _actionError[1];
 
       useEffect(
         function () {
@@ -1890,6 +1865,21 @@ window.__ModuleLoader__.load({
           });
       }
 
+      var chapter = state && state.chapter;
+      var isSummary = chapter && chapter.summarySessionId === currentSessionId;
+      function chapterAction(route, body) {
+        if (busy) return;
+        setActionError('');
+        setBusy(true);
+        return remoteCall(route,Object.assign({dshSessionId:currentSessionId},body || {})).then(function(result) {
+          if (result.childSessionId) uiWorkspaceRef.openSession(result);
+          else if (result.sessionId) uiWorkspaceRef.openSession(result.sessionId);
+          return sharedStore.refresh();
+        }).catch(function(e){
+          console.error('Tarven chapter action failed', e);
+          setActionError(route === '/chapters/end' ? '未能开启章节整理，请检查服务状态后重试。' : '操作未完成，请稍后重试。');
+        }).finally(function(){setBusy(false);});
+      }
       var modalTitle = '';
       var modalBody = null;
       if (activeModal && activeModal.kind === 'turn_feedback') {
@@ -1935,6 +1925,11 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'tv-dock-actions' },
+            chapter && chapter.status !== 'archived' ? (isSummary
+              ? h('div',null,
+                renderActionButton('确认归档',function(){chapterAction('/chapters/confirm',{version:state.summary && state.summary.version});},'primary',busy || !state.summary || !state.summary.ready),
+                renderActionButton('返回正文',function(){chapterAction('/chapters/cancel');},'secondary',busy))
+              : renderActionButton(busy ? '正在开启整理…' : chapter.summarySessionId ? '继续整理章节' : '结束章节',function(){chapterAction('/chapters/end');},'primary',busy)) : null,
             isCoCreating && activeGame
               ? h(
                   'button',
@@ -1949,6 +1944,7 @@ window.__ModuleLoader__.load({
               : null
           )
         ),
+        actionError ? h('p', {role:'alert',className:'tv-dock-error'}, actionError) : null,
         activeModal && modalBody && Modal
           ? h(
               Modal,
@@ -1969,7 +1965,28 @@ window.__ModuleLoader__.load({
     // ============================================================================
     // Quiet Assistant Message Actions (`conversation.chat.assistant-actions`)
     // ============================================================================
-    function TarvenAssistantMessageActions() {
+    function TarvenAssistantMessageActions(props) {
+      var state = useSharedTarvenState().state;
+      var _reason = useState(''), reason = _reason[0], setReason = _reason[1];
+      var _domain = useState('plot'), domain = _domain[0], setDomain = _domain[1];
+      var _regenerate = useState(false), regenerateOpen = _regenerate[0], setRegenerateOpen = _regenerate[1];
+      var _busy = useState(false), busy = _busy[0], setBusy = _busy[1];
+      var _error = useState(''), error = _error[0], setError = _error[1];
+      var cp = state && (state.checkpoints || []).slice(-1)[0];
+      var last = cp && props && props.messageId === cp.assistantMessageId && state.chapter && state.chapter.status === 'playing' && !state.chapter.summarySessionId;
+      function edit(action) {
+        if (busy || !last) return;
+        var sessionId = currentDshSessionId;
+        setBusy(true); setError('');
+        remoteCall('/session/edit',{dshSessionId:sessionId,action:action,expectedMessageId:props.messageId,domain:domain,reason:reason}).then(function(r){
+          if(action === 'undo' && inputActionsBySession[sessionId]) inputActionsBySession[sessionId].setDraft(r.draft);
+          setRegenerateOpen(false);
+          return sharedStore.refresh(undefined, sessionId);
+        }).catch(function(e){
+          if (action === 'regenerate') setError(e.message);
+          else showToast(e.message,'error');
+        }).finally(function(){setBusy(false);});
+      }
       useEffect(function () {
         ensureStylesInjected();
       }, []);
@@ -2001,18 +2018,30 @@ window.__ModuleLoader__.load({
           IconListPenOutlineRegular ? h(IconListPenOutlineRegular, { width: 14, height: 14 }) : null,
           h('span', null, '文笔感受')
         ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'tv-msg-btn',
-            onClick: function () {
-              switchToConversationTab('故事脉络');
-            },
-          },
-          IconBranchOutlineRegular ? h(IconBranchOutlineRegular, { width: 14, height: 14 }) : null,
-          h('span', null, '章节与最后一轮操作')
-        )
+        last ? h(Button || 'button', {
+          type: 'button', variant: 'ghost', size: 'sm', className: 'tv-msg-btn',
+          disabled: busy, onClick: function(){edit('undo');}
+        }, busy && !regenerateOpen ? '正在撤回…' : '撤回上一次操作') : null,
+        last ? h(Button || 'button', {
+          type: 'button', variant: 'ghost', size: 'sm', className: 'tv-msg-btn',
+          disabled: busy, 'aria-haspopup': 'dialog',
+          onClick: function(){setError('');setRegenerateOpen(true);}
+        }, '按反馈重新生成') : null,
+        regenerateOpen && last && Modal ? h(Modal, {
+          open: true, title: '按反馈重新生成', closeLabel: '关闭',
+          onClose: function(){if (!busy) setRegenerateOpen(false);},
+          footer: h(React.Fragment, null,
+            renderActionButton('取消',function(){setRegenerateOpen(false);},'ghost',busy),
+            renderActionButton(busy ? '正在重新生成…' : '重新生成',function(){edit('regenerate');},'primary',busy))
+        }, h('div', {className:'tv-modal-body'},
+          h('label', {style:{display:'flex',flexDirection:'column',gap:4}}, h('span',{className:'tv-field-label'},'反馈领域'),
+            h('select',{className:'tv-input',value:domain,disabled:busy,'data-modal-autofocus':true,
+              onChange:function(e){setDomain(e.target.value);}},
+              Object.entries({plot:'情节',writing:'文笔',character:'人物',scene:'场景',world:'世界设定'}).map(function(p){return h('option',{key:p[0],value:p[0]},p[1]);}))),
+          h('label', {style:{display:'flex',flexDirection:'column',gap:4}}, h('span',{className:'tv-field-label'},'改进要求（可选）'),
+            h('textarea',{className:'tv-textarea',rows:3,value:reason,disabled:busy,
+              placeholder:'选填：希望怎样改进这次回复',onChange:function(e){setReason(e.target.value);}})),
+          error ? h('p',{role:'alert'},error) : null)) : null
       );
     }
 
@@ -2049,6 +2078,87 @@ window.__ModuleLoader__.load({
       })) : null;
     }
 
+    var reviewState = {}, reviewListeners = [], reviewPublisher = null, reviewSeats = {};
+    function reviewNotify() { reviewListeners.forEach(function(fn) { fn(); }); }
+    function refreshReviews(sessionId) {
+      return remoteCall('/consultations/state', { dshSessionId: sessionId }).then(function(rows) {
+        reviewState[sessionId] = rows;
+        var pending = rows.find(function(r) { return r.status === 'pending' || r.status === 'failed'; });
+        var key = pending && pending.id + ':' + pending.version;
+        var seat = reviewSeats[sessionId];
+        if (seat && seat.key !== key) { seat.remove(); delete reviewSeats[sessionId]; }
+        if (pending && !reviewSeats[sessionId] && reviewPublisher) {
+          reviewSeats[sessionId] = { key: key, remove: reviewPublisher({ key: key, kind: 'tarven-review', sessionId: sessionId, reviewId: pending.id }, function() { return Promise.resolve(); }) };
+        }
+        reviewNotify();
+      });
+    }
+    function useReviews(sessionId) {
+      var tick = useState(0), setTick = tick[1];
+      useEffect(function() {
+        var update = function() { setTick(function(n) { return n + 1; }); };
+        reviewListeners.push(update);
+        return function() { reviewListeners = reviewListeners.filter(function(fn) { return fn !== update; }); };
+      }, []);
+      return reviewState[sessionId] || [];
+    }
+    function reviewTitle(tool) { return tool === 'design_character' ? '人物构思' : tool === 'consult_scene' ? '场景构思' : '世界构思'; }
+    function reviewBody(tool, output) {
+      if (!output) return null;
+      var fields = tool === 'design_character' ? output.template : tool === 'consult_scene' ? output.sceneTemplate : output.proposals && output.proposals[0];
+      var names = { suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', relationshipDynamic:'人物关系', narrativeHook:'故事引子', suggestedLocation:'地点', atmosphere:'氛围', sensoryDetails:'感官细节', stagingDynamic:'人物与空间', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
+      return h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} }, Object.keys(names).filter(function(k) { return fields && fields[k]; }).map(function(k) {
+        return h('section', {key:k}, h('strong',null,names[k]), h('p',null,Array.isArray(fields[k]) ? fields[k].join('\n') : fields[k]));
+      }));
+    }
+    function ConsultationCard(props) {
+      var rows = useReviews(props.sessionId);
+      var r = rows.find(function(row) { return row.callId === props.callId; });
+      useEffect(function() { refreshReviews(props.sessionId).catch(function() {}); }, [props.sessionId, props.callId]);
+      if (!r) {
+        var output;
+        try { output = JSON.parse(props.block.content.filter(function(c){return c.type==='text';}).map(function(c){return c.text;}).join('')); } catch (_) {}
+        return h('article',{className:'tv-longtext-box'},h('strong',null,reviewTitle(props.toolName)),output ? reviewBody(props.toolName,output) : h('p',null,props.phase === 'result' ? '构思已结束' : '正在构思…'));
+      }
+      var labels = {generating:'正在构思…',pending:'等待确认',accepted:'已接受',rejected:'已拒绝',cancelled:'已中断',failed:'生成失败'};
+      return h('article',{className:'tv-longtext-box'},h('strong',null,reviewTitle(r.tool)),h('p',null,labels[r.status]),reviewBody(r.tool,r.output),
+        r.error ? h('p',{role:'alert'},r.error) : null,
+        r.history.filter(function(v){return v.action==='retry';}).map(function(v){return h('details',{key:v.version},h('summary',null,'先前构思（已替换）'),reviewBody(r.tool,v.output));}));
+    }
+    function ConsultationComposer(props) {
+      var sessionId = props.sessionId;
+      var rows = useReviews(sessionId);
+      var r = rows.find(function(row) { return row.status === 'pending' || row.status === 'failed'; });
+      var pref = useState(''), busyState=useState(false), errorState=useState('');
+      var busy=busyState[0];
+      useEffect(function(){pref[1]('');errorState[1]('');},[r && r.id,r && r.version]);
+      if (!r) return null;
+      function decide(action) {
+        if (busy) return;
+        busyState[1](true); errorState[1]('');
+        remoteCall('/consultations/decide',{dshSessionId:sessionId,id:r.id,version:r.version,action:action,preference:pref[0]})
+          .then(function(){return refreshReviews(sessionId);}).catch(function(e){errorState[1](e.message);}).finally(function(){busyState[1](false);});
+      }
+      return h('div',{className:'tv-longtext-box'},h('strong',null,reviewTitle(r.tool)+' · 请确认'),
+        h('label',null,'偏好或改进要求（可选）',h('textarea',{className:'tv-textarea',rows:3,value:pref[0],disabled:busy,placeholder:'选填；会纳入长期阅读偏好',onChange:function(e){pref[1](e.target.value);}})),
+        h('div',{style:{display:'flex',gap:8}},
+          renderActionButton('接受',function(){decide('accept');},'primary',busy || r.status!=='pending'),
+          renderActionButton('重试',function(){decide('retry');},'ghost',busy),
+          renderActionButton('拒绝',function(){decide('reject');},'ghost',busy)),
+        errorState[0] ? h('p',{role:'alert'},errorState[0]) : null);
+    }
+    function installConsultationReviews(ctx) {
+      if (ctx.uiSession) reviewPublisher = ctx.uiSession.registerPendingInteraction(function(){return 1;});
+      ['consult_world','consult_scene','design_character'].forEach(function(tool){
+        registerSlotCompat(ctx,'tool.call.toolview',{name:'tool.call.toolview',key:tool},ConsultationCard);
+      });
+      registerSlotCompat(ctx,'conversation.composer',{name:'conversation.composer',select:function(owner){return owner.pendingInteraction && owner.pendingInteraction.kind==='tarven-review' ? owner.pendingInteraction : null;}},ConsultationComposer);
+      ctx.effect(function(){
+        var timer=setInterval(function(){if(currentDshSessionId) refreshReviews(currentDshSessionId).catch(function(){});},1000);
+        return function(){clearInterval(timer);Object.keys(reviewSeats).forEach(function(id){reviewSeats[id].remove();});reviewSeats={};};
+      });
+    }
+
     function registerSlotCompat(ctx, slotName, spec, component) {
       if (typeof ctx.slots.inject === 'function') {
         ctx.slots.inject(slotName, function () {
@@ -2081,7 +2191,7 @@ window.__ModuleLoader__.load({
       if (!ctx || !ctx.slots || typeof ctx.slots.register !== 'function') return;
 
       ctx.uiConversation.events.register(characterTurns);
-      registerSlotCompat(ctx, 'conversation.chat.turnTail', { name: 'conversation.chat.turnTail', id: 'tarven-characters', order: 50 }, CharacterTurnCards);
+      installConsultationReviews(ctx);
       remoteRef = ctx.remote;
       uiConversationRef = ctx.uiConversation || null;
       layoutRef = ctx.layout || null;
@@ -2113,6 +2223,30 @@ window.__ModuleLoader__.load({
             },
           });
         } catch (e) {}
+      }
+
+      registerSlotCompat(ctx,'main',{name:'main',key:'tarven-chapter-setup'},TarvenChapterSetup);
+      var workspaceGames = [];
+      var menuListeners = [];
+      var menuSource = {getSnapshot:function(){return workspaceGames;},subscribe:function(fn){menuListeners.push(fn);return function(){menuListeners=menuListeners.filter(function(x){return x!==fn;});};}};
+      function refreshWorkspaceGames() { remoteCall('/workspace/games',{}).then(function(g){workspaceGames=g;menuListeners.forEach(function(fn){fn();});}).catch(function(e){console.error(e);}); }
+      refreshWorkspaceGames();
+      ctx.effect(function(){var timer=setInterval(refreshWorkspaceGames,2000);return function(){clearInterval(timer);};});
+      ctx.effect(function(){return ctx.contextMenus.register({id:'tarven.chapters',target:'workspace',order:50,
+        observe:function(){return [menuSource];},
+        resolve:function(target){
+          if (!workspaceGames.some(function(g){return g.workspaceId === target.workspaceId;})) return [];
+          return [{id:'mainline',label:'开启新主线章节',run:function(){launchChapter(target.workspaceId,'mainline');}},
+            {id:'episode',label:'开启新单元剧',run:function(){launchChapter(target.workspaceId,'episode');}}];
+        }});});
+      function launchChapter(workspaceId,kind) {
+        remoteCall('/workspace/state',{workspaceId:workspaceId}).then(function(state){
+          if (!state || !state.game.coCreation.confirmed) throw new Error('请先完成开篇共创');
+          if(state.chapters.some(function(c){return c.kind===kind && c.status!=='archived';})) throw new Error('请先结束同类型的上一章');
+          sharedStore.state=state;sharedStore.notify();
+          if(kind==='episode'){chapterSetupState=state;layoutRef.selectPanel('tarven-chapter-setup');return;}
+          return remoteCall('/chapters/create',{gameId:state.game.gameId,kind:kind}).then(function(c){return createAndOpenFreshDshSession(state.game.gameId,c.id,workspaceId);});
+        }).catch(function(e){showToast(e.message,'error');});
       }
 
       // 1. Peer Conversation Tabs (`conversation.view`) alongside Chat (`对话`) & Trajectory (`轨迹`)
@@ -2218,7 +2352,7 @@ window.__ModuleLoader__.load({
     }
 
     exports.name = 'dsh-tarven-plugin';
-    exports.inject = ['remote', 'slots', 'uiConversation', 'layout', 'sessions', 'workspaces', 'uiWorkspace'];
+    exports.inject = ['uiSession', 'remote', 'slots', 'uiConversation', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus'];
     exports.apply = apply;
     return module.exports;
   },

@@ -8,8 +8,14 @@
   "/bind": "bind",
   "/games/confirm-co-creation": "gamesConfirmCoCreation",
   "/chapters/create": "chaptersCreate",
-  "/chapters/draft": "chaptersDraft",
   "/chapters/confirm": "chaptersConfirm",
   "/chapters/cancel": "chaptersCancel",
-  "/session/edit": "sessionEdit"
+  "/session/edit": "sessionEdit",
+  "/chapters/end": "chaptersEnd",
+  "/archives/edit": "archivesEdit",
+  "/workspace/state": "workspaceState",
+  "/workspace/games": "workspaceGames",
+  "/consultations/state": "consultationsState",
+  "/consultations/decide": "consultationsDecide",
+  "/player-character/update": "playerCharacterUpdate"
 }

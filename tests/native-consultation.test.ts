@@ -80,10 +80,10 @@ test('native service supplies saved story context and failed consultations never
   const driver = new FixtureLlmDriver();
   driver.consultWorld = driver.consultScene = async () => { throw new Error('不应调用旧驱动'); };
   const runtime = new TarvenRuntime(directory, { llmDriver: driver, consultationRunners: f.runners });
-  const service = new TarvenService(new Context(), runtime);
+  const service = new TarvenService(testContext(), runtime);
   try {
     const { game } = await service.gamesCoCreateStart({ skipInitialLlmGreeting: true });
-    await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '按潮汐时刻发船', protagonistSummary: '普通信使', openingSummary: '夜晚等船' });
+    await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '按潮汐时刻发船', playerName: '阿舟', protagonistSummary: '普通信使', openingSummary: '夜晚等船' });
     await service.gamesConfirmCoCreation({ gameId: game.gameId });
     const input = { gameId: game.gameId, parentSessionId: 'story', signal: new AbortController().signal };
     const a = await service.consultWorld({ ...input, context: '补充渡口规则' });
@@ -91,12 +91,12 @@ test('native service supplies saved story context and failed consultations never
     assert.match(f.specs[0].prompt[0].text, /按潮汐时刻发船/);
     f.fail(true);
     await assert.rejects(service.consultScene({ ...input, scenePurpose: '等船' }), /模型不可用/);
-    assert.deepEqual(service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location'), []);
+    assert.deepEqual((await service.state({ gameId: game.gameId })).cards.filter(c => c.type === 'location'), []);
     f.fail(false);
     const b = await service.consultScene({ ...input, scenePurpose: '等船' });
     assert.match(b.toolCallId, /^call-scene-/);
     assert.match(f.specs.at(-1).prompt[0].text, /普通信使/);
-    const cards = service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location');
+    const cards = (await service.state({ gameId: game.gameId })).cards.filter(c => c.type === 'location');
     assert.equal(cards.length, 1);
     const card = cards[0];
     assert.equal(card.type, 'location');
@@ -115,10 +115,10 @@ test('native service supplies saved story context and failed consultations never
 test('story scene consultations archive locations with or without explicit identity', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-scene-story-'));
   const runtime = new TarvenRuntime(directory, { llmDriver: new FixtureLlmDriver() });
-  const service = new TarvenService(new Context(), runtime);
+  const service = new TarvenService(testContext(), runtime);
   try {
     const { game } = await service.gamesCoCreateStart({ skipInitialLlmGreeting: true });
-    await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '潮汐港', protagonistSummary: '信使', openingSummary: '等船' });
+    await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '潮汐港', playerName: '阿舟', protagonistSummary: '信使', openingSummary: '等船' });
     await service.gamesConfirmCoCreation({ gameId: game.gameId });
     for (const sceneSpec of [
       { scenePurpose: '等船' },
@@ -126,9 +126,14 @@ test('story scene consultations archive locations with or without explicit ident
     ]) {
       await runtime.executeStoryTurn({ gameId: game.gameId, playerInput: sceneSpec.scenePurpose, consultSceneAtmosphere: sceneSpec });
     }
-    const cards = service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location');
+    const cards = (await service.state({ gameId: game.gameId })).cards.filter(c => c.type === 'location');
     assert.equal(cards.length, 2);
     assert.ok(cards.some(card => card.type === 'location' && card.name === '等船'));
     assert.ok(cards.some(card => card.type === 'location' && card.id === 'dock' && card.name === '旧渡口'));
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+function testContext(ctx = new Context()) {
+  ctx.provide('workspaceRegistry' as any, { create: async (directory: string) => ({ id: 'workspace-' + directory.split('/').at(-1) }) } as any);
+  return ctx;
+}

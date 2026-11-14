@@ -59,6 +59,8 @@ async function client(service: TarvenService) {
       try { return { ok: true, value: await (service as any)[method](input) }; }
       catch (error) { return { ok: false, error: { message: (error as Error).message } }; }
     } }) },
+    effect: (fn: any) => fn(),
+    contextMenus: { register: () => () => {} },
     slots: { inject: (_name: string, fn: any) => fn(), register: (spec: any, component: any) => slots.set(spec.id, component) },
     uiConversation: { events: { register() {} } },
     layout: { selectPanel() {} },
@@ -102,9 +104,9 @@ function button(tree: any): any {
 async function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-navigation-'));
   const runtime = new TarvenRuntime(directory, { llmDriver: new FixtureLlmDriver() });
-  const service = new TarvenService(new Context(), runtime);
+  const service = new TarvenService(testContext(), runtime);
   const { game } = await service.gamesCoCreateStart({ skipInitialLlmGreeting: true, dshSessionId: 'guide' });
-  await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '世界', protagonistSummary: '主角', openingSummary: '开场' });
+  await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '世界', playerName: '阿舟', protagonistSummary: '主角', openingSummary: '开场' });
   return { service, runtime, game, cleanup: () => fs.rmSync(directory, { recursive: true, force: true }) };
 }
 
@@ -112,7 +114,7 @@ test('reloading or revisiting guide, Story and unbound sessions only reads state
   const f = await fixture();
   try {
     await f.service.gamesConfirmCoCreation({ gameId: f.game.gameId });
-    f.service.bind({ gameId: f.game.gameId, dshSessionId: 'existing-story' });
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'existing-story' });
     for (const initial of ['guide', 'existing-story', 'unbound']) {
       const page = await client(f.service);
       for (const session of [initial, 'guide', 'existing-story', 'unbound']) {
@@ -122,7 +124,7 @@ test('reloading or revisiting guide, Story and unbound sessions only reads state
       }
       assert.deepEqual(page.created, []);
       assert.deepEqual(page.opened, []);
-      assert.ok(page.requests.every(method => method === 'state'));
+      assert.ok(page.requests.every(method => method === 'state' || method === 'workspaceGames' || method === 'consultationsState'));
       assert.equal(f.runtime.world.listGames().length, 1);
       assert.equal(f.service.chapters.list(f.game.gameId).find(c => c.kind === 'mainline')?.sessionId, 'existing-story');
     }
@@ -157,5 +159,28 @@ test('completion waits for a click; subsequent entry reuses the saved Story sess
     assert.deepEqual(page.opened, ['story-1', 'story-1']);
     assert.equal(page.submissions.length, 1);
     assert.equal(f.service.resolve('guide').phase, 'co_creation');
+  } finally { f.cleanup(); }
+});
+
+function testContext(ctx = new Context()) {
+  ctx.provide('workspaceRegistry' as any, { create: async (directory: string) => ({ id: 'workspace-' + directory.split('/').at(-1) }) } as any);
+  return ctx;
+}
+
+test('ending a chapter displays failures in the toolbar without depending on Toast static methods', async () => {
+  const f = await fixture();
+  try {
+    await f.service.gamesConfirmCoCreation({gameId:f.game.gameId});
+    await f.service.bind({gameId:f.game.gameId,dshSessionId:'story-error'});
+    f.service.chaptersEnd = async () => { throw new Error('preset could not load'); };
+    const page = await client(f.service);
+    const end = button(await page.render('story-error'));
+    assert.ok(JSON.stringify(end).includes('结束章节'));
+    end.props.onClick();
+    await page.flush();
+    const tree = await page.render('story-error');
+    assert.match(JSON.stringify(tree), /未能开启章节整理/);
+    assert.ok(page.requests.includes('chaptersEnd'));
+    assert.deepEqual(page.opened, []);
   } finally { f.cleanup(); }
 });

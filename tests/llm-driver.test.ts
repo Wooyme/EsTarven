@@ -35,7 +35,7 @@ const cases = [
     run: () => driver.runCoCreationTurn({ worldSummaryPref: '', characterSummaryPref: '',
       plotSummaryPref: '', writingSummaryPref: '', currentDraft: { worldSummary: '已有草案' },
       conversationHistory: [] }),
-    response: { reply: '你想要怎样的世界？', title: '', worldSummary: '', protagonistSummary: '',
+    response: { playerName: '', reply: '你想要怎样的世界？', title: '', worldSummary: '', protagonistSummary: '',
       openingSummary: '', toneNotes: '', readyToStart: false },
   },
   {

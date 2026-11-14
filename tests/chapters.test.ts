@@ -8,7 +8,7 @@ import { effectiveDialogue, installChapterSessions } from '../plugins/dsh-tarven
 import { createRequire } from 'node:module';
 const requireDsh = createRequire(new URL('../../deepseek-harness/packages/core/session/package.json', import.meta.url));
 const { Session, SessionId } = requireDsh('@deepseek-ai/dsh-session');
-const { createUserMessage, createAssistantMessage } = requireDsh('@deepseek-ai/dsh-llm');
+const { createUserMessage, createAssistantMessage, createSystemMessage } = requireDsh('@deepseek-ai/dsh-llm');
 function fixture() {
  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-chapters-'));
  fs.mkdirSync(path.join(root,'games','g'),{recursive:true});
@@ -97,6 +97,107 @@ test('undo still removes the latest action after native context compaction',asyn
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  const result=await service.sessionEdit({dshSessionId:'s',action:'undo'});
  assert.equal(result.draft,'最后动作');assert.equal(effectiveDialogue(session).length,0);
- assert.equal(session.deriveMessages().length,0);
+ assert.equal(JSON.stringify(session.deriveMessages()).includes('最后事件'),false);
+ assert.match(JSON.stringify(session.deriveMessages()),/上一轮操作已撤回/);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('archive files own their text and external edits invalidate an editor save', () => {
+ const {root,store}=fixture();try{
+ const c=store.create('g',{kind:'mainline'},[]);
+ const published=store.publish('g',c.id,c.revision,'第一版');
+ const file=path.join(root,'games/g/chapters',c.id,'ARCHIVE.md');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'games/g/chapters.json'),'utf8')).chapters[0].archive,undefined);
+ fs.writeFileSync(file,'文件外部更新');
+ assert.equal(store.get('g',c.id).archive,'文件外部更新');
+ assert.throws(()=>store.editArchive('g',c.id,published.revision,'第一版','过期修改'),/变化/);
+ const updated=store.editArchive('g',c.id,published.revision,'文件外部更新','最终总结');
+ assert.equal(fs.readFileSync(file,'utf8'),'最终总结');
+ assert.equal(updated.archive,'最终总结');
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('ending opens one durable child immediately, keeps summaries in session, and publishes only confirmed version',async()=>{
+ const {root,store}=fixture();try{
+ const c=store.create('g',{kind:'mainline'},[]);store.bind('g',c.id,'parent');
+ const parentSession=Session.create(SessionId('parent'));
+ parentSession.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'出发'}]}),{surfaceOp:'append'});
+ const live=new Map<string,any>();
+ const durable=new Map<string,any>();
+ const parent={id:'parent',session:parentSession,runMaintenance:async(fn:any)=>fn(new AbortController().signal)};
+ live.set('parent',parent);let starts=0;
+ const service:any={chapters:store,runtime:{world:{listEntityCards:()=>[]}},resolve:(id:string)=>{
+  const chapter=store.list('g').find(c=>c.sessionId===id||c.summarySessionId===id);
+  if(!chapter)throw new Error('会话未绑定');return {gameId:'g',chapterId:chapter.id};
+ }};
+ const ctx:any={agents:{get:(id:string)=>live.get(id)},on:()=>{},parallel:async(_name:string,session:any)=>{durable.set(session.id,session.snapshotEvents());},
+ sessionPersistence:{open:async(id:string)=>({read:async()=>({events:durable.get(id)}),close:async()=>{}})},
+ subagents:{startActivation:async(spec:any)=>{
+  starts++;assert.equal(store.get('g',c.id).summarySessionId,spec.childId);
+  const child={id:spec.childId,session:Session.create(SessionId(spec.childId))};live.set(child.id,child);
+  return {childId:child.id,result:new Promise(()=>{})};
+ }}};
+ installChapterSessions(ctx,service);
+ const address=await service.chaptersEnd({dshSessionId:'parent'});
+ assert.deepEqual(await service.chaptersEnd({dshSessionId:'parent'}),address);assert.equal(starts,1);
+ const child=live.get(address.childSessionId);
+ const source=await service.readSummarySource(child.id,0);assert.equal(source.records.length,1);
+ await service.saveSummary(child,{text:'已出发',changes:[]});
+ assert.equal(store.get('g',c.id).archive,undefined);assert.equal(store.get('g',c.id).draft,undefined);
+ assert.equal(fs.existsSync(path.join(root,'games/g/chapters',c.id,'ARCHIVE.md')),false);
+ const state=await service.archiveState(child.id);
+ assert.equal(state.ready,true);
+ live.delete(child.id);
+ assert.equal((await service.archiveState(child.id)).text,'已出发');
+ await assert.rejects(service.confirmSummary({dshSessionId:child.id,version:state.version+1}),/更新/);
+ await service.confirmSummary({dshSessionId:child.id,version:state.version});
+ assert.equal(store.get('g',c.id).archive,'已出发');
+ assert.equal((await service.confirmSummary({dshSessionId:child.id,version:state.version})).status,'archived');
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('legacy archive migration preserves filesystem edits and removes JSON copies',()=>{
+ const {root,store}=fixture();try{
+ const c=store.create('g',{kind:'mainline'},[]);
+ const ledger=path.join(root,'games/g/chapters.json');
+ fs.writeFileSync(ledger,JSON.stringify({version:1,chapters:[{...c,status:'archived',archive:'旧副本'}]}));
+ const file=path.join(root,'games/g/chapters',c.id,'ARCHIVE.md');
+ fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'用户编辑的文件');
+ store.initialize('g');
+ assert.equal(store.get('g',c.id).archive,'用户编辑的文件');
+ assert.equal(JSON.parse(fs.readFileSync(ledger,'utf8')).chapters[0].archive,undefined);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('opening context is admitted after the native system head and survives a full step reload',async()=>{
+ const {root,store}=fixture();try{
+ const c=store.create('g',{kind:'mainline',opening:'进入城镇'},[]);store.bind('g',c.id,'opening');
+ const session=Session.create(SessionId('opening'));
+ const requireCatalog=createRequire(new URL('../../deepseek-harness/packages/session/session-format-catalog/package.json',import.meta.url));
+ const {sessionFormatCatalog}=await import(requireCatalog.resolve('@deepseek-ai/dsh-session-format-catalog'));
+ let restored:any;
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id})};
+ const ctx:any={on:()=>{},sessions:{get:()=>session},agents:{get:()=>({id:session.id,session})},parallel:async()=>{
+   const reader=sessionFormatCatalog.createRestore(sessionFormatCatalog.encodeCurrentHeader({...session.header,delegationDepth:0},0),{recovery:'strict',validation:'current'});
+   for(const event of session.snapshotEvents())reader.decodeRow(sessionFormatCatalog.encodeCurrentEvent(event));
+   restored=reader.finish();
+ }};
+ installChapterSessions(ctx,service);
+ const opening=await service.initializeStorySession(session.id);
+ assert.equal(session.snapshotEvents().length,0,'pre-step must not append a surface before the system head');
+ assert.equal(store.get('g',c.id).opening,'进入城镇','retain opening until native admission is durable');
+ session.append('turn/start',{turn:1});
+ session.append('step/start',{turn:1,step:1});
+ session.append('system/message',{turn:1,step:1,message:createSystemMessage('故事正文')},{surfaceOp:'append'});
+ session.append('user/message',opening,{surfaceOp:'append'});
+ session.append('step/end',{turn:1,step:1});
+ session.append('turn/end',{turn:1,reason:{kind:'completed'}});
+ await service.initializeStorySession(session.id);
+ assert.equal(restored.events[2].type,'system/message');
+ assert.equal(restored.events[3].data.source.opening,'进入城镇');
+ assert.equal(store.get('g',c.id).opening,undefined);
+ await service.initializeStorySession(session.id);
+ assert.equal(session.snapshotEvents().length,6);
+ assert.equal(effectiveDialogue(session).length,0);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

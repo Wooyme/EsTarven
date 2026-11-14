@@ -134,6 +134,7 @@ export class TarvenRuntime {
     gameId?: string;
     title?: string;
     worldSummary?: string;
+    playerName?: string;
     protagonistSummary?: string;
     openingSummary?: string;
     toneNotes?: string;
@@ -147,6 +148,7 @@ export class TarvenRuntime {
       gameId: targetGameId,
       title: input.title,
       worldSummary: input.worldSummary,
+      playerName: input.playerName,
       protagonistSummary: input.protagonistSummary,
       openingSummary: input.openingSummary,
       toneNotes: input.toneNotes,
@@ -165,7 +167,7 @@ export class TarvenRuntime {
         title: '待定新篇',
         systemSectionText: CO_CREATION_AGENT_SYSTEM_PROMPT,
         runtimeContextText:
-          '当前状态：玩家正在开启新篇章共创。请通过开放、中立的对话向玩家了解：1. 想要什么样的世界；2. 想扮演什么样的角色；3. 想以什么形式开场。严禁给出任何题材或情节举例，不要展示待聊清单。当玩家表达想法后调用 `save_co_creation_draft` 记录，三项明确后可调用 `complete_co_creation`。',
+          '当前状态：玩家正在开启新篇章共创。请通过开放、中立的对话向玩家了解：1. 想要什么样的世界；2. 想扮演什么样的角色；3. 想以什么形式开场。严禁给出任何题材或情节举例，不要展示待聊清单。当玩家表达想法后调用 `save_co_creation_draft` 记录，三项及玩家亲自确认的姓名明确后可调用 `complete_co_creation`。',
       };
     }
 
@@ -175,11 +177,12 @@ export class TarvenRuntime {
         '## 当前新篇共创内部记录（仅供引导者内部参考，切勿向玩家展示“待聊/已定”清单）',
         `- 暂定标题：${game.title || ''}`,
         `- 想要的世界 (worldSummary)：${game.coCreation.worldSummary || '（尚未向玩家了解）'}`,
+        `- 玩家亲自确认的姓名 (playerName)：${game.coCreation.playerName || '尚未取名'}`,
         `- 扮演的角色 (protagonistSummary)：${game.coCreation.protagonistSummary || '（尚未向玩家了解）'}`,
         `- 开场的形式 (openingSummary)：${game.coCreation.openingSummary || '（尚未向玩家了解）'}`,
         game.coCreation.toneNotes ? `- 风格备注 (toneNotes)：${game.coCreation.toneNotes}` : '',
         '',
-        '请针对尚未了解的方面向玩家提出开放、中立的问题（严禁举例任何具体故事题材或桥段，不要出现“比如……”）。当玩家回答后，请调用 `save_co_creation_draft` 工具保存；当世界、角色、开场三项均已明确时，可调用 `complete_co_creation` 工具完成共创。',
+        '请针对尚未了解的方面向玩家提出开放、中立的问题（严禁举例任何具体故事题材或桥段，不要出现“比如……”）。当玩家回答后，请调用 `save_co_creation_draft` 工具保存；当世界、角色、开场和玩家亲自确认的姓名均已明确时，可调用 `complete_co_creation` 工具完成共创。',
       ]
         .filter(Boolean)
         .join('\n');
@@ -203,6 +206,7 @@ export class TarvenRuntime {
       worldFiles['WORLD.md'] || '（开放世界）',
       '### 本局创作方向 (DIRECTION.md)',
       worldFiles['DIRECTION.md'] || '（自然叙事）',
+      worldFiles['PLAYER.md'],
       '### 当前分支设定集',
       this.world.listEntityCards(game.gameId).map(card => card.content).join('\n\n'),
       trailing.renderedText ? `\n${trailing.renderedText}` : '',
@@ -704,6 +708,7 @@ export class TarvenRuntime {
     });
 
     return {
+      playerCharacter: this.world.getPlayerCharacter(targetGameId),
       hasActiveGame: true,
       activeGameId: targetGameId,
       playerId,
