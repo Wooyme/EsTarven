@@ -49,6 +49,7 @@ export class ObserverManager {
       characterDesignRunner?: CharacterDesignRunner;
       consultationRunners?: ConsultationRunners;
       onCharacterDesigned?: (input: DesignCharacterInput, output: DesignCharacterOutput) => void;
+      onSceneConsulted?: (input: ConsultSceneInput, output: ConsultSceneOutput) => void;
     } = {},
   ) {
     this.llmDriver = options.llmDriver ?? new PromptDrivenLlmDriver();
@@ -665,10 +666,12 @@ export class ObserverManager {
 
       this.rotateSessionIfNeeded(playerId, 'scene', 384);
 
-      return {
+      const output = {
         toolCallId,
         ...llmRes,
       };
+      this.options.onSceneConsulted?.(input, output);
+      return output;
     });
   }
 }

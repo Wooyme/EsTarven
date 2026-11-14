@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type PromptContextSnapshot } from './types.ts';
 import { ObserverManager } from './observers.ts';
-import { WorldBranchManager } from './git-world.ts';
+import { WorldStore } from './world-store.ts';
 
 export interface PromptCacheMetrics {
   stableSystemPrefixTokens: number;
@@ -17,7 +17,7 @@ export interface PromptCacheMetrics {
 
 export class PromptContextAssembler {
   private readonly observers: ObserverManager;
-  private readonly world: WorldBranchManager;
+  private readonly world: WorldStore;
   private currentVersion = 0;
   private lastHash = '';
   private lastSnapshot: PromptContextSnapshot | null = null;
@@ -28,7 +28,7 @@ export class PromptContextAssembler {
   private totalMissTokens = 0;
   private totalTurnsMeasured = 0;
 
-  constructor(observers: ObserverManager, world: WorldBranchManager) {
+  constructor(observers: ObserverManager, world: WorldStore) {
     this.observers = observers;
     this.world = world;
   }
@@ -64,8 +64,8 @@ export class PromptContextAssembler {
   public buildTrailingContext(gameId: string, branchId?: string): PromptContextSnapshot {
     const game = this.world.getGame(gameId);
     const playerId = game.playerId;
-    const activeBranchId = branchId || game.activeBranchId;
-    const branchDir = this.world.getBranchDir(gameId, activeBranchId);
+    const worldScope = 'main';
+    const branchDir = this.world.getWorldDir(gameId);
 
     const plotSummary = this.compactBullets(
       this.observers.readObserverFiles(playerId, 'plot').summaryMd,
@@ -88,7 +88,7 @@ export class PromptContextAssembler {
 
     const rawComposite = JSON.stringify({
       gameId,
-      activeBranchId,
+      worldScope,
       plotSummary,
       writingSummary,
       sceneSummary,
@@ -115,7 +115,7 @@ export class PromptContextAssembler {
       version: this.currentVersion,
       hash,
       gameId,
-      branchId: activeBranchId,
+      branchId: worldScope,
       assembledAt: new Date().toISOString(),
       plotSummary,
       writingSummary,

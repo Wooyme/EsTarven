@@ -91,10 +91,44 @@ test('native service supplies saved story context and failed consultations never
     assert.match(f.specs[0].prompt[0].text, /按潮汐时刻发船/);
     f.fail(true);
     await assert.rejects(service.consultScene({ ...input, scenePurpose: '等船' }), /模型不可用/);
+    assert.deepEqual(service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location'), []);
     f.fail(false);
     const b = await service.consultScene({ ...input, scenePurpose: '等船' });
     assert.match(b.toolCallId, /^call-scene-/);
     assert.match(f.specs.at(-1).prompt[0].text, /普通信使/);
+    const cards = service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location');
+    assert.equal(cards.length, 1);
+    const card = cards[0];
+    assert.equal(card.type, 'location');
+    assert.equal(card.name, scene.suggestedLocation);
+    assert.equal(card.summary, scene.atmosphere);
+    assert.deepEqual(card.keywords, scene.candidateKeywords);
+    assert.match(card.content, /潮声/);
+    assert.match(card.content, /远眺航道/);
+    assert.equal(fs.readFileSync(path.join(runtime.world.getWorldDir(game.gameId), card.filePath), 'utf8'), card.content);
+    const reloaded = new TarvenRuntime(directory, { llmDriver: driver });
+    assert.deepEqual(reloaded.getDashboardState(game.gameId).cards.filter(c => c.type === 'location'), cards);
     assert.equal(f.disposals(), 3);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('story scene consultations archive locations with or without explicit identity', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-scene-story-'));
+  const runtime = new TarvenRuntime(directory, { llmDriver: new FixtureLlmDriver() });
+  const service = new TarvenService(new Context(), runtime);
+  try {
+    const { game } = await service.gamesCoCreateStart({ skipInitialLlmGreeting: true });
+    await service.gamesCoCreateDraft({ gameId: game.gameId, worldSummary: '潮汐港', protagonistSummary: '信使', openingSummary: '等船' });
+    await service.gamesConfirmCoCreation({ gameId: game.gameId });
+    for (const sceneSpec of [
+      { scenePurpose: '等船' },
+      { scenePurpose: '调查', locationId: 'dock', locationName: '旧渡口' },
+    ]) {
+      await runtime.executeStoryTurn({ gameId: game.gameId, playerInput: sceneSpec.scenePurpose, consultSceneAtmosphere: sceneSpec });
+    }
+    const cards = service.state({ gameId: game.gameId }).cards.filter(c => c.type === 'location');
+    assert.equal(cards.length, 2);
+    assert.ok(cards.some(card => card.type === 'location' && card.name === '等船'));
+    assert.ok(cards.some(card => card.type === 'location' && card.id === 'dock' && card.name === '旧渡口'));
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });

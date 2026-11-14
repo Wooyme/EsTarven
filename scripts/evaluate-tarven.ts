@@ -91,22 +91,10 @@ async function runStageFEvaluation() {
   });
   explicitFeedbacksSubmitted++;
 
-  // Simulate branch rollback at Turn 8
-  const rb = await rt.world.rollbackAndForkBranch({
-    gameId: 'game-1',
-    fromBranchId: 'main',
-    targetTurnNumber: 8,
-    newBranchId: 'branch-eval-t8',
-    reasonDomain: 'plot',
-    freeTextReason: '希望在第八回合采取设局反制而非正面冲突',
-  });
-  explicitFeedbacksSubmitted++;
-
-  // Continue on the forked branch, including 1 new character via design_character
+  // Continue the story, including 1 new character via design_character
   await rt.executeStoryTurn({
     gameId: 'game-1',
-    branchId: rb.newBranch.branchId,
-    playerInput: '在分叉线上邀请地下炼金公证人登场见证契约。',
+    playerInput: '邀请地下炼金公证人登场见证契约。',
     introduceCharacter: {
       id: 'notary_voss',
       name: '沃斯公证人 (Notary Voss)',

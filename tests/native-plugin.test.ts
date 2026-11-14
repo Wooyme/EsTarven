@@ -57,7 +57,7 @@ test('native service keeps co-creation bound and archives without generating the
     f.service.bind({ gameId: f.game.gameId, dshSessionId: 'story' });
     assert.equal(f.service.resolve('story').phase, 'playing');
     assert.equal(
-      f.runtime.world.listCheckpoints(f.game.gameId, 'main').length,
+      f.runtime.turns.list(f.game.gameId).length,
       0,
     );
     const out = await f.service.design({
@@ -65,7 +65,7 @@ test('native service keeps co-creation bound and archives without generating the
       roleInStory: '旅人',
       worldContext: '初见',
     });
-    const cards = f.runtime.world.listBranchEntityCards(f.game.gameId, 'main');
+    const cards = f.runtime.world.listEntityCards(f.game.gameId).filter(c => c.id !== 'protagonist');
     assert.equal(cards.length, 1);
     assert.equal(cards[0].id, out.characterId);
     assert.match(cards[0].content, /性别：未设定/);
@@ -145,7 +145,7 @@ test('failed character retrieval rejects without archiving and the queue recover
     );
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(
-      runtime.world.listBranchEntityCards(game.gameId, 'main').length,
+      runtime.world.listEntityCards(game.gameId).length,
       0,
     );
     assert.equal(
@@ -158,7 +158,7 @@ test('failed character retrieval rejects without archiving and the queue recover
     fail = false;
     await runtime.observers.designCharacter(input);
     assert.equal(
-      runtime.world.listBranchEntityCards(game.gameId, 'main').length,
+      runtime.world.listEntityCards(game.gameId).length,
       1,
     );
   } finally {

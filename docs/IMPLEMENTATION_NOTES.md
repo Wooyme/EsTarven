@@ -1,3 +1,17 @@
+# 当前章节模型
+
+世界与档案管理位于 `src/tarven/world-store.ts`；轮次引用与曝光证据位于 `src/tarven/turn-store.ts`；章节绑定与发布仍由 `ChapterStore` 管理。旧 Git 世界管理模块、空 Git 初始化函数、分支元数据和分支切换／回退服务均已删除。现有 `branches/main` 仅保留物理存储位置，读取接口不再接收分支参数。
+
+主线与单元剧各自串行、彼此并行。章节原生会话绑定由 `ChapterStore` 管理，章节操作位于原生故事脉络 Tab。单元剧固定已有角色和一个地点，档案写入文件即可用于选择，无需等待来源主线结束。
+
+世界背景、共享档案、章节开篇和章末存档分离。`STORY.md` 不再生成或注入。章节整理使用 `tarven-archive` 原生受管理任务，读取有效原始对话，排除撤回的对话；草稿由玩家编辑确认，发布状态原子写入 `chapters.json`，正文另存 Markdown。主线设定修订随确认纪要发布，由文件读取层叠加；单元剧仅发布总结。
+
+`sessionEdit` 使用原生 Session surface replacement 保留同一个 session ID 和不可变原始证据。撤回无偏好反馈；重新生成先运行所选领域 Observer，再注入结果并发送原操作。运行时 Git 提交与文件回退已经删除。旧世界分叉接口不再向客户端暴露。`branches/main` 仅保留为共享设定存储目录。
+
+验证：`pnpm test`、`pnpm run lint`、`pnpm run build`。原生 Session 测试覆盖撤回及重新生成顺序；独立章节测试覆盖类型限制、候选校验、草稿隔离和确认发布。
+
+## 历史实施记录（以下描述旧模型，不代表当前行为）
+
 > 当前架构：独立服务器与模型代理已删除。Host、Client、Remote 构建入口为 `scripts/build-plugin.ts`；原生启动入口为 `scripts/start-dsh.ts`。本文旧阶段评估数据保留供参考。
 
 # Tarven — DSH 仓库勘察与实施笔记 (`IMPLEMENTATION_NOTES.md`)

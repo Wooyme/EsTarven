@@ -7,15 +7,21 @@ Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上�
 ## 1. 核心特性与架构亮点
 
 1. **基于 DSH 原生 WebUI 插槽扩展 (Zero Standalone WebUI)**
-   - `conversation.chat.assistant-actions`：在 DSH 聊天流每条助手消息操作栏直接挂载 **「剧情评价」** (`PlotObserver`)、**「文风评价」** (`WritingObserver`) 与 **「回退/分叉」** 按钮。
+   - `conversation.chat.assistant-actions`：在 DSH 聊天流每条助手消息操作栏直接挂载 **「剧情评价」** (`PlotObserver`)、**「文风评价」** (`WritingObserver`) 与 **章节操作入口**。
    - `conversation.view`：在与原生「对话」「轨迹」同级的顶部视图中挂载 **「设定集」**、**「故事脉络」**、**「阅读偏好」**，使用完整工作区阅读长文本与管理设定。
    - `sidebar.panellist`：左侧 **「开启新篇」** 直接创建独立的共创会话，继续使用 DSH 原生 Chat；正式正文使用另一个独立会话。
    - 共创设定归档后，明确点击 **「开启第一幕」** 才创建正文会话；已有正文时显示 **「进入故事」** 并复用该会话。刷新、轮询或重进历史会话不会创建、绑定或自动跳转；未绑定会话允许直接报错。
    - 「情节感受」「文笔感受」使用轻量弹窗；设定集偏好在完整视图中编辑。这些反馈均提供可选文字输入，供玩家补充具体感受。
-2. **文件化世界与 Git 分支快照绑定 (`src/tarven/git-world.ts`)**
-   - 每个游戏分支对应当前 profile 工作区中的 `workspace/games/<game-id>/branches/<branch-id>/`，维护 `WORLD.md`、`DIRECTION.md`、`STORY.md`、`ATTENTION.md`、`characters/`、`locations/`、`world_facts/`、`events/`。
-   - 每回合结束自动绑定 DSH Session 序号与真实 Git Commit Hash (`TurnCheckpoint`)。
-   - 回退/重生成时基于目标回合 Git Commit 克隆分叉新分支，完整保留旧分支历史并将旧分支被回退回合的 `Exposure` 标记为 `rejected`。
+2. **连续世界、独立章节与确认存档**
+   - `WorldStore` 负责世界设定和共享人物／地点档案，`ChapterStore` 负责章节生命周期与发布，`TurnStore` 只保存轮次引用及 Observer 证据。已删除旧 Git 世界管理模块和分支元数据。
+   - 每个世界最多同时有一个主线章节和一个单元剧，各自结束存档后才能开启同类型下一章。每章绑定独立原生 Story session。
+   - 世界背景只保存世界设定；人物、地点为共享文件档案。单元剧开章多选人物、选择一个地点，整个章节固定参与范围，不能创建新档案。
+   - 故事脉络展示章节目录、状态与已确认纪要。完整正文保留在原生 Chat，不再复制到世界背景或逐轮追加 `STORY.md`。
+   - 点击结束本章后，原生整理任务生成可编辑草稿。主线提供详细纪要和待确认设定变更；单元剧只发布总结。确认前其他章节无法读取草稿。
+   - `chapters.json` 是章节与发布状态的原子提交点；确认后保留 `chapters/<id>/ARCHIVE.md`。主线确认的设定修订通过存档覆盖层读取，不回写、删除初始档案。
+   - 已确认存档由分页工具读取，下一轮即可发现新增存档。正文不会整部复制进模型上下文。
+   - 撤回只撤销最后一轮有效对话，不触发 Observer。重新生成须先选择反馈领域，可填写原因，等待 Observer 分析后再生成。两种操作都不修改人物、地点或世界文件；已移除运行时 Git 快照和世界分叉。
+   - 旧数据保留原处，不自动迁移。共享设定目录暂沿用 `branches/main` 的物理布局，该名称不再表示可切换的世界线。
 3. **五个独立领域 Observer 与零语义路由器 (`src/tarven/observers.ts` & `protocol-store.ts`)**
    - 五个独立 Observer：`CharacterObserver`、`PlotObserver`、`WorldObserver`、`SceneObserver`、`WritingObserver`，各自拥有独立的 `AGENT.md`、`MEMORY.md`、`HYPOTHESES.md`、`SUMMARY.md` 与 `observations/`。
    - **彻底取消语义路由器**：UI 入口直接决定目标 Observer（角色卡→Character、地点卡→Scene、设定卡→World、消息剧情按钮→Plot、消息文风按钮→Writing；未分类回退保持 `domain: 'shared'`，绝不猜测归因）。
@@ -26,7 +32,7 @@ Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上�
 
 ## 2. 快速运行与验证命令
 
-环境要求：Node.js >= 24.9、pnpm 12.16.1、Git。本项目通过 pnpm workspace 链接插件，并使用相邻的 `../deepseek-harness` 源码仓库作为 DSH 宿主；不再维护 Bun/npm 锁文件。`pnpm-lock.yaml` 是唯一依赖锁文件。
+环境要求：Node.js >= 24.9、pnpm 12.16.1。本项目通过 pnpm workspace 链接插件，并使用相邻的 `../deepseek-harness` 源码仓库作为 DSH 宿主；不再维护 Bun/npm 锁文件。`pnpm-lock.yaml` 是唯一依赖锁文件。
 
 ```bash
 # 1. 安装并构建本地 DSH（首次运行或宿主源码更新后执行）
@@ -52,7 +58,7 @@ pnpm start
 
 启动使用 DSH 原生全局 home（默认 `~/.dsh`），自动创建 `~/.dsh/profiles/EsTarven/`，按顺序加载 DSH Base、Web App 和 Tarven 插件。可用 `TARVEN_PROFILE` 选择其他 profile，用 `DSH_HOME` 覆盖全局 home；路径解析遵循 DSH 原生规则，支持 `~`，相对路径以启动进程的当前目录为基准，空值按未设置处理。当前 profile 的数据分别存放在：
 
-- `workspace/`：故事、分支、玩家偏好，也是 DSH 原生会话的默认工作目录。
+- `workspace/`：故事、章节、玩家偏好，也是 DSH 原生会话的默认工作目录。
 - `sessions/`：DSH 聊天记录。
 - `storages/`：工作区登记与会话投影缓存。
 
@@ -62,13 +68,13 @@ pnpm start
 
 运行 `pnpm start` 后，打开 DSH 打印的带 token 启动链接，完成原生认证。默认端口 3000，可用 `PORT` 调整；不再运行 Express、反向代理或本地模型协议代理。`pnpm dev` 与 `pnpm start` 均启动原生 DSH，修改插件源码后先执行 `pnpm build` 并重启。
 
-插件在宿主进程内持有 Tarven Runtime；前端通过 DSH 原生 Remote 操作游戏、反馈和分支，工具直接调用本地业务服务。共创只归档设定，第一幕在独立 Story 会话生成。
+插件在宿主进程内持有 Tarven Runtime；前端通过 DSH 原生 Remote 操作世界、章节和反馈，工具直接调用本地业务服务。共创只归档设定，第一幕在独立 Story 会话生成。
 
 `TARVEN_PERSONA_CAPS_DIR` 配置角色灵感目录，默认 `../AniGamePersonaCaps`，相对路径以项目目录为准，也支持绝对路径与 `~`。独立 Character Agent 使用 DSH 原生只读 shell 检索资料库；路径无效、检索持续失败或设计超时会报错，不退回无检索设计。角色只借鉴抽象灵感，不复制姓名、作品设定和原文。
 
 每次 `design_character` 使用 DSH 原生 `spawn` 创建受管理子会话，独立的 `tarven-character` preset 保留检索权限与提示词，结果通过 `structured_output` 返回 Story。查看设计过程：在 Story 页头打开子 Agent 菜单，点击「角色设计：…」进入该子会话，再切换顶部「轨迹」；右侧打开按钮可并排查看聊天记录。父子关系和检索记录由 DSH 持久化，重启后仍可查看；接入前创建的旧设计记录不会自动补登到菜单中。
 
-`consult_world`、`consult_scene` 同样使用原生子会话，菜单中分别显示「世界构思：…」「场景构思：…」。只有当前 Story 实际创建子会话后，原生页头才显示子 Agent 入口。两类顾问收到当前分支故事、设定集及相应偏好摘要，使用独立的 `tarven-world` / `tarven-scene` preset，只提供 `structured_output`，不继承 Story 的操作工具。三个构思工具统一使用 `delivery: 'caller'` 返回结果，失败不回退到独立 HTTP 推理。`save_co_creation_draft`、`complete_co_creation` 为数据操作，不创建子 Agent。
+`consult_world`、`consult_scene` 同样使用原生子会话，菜单中分别显示「世界构思：…」「场景构思：…」。只有当前 Story 实际创建子会话后，原生页头才显示子 Agent 入口。两类顾问收到当前世界设定、设定集及相应偏好摘要，使用独立的 `tarven-world` / `tarven-scene` preset，只提供 `structured_output`，不继承 Story 的操作工具。三个构思工具统一使用 `delivery: 'caller'` 返回结果，失败不回退到独立 HTTP 推理。`save_co_creation_draft`、`complete_co_creation` 为数据操作，不创建子 Agent。
 
 Linux 需要可用的 DSH 只读沙箱（Bubblewrap 或 Landlock）。源码宿主若未构建 Landlock，可在具备 `musl-gcc` 的环境运行 `pnpm --dir ../deepseek-harness/native/system build:native`，或安装对应版本的官方平台预编译包；后端不可用时保留报错，不放宽资料库权限。检索使用管道和内存筛选，不依赖临时文件。
 

@@ -121,6 +121,7 @@ export interface ObservationEnvelope<P = ObservationPayload> {
   playerId: string;
   gameId?: string;
   branchId?: string;
+  chapterId?: string;
   turnId?: string;
   createdAt: string;
   sourceRefs: string[];
@@ -164,6 +165,7 @@ export interface DesignCharacterInput {
   playerId?: string;
   gameId?: string;
   branchId?: string;
+  chapterId?: string;
   turnId?: string;
   worldContext: string;
   roleInStory: string;
@@ -196,6 +198,7 @@ export interface ConsultWorldInput {
   playerId?: string;
   gameId?: string;
   branchId?: string;
+  chapterId?: string;
   context: string;
   themeOverride?: string;
 }
@@ -223,6 +226,9 @@ export interface ConsultSceneInput {
   playerId?: string;
   gameId?: string;
   branchId?: string;
+  chapterId?: string;
+  locationId?: string;
+  locationName?: string;
   scenePurpose: string;
   participatingCharacters?: string[];
 }
@@ -242,9 +248,10 @@ export interface ConsultSceneOutput {
 }
 
 /**
- * Checkpoint, Branching & Game Lifecycle Types
+ * Turn Evidence & Game Lifecycle Types
  */
 export interface TurnCheckpoint {
+  chapterId?: string;
   nativeTurn?: string;
   checkpointId: string;
   gameId: string;
@@ -252,26 +259,11 @@ export interface TurnCheckpoint {
   turnId: string;
   turnNumber: number;
   sessionSeq: number;
-  gitCommitHash: string;
   userMessageId?: string;
   assistantMessageId: string;
   assistantText: string;
   toolCallIds: string[];
   createdAt: string;
-}
-
-export interface BranchMetadata {
-  nativeSessionBound?: boolean;
-  branchId: string;
-  gameId: string;
-  name: string;
-  parentBranchId?: string;
-  forkedFromTurnId?: string;
-  forkedFromCommit?: string;
-  dshSessionId: string;
-  headCommit?: string;
-  createdAt: string;
-  status: 'active' | 'archived';
 }
 
 export interface CoCreationDraft {
@@ -300,8 +292,6 @@ export interface GameMetadata {
   playerId: string;
   title: string;
   phase: 'co_creation' | 'playing';
-  activeBranchId: string;
-  dshSessionId: string;
   createdAt: string;
   updatedAt: string;
   coCreation: CoCreationDraft;

@@ -1,3 +1,5 @@
+> 历史设计文档。章节改造后，逐轮 STORY.md、Git 世界分叉与文件回退已移除；以 README 和 IMPLEMENTATION_NOTES 的当前章节模型为准。世界共享已落盘档案，章节事件只通过玩家确认的章末存档共享。
+
 # Tarven — 实施计划（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）
 
 > 本文取代 v2 中的“非 LLM 语义事件路由”设计，保留五个独立 Observer、统一偏好观测协议、文件记忆、Git 回退和跨游戏多轮共创。先安装 DeepSeek Harness（DSH）；不要把本文的概念性接口误当成实际存在的 DSH API。

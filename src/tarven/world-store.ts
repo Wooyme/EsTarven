@@ -1,15 +1,15 @@
+import { TurnStore } from './turn-store.ts';
+import { ChapterStore } from './chapters.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import {
+  type ConsultSceneInput,
+  type ConsultSceneOutput,
   type DesignCharacterInput,
   type DesignCharacterOutput,
-  type BranchMetadata,
   type GameMetadata,
   type TurnCheckpoint,
   type ObserverDomain,
-  type ExposurePayload,
-  type ObservationEnvelope,
 } from './types.ts';
 import { ProtocolEventStore } from './protocol-store.ts';
 import { ObserverManager } from './observers.ts';
@@ -36,8 +36,9 @@ export interface PreferenceCorrectionInput {
   directive: string;
 }
 
-export class WorldBranchManager {
+export class WorldStore {
   public readonly workspaceRoot: string;
+  public readonly turns: TurnStore;
   private readonly store: ProtocolEventStore;
   private readonly observers: ObserverManager;
 
@@ -50,6 +51,7 @@ export class WorldBranchManager {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.store = store;
     this.observers = observers;
+    this.turns = new TurnStore(this.workspaceRoot, store, id => this.getGame(id));
     this.ensureRootDirs();
   }
 
@@ -72,24 +74,16 @@ export class WorldBranchManager {
     return path.join(this.gameDir(gameId), 'game.json');
   }
 
-  public getBranchDir(gameId: string, branchId: string): string {
-    return path.join(this.gameDir(gameId), 'branches', branchId);
+  public getWorldDir(gameId: string): string {
+    return path.join(this.gameDir(gameId), 'branches', 'main');
   }
 
-  private branchMetaPath(gameId: string, branchId: string): string {
-    return path.join(this.getBranchDir(gameId, branchId), '.tarven-branch.json');
+  private entityIndexPath(gameId: string): string {
+    return path.join(this.getWorldDir(gameId), '.tarven-entities.json');
   }
 
-  private branchCheckpointsPath(gameId: string, branchId: string): string {
-    return path.join(this.getBranchDir(gameId, branchId), '.tarven-checkpoints.json');
-  }
-
-  private branchEntitiesIndexPath(gameId: string, branchId: string): string {
-    return path.join(this.getBranchDir(gameId, branchId), '.tarven-entities.json');
-  }
-
-  public upsertEntityCardRecord(gameId: string, branchId: string, card: EntityCard): void {
-    const indexPath = this.branchEntitiesIndexPath(gameId, branchId);
+  public upsertEntityCardRecord(gameId: string, card: EntityCard): void {
+    const indexPath = this.entityIndexPath(gameId);
     const existing: EntityCard[] = fs.existsSync(indexPath)
       ? (JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as EntityCard[])
       : [];
@@ -105,48 +99,35 @@ export class WorldBranchManager {
   public persistCharacterDesign(input: DesignCharacterInput, output: DesignCharacterOutput): void {
     if (!input.gameId) throw new Error('角色设计缺少篇章');
     const game = this.getGame(input.gameId);
-    const branchId = input.branchId || game.activeBranchId;
+    const branchId = input.branchId || 'main';
     const id = input.entityId || output.toolCallId;
     const t = { ...output.template, suggestedName: input.confirmedName || output.template.suggestedName };
     const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n## 关系\n${t.relationshipDynamic}\n\n${t.narrativeHook}\n\n${input.knownFacts || ''}\n`;
     const filePath = `characters/${id}.md`;
     if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效角色 ID');
-    fs.writeFileSync(path.join(this.getBranchDir(game.gameId, branchId), filePath), content);
-    this.upsertEntityCardRecord(game.gameId, branchId, { id, name: t.suggestedName, type: 'character', filePath, summary: t.personality, keywords: [...output.candidateKeywords, ...output.explorationKeywords], content });
+    fs.writeFileSync(path.join(this.getWorldDir(game.gameId), filePath), content);
+    this.upsertEntityCardRecord(game.gameId, { id, name: t.suggestedName, type: 'character', filePath, summary: t.personality, keywords: [...output.candidateKeywords, ...output.explorationKeywords], content });
   }
 
-  private runGit(cwd: string, args: string[]): string {
-    return execFileSync('git', args, {
-      cwd,
-      encoding: 'utf-8',
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: 'Tarven Engine',
-        GIT_AUTHOR_EMAIL: 'tarven@dsh.local',
-        GIT_COMMITTER_NAME: 'Tarven Engine',
-        GIT_COMMITTER_EMAIL: 'tarven@dsh.local',
-      },
-    }).trim();
-  }
-
-  private initBranchGitRepo(branchDir: string): string {
-    if (!fs.existsSync(path.join(branchDir, '.git'))) {
-      this.runGit(branchDir, ['init', '-b', 'main']);
-      this.runGit(branchDir, ['config', 'user.name', 'Tarven Engine']);
-      this.runGit(branchDir, ['config', 'user.email', 'tarven@dsh.local']);
-    }
-    this.runGit(branchDir, ['add', '-A']);
-    const status = this.runGit(branchDir, ['status', '--porcelain']);
-    if (status.length > 0) {
-      this.runGit(branchDir, ['commit', '-m', 'Initial branch snapshot']);
-    } else {
-      try {
-        return this.runGit(branchDir, ['rev-parse', 'HEAD']);
-      } catch {
-        this.runGit(branchDir, ['commit', '--allow-empty', '-m', 'Initial branch snapshot']);
-      }
-    }
-    return this.runGit(branchDir, ['rev-parse', 'HEAD']);
+  public persistSceneConsultation(input: ConsultSceneInput, output: ConsultSceneOutput): void {
+    if (!input.gameId) throw new Error('场景构思缺少篇章');
+    const game = this.getGame(input.gameId);
+    const branchId = input.branchId || 'main';
+    const id = input.locationId || output.toolCallId;
+    if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效场景 ID');
+    const name = input.locationName || output.sceneTemplate.suggestedLocation;
+    const { atmosphere, sensoryDetails, stagingDynamic } = output.sceneTemplate;
+    const content = [
+      `# ${name}`, '', '## 氛围', atmosphere, '',
+      '## 感官细节', ...sensoryDetails.map(detail => `- ${detail}`), '',
+      '## 人物与空间', stagingDynamic, '',
+    ].join('\n');
+    const filePath = `locations/${id}.md`;
+    fs.writeFileSync(path.join(this.getWorldDir(game.gameId), filePath), content, 'utf-8');
+    this.upsertEntityCardRecord(game.gameId, {
+      id, name, type: 'location', filePath, summary: atmosphere,
+      keywords: output.candidateKeywords, content,
+    });
   }
 
   public listGames(): GameMetadata[] {
@@ -182,66 +163,12 @@ export class WorldBranchManager {
     fs.writeFileSync(this.gameMetaPath(meta.gameId), JSON.stringify(meta, null, 2), 'utf-8');
   }
 
-  public getBranchMeta(gameId: string, branchId: string): BranchMetadata {
-    const file = this.branchMetaPath(gameId, branchId);
-    if (!fs.existsSync(file)) {
-      throw new Error(`Branch not found: ${gameId}/${branchId}`);
-    }
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as BranchMetadata;
-  }
-
-  public saveBranchMeta(meta: BranchMetadata): void {
-    const branchDir = this.getBranchDir(meta.gameId, meta.branchId);
-    fs.mkdirSync(branchDir, { recursive: true });
-    fs.writeFileSync(
-      this.branchMetaPath(meta.gameId, meta.branchId),
-      JSON.stringify(meta, null, 2),
-      'utf-8',
-    );
-  }
-
-  public listCheckpoints(gameId: string, branchId: string): TurnCheckpoint[] {
-    const file = this.branchCheckpointsPath(gameId, branchId);
-    if (!fs.existsSync(file)) return [];
-    try {
-      return JSON.parse(fs.readFileSync(file, 'utf-8')) as TurnCheckpoint[];
-    } catch {
-      return [];
-    }
-  }
-
-  public saveCheckpoints(gameId: string, branchId: string, checkpoints: TurnCheckpoint[]): void {
-    const branchDir = this.getBranchDir(gameId, branchId);
-    fs.mkdirSync(branchDir, { recursive: true });
-    fs.writeFileSync(
-      this.branchCheckpointsPath(gameId, branchId),
-      JSON.stringify(checkpoints, null, 2),
-      'utf-8',
-    );
-  }
-
-  public listBranches(gameId: string): BranchMetadata[] {
-    const branchesRoot = path.join(this.gameDir(gameId), 'branches');
-    if (!fs.existsSync(branchesRoot)) return [];
-    const entries = fs.readdirSync(branchesRoot, { withFileTypes: true });
-    const result: BranchMetadata[] = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const metaFile = this.branchMetaPath(gameId, entry.name);
-      if (fs.existsSync(metaFile)) {
-        result.push(JSON.parse(fs.readFileSync(metaFile, 'utf-8')) as BranchMetadata);
-      }
-    }
-    return result.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  }
-
   public async startCoCreationSession(input?: {
     playerId?: string;
     gameId?: string;
     skipInitialLlmGreeting?: boolean;
   }): Promise<{
     game: GameMetadata;
-    branch: BranchMetadata;
     openingTurn: CoCreationTurnResult;
   }> {
     const playerId = input?.playerId ?? 'default-player';
@@ -254,7 +181,7 @@ export class WorldBranchManager {
     }
     const gameId = input?.gameId || `game-${nextIdx}`;
     const branchId = 'main';
-    const branchDir = this.getBranchDir(gameId, branchId);
+    const branchDir = this.getWorldDir(gameId);
     fs.mkdirSync(path.join(branchDir, 'characters'), { recursive: true });
     fs.mkdirSync(path.join(branchDir, 'locations'), { recursive: true });
     fs.mkdirSync(path.join(branchDir, 'world_facts'), { recursive: true });
@@ -293,32 +220,17 @@ export class WorldBranchManager {
       'utf-8',
     );
     fs.writeFileSync(path.join(branchDir, 'WORLD.md'), `# ${title}\n`, 'utf-8');
-    fs.writeFileSync(path.join(branchDir, 'STORY.md'), `# ${title}\n`, 'utf-8');
     fs.writeFileSync(path.join(branchDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
-    fs.writeFileSync(this.branchEntitiesIndexPath(gameId, branchId), '[]\n', 'utf-8');
+    fs.writeFileSync(this.entityIndexPath(gameId), '[]\n', 'utf-8');
 
     const nowIso = new Date().toISOString();
-    const branchMeta: BranchMetadata = {
-      branchId,
-      gameId,
-      name: '主线',
-      dshSessionId: `dsh-sess-${gameId}-${branchId}`,
-      createdAt: nowIso,
-      status: 'active',
-    };
-    this.saveBranchMeta(branchMeta);
-    this.saveCheckpoints(gameId, branchId, []);
-    const commitHash = this.initBranchGitRepo(branchDir);
-    branchMeta.headCommit = commitHash;
-    this.saveBranchMeta(branchMeta);
+    this.turns.save(gameId, []);
 
     const gameMeta: GameMetadata = {
       gameId,
       playerId,
       title,
       phase: 'co_creation',
-      activeBranchId: branchId,
-      dshSessionId: branchMeta.dshSessionId,
       createdAt: nowIso,
       updatedAt: nowIso,
       coCreation: {
@@ -346,7 +258,7 @@ export class WorldBranchManager {
     };
     this.saveGame(gameMeta);
 
-    return { game: gameMeta, branch: branchMeta, openingTurn };
+    return { game: gameMeta, openingTurn };
   }
 
   public async sendCoCreationMessage(input: {
@@ -358,7 +270,7 @@ export class WorldBranchManager {
   }> {
     const game = this.getGame(input.gameId);
     const playerId = game.playerId;
-    const branchDir = this.getBranchDir(game.gameId, game.activeBranchId);
+    const branchDir = this.getWorldDir(game.gameId);
 
     const worldSummaryPref = this.observers.readObserverFiles(playerId, 'world').summaryMd;
     const characterSummaryPref = this.observers.readObserverFiles(playerId, 'character').summaryMd;
@@ -421,10 +333,6 @@ export class WorldBranchManager {
     const directionLines = [
       `# 本局创作方向 — ${game.title}`,
       '',
-      game.coCreation.protagonistSummary
-        ? `- [本局主角设定] ${game.coCreation.protagonistSummary}`
-        : '',
-      game.coCreation.openingSummary ? `- [本局开场形式] ${game.coCreation.openingSummary}` : '',
       game.coCreation.toneNotes ? `- [本局覆盖] ${game.coCreation.toneNotes}` : '',
       '',
     ].filter((l) => l !== '');
@@ -454,7 +362,7 @@ export class WorldBranchManager {
     toneNotes?: string;
   }): GameMetadata {
     const game = this.getGame(input.gameId);
-    const branchDir = this.getBranchDir(game.gameId, game.activeBranchId);
+    const branchDir = this.getWorldDir(game.gameId);
 
     if (input.title && input.title.trim() && input.title.trim() !== '待定新篇') {
       game.title = input.title.trim();
@@ -483,10 +391,6 @@ export class WorldBranchManager {
     const directionLines = [
       `# 本局创作方向 — ${game.title}`,
       '',
-      game.coCreation.protagonistSummary
-        ? `- [本局主角设定] ${game.coCreation.protagonistSummary}`
-        : '',
-      game.coCreation.openingSummary ? `- [本局开场形式] ${game.coCreation.openingSummary}` : '',
       game.coCreation.toneNotes ? `- [本局覆盖] ${game.coCreation.toneNotes}` : '',
       '',
     ].filter((l) => l !== '');
@@ -516,14 +420,13 @@ export class WorldBranchManager {
     initialDirection?: string[];
   }): Promise<{
     game: GameMetadata;
-    branch: BranchMetadata;
     proposals: GameMetadata['coCreation']['proposals'];
   }> {
     const playerId = input.playerId ?? 'default-player';
     this.observers.ensurePlayerInitialized(playerId);
 
     const branchId = 'main';
-    const branchDir = this.getBranchDir(input.gameId, branchId);
+    const branchDir = this.getWorldDir(input.gameId);
     fs.mkdirSync(path.join(branchDir, 'characters'), { recursive: true });
     fs.mkdirSync(path.join(branchDir, 'locations'), { recursive: true });
     fs.mkdirSync(path.join(branchDir, 'world_facts'), { recursive: true });
@@ -554,23 +457,10 @@ export class WorldBranchManager {
       `# ${input.title}\n\n${input.context || ''}\n`,
       'utf-8',
     );
-    fs.writeFileSync(path.join(branchDir, 'STORY.md'), `# ${input.title}\n`, 'utf-8');
     fs.writeFileSync(path.join(branchDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
 
     const nowIso = new Date().toISOString();
-    const branchMeta: BranchMetadata = {
-      branchId,
-      gameId: input.gameId,
-      name: '主线',
-      dshSessionId: `dsh-sess-${input.gameId}-${branchId}`,
-      createdAt: nowIso,
-      status: 'active',
-    };
-    this.saveBranchMeta(branchMeta);
-    this.saveCheckpoints(input.gameId, branchId, []);
-    const commitHash = this.initBranchGitRepo(branchDir);
-    branchMeta.headCommit = commitHash;
-    this.saveBranchMeta(branchMeta);
+    this.turns.save(input.gameId, []);
 
     const initCheckpoint: TurnCheckpoint = {
       checkpointId: `cp-${input.gameId}-${branchId}-0`,
@@ -579,21 +469,18 @@ export class WorldBranchManager {
       turnId: 'turn-0',
       turnNumber: 0,
       sessionSeq: 0,
-      gitCommitHash: commitHash,
       assistantMessageId: `msg-${input.gameId}-init-0`,
       assistantText: `开启《${input.title}》共创构思。`,
       toolCallIds: [consultOut.toolCallId],
       createdAt: nowIso,
     };
-    this.saveCheckpoints(input.gameId, branchId, [initCheckpoint]);
+    this.turns.save(input.gameId, [initCheckpoint]);
 
     const gameMeta: GameMetadata = {
       gameId: input.gameId,
       playerId,
       title: input.title,
       phase: 'co_creation',
-      activeBranchId: branchId,
-      dshSessionId: branchMeta.dshSessionId,
       createdAt: nowIso,
       updatedAt: nowIso,
       coCreation: {
@@ -621,7 +508,7 @@ export class WorldBranchManager {
     };
     this.saveGame(gameMeta);
 
-    return { game: gameMeta, branch: branchMeta, proposals: consultOut.proposals };
+    return { game: gameMeta, proposals: consultOut.proposals };
   }
 
   public negotiateCoCreation(input: {
@@ -635,7 +522,7 @@ export class WorldBranchManager {
     longTermProfileUnchanged: boolean;
   } {
     const game = this.getGame(input.gameId);
-    const branchDir = this.getBranchDir(game.gameId, game.activeBranchId);
+    const branchDir = this.getWorldDir(game.gameId);
     const directionPath = path.join(branchDir, 'DIRECTION.md');
     const existingDirection = fs.existsSync(directionPath)
       ? fs.readFileSync(directionPath, 'utf-8')
@@ -716,8 +603,8 @@ export class WorldBranchManager {
     actOneNarrative: string;
   }> {
     const game = this.getGame(input.gameId);
-    const branchId = game.activeBranchId;
-    const branchDir = this.getBranchDir(game.gameId, branchId);
+    const branchId = 'main';
+    const branchDir = this.getWorldDir(game.gameId);
 
     const distilledWorld =
       input.worldSettingSummary ||
@@ -742,8 +629,6 @@ export class WorldBranchManager {
       `# ${game.title}`,
       '',
       distilledWorld,
-      distilledProtagonist ? `\n## 主角设定\n${distilledProtagonist}` : '',
-      distilledOpening ? `\n## 开篇情境\n${distilledOpening}` : '',
       '',
     ]
       .filter(Boolean)
@@ -759,7 +644,7 @@ export class WorldBranchManager {
     if (locId && locName) {
       const locContent = [`# ${locName}`, '', locSummary, ''].join('\n');
       fs.writeFileSync(path.join(branchDir, 'locations', `${locId}.md`), locContent, 'utf-8');
-      this.upsertEntityCardRecord(game.gameId, branchId, {
+      this.upsertEntityCardRecord(game.gameId, {
         id: locId,
         name: locName,
         type: 'location',
@@ -777,7 +662,7 @@ export class WorldBranchManager {
         factContent,
         'utf-8',
       );
-      this.upsertEntityCardRecord(game.gameId, branchId, {
+      this.upsertEntityCardRecord(game.gameId, {
         id: input.openingFactId,
         name: input.openingFactTitle,
         type: 'world_fact',
@@ -840,12 +725,6 @@ export class WorldBranchManager {
     });
 
     fs.writeFileSync(
-      path.join(branchDir, 'STORY.md'),
-      [`# ${game.title}`, '', actOneNarrative, ''].join('\n'),
-      'utf-8',
-    );
-
-    fs.writeFileSync(
       path.join(branchDir, 'ATTENTION.md'),
       [`# 当前叙事焦点`, '', `- 当前章节：${openingSceneTitle}`, ''].join('\n'),
       'utf-8',
@@ -855,7 +734,7 @@ export class WorldBranchManager {
     game.coCreation.confirmed = true;
     this.saveGame(game);
 
-    const checkpoint = this.commitTurnCheckpoint({
+    const checkpoint = this.turns.record({
       gameId: game.gameId,
       branchId,
       turnNumber: 1,
@@ -868,236 +747,6 @@ export class WorldBranchManager {
     return { game, checkpoint, actOneNarrative };
   }
 
-  public commitTurnCheckpoint(input: {
-    nativeTurn?: string;
-    gameId: string;
-    branchId: string;
-    turnNumber: number;
-    sessionSeq: number;
-    userMessageId?: string;
-    assistantMessageId: string;
-    assistantText: string;
-    toolCallIds: string[];
-  }): TurnCheckpoint {
-    const game = this.getGame(input.gameId);
-    const branchDir = this.getBranchDir(input.gameId, input.branchId);
-    const branchMeta = this.getBranchMeta(input.gameId, input.branchId);
-    const checkpoints = this.listCheckpoints(input.gameId, input.branchId);
-    const turnId = `turn-${input.turnNumber}`;
-    const contentVersion = `ver-${input.assistantMessageId}`;
-
-    this.store.saveTextSnapshot({
-      playerId: game.playerId,
-      snapshotId: contentVersion,
-      gameId: input.gameId,
-      branchId: input.branchId,
-      turnId,
-      messageId: input.assistantMessageId,
-      text: input.assistantText,
-    });
-
-    this.store.recordExposure({
-      playerId: game.playerId,
-      domain: 'shared',
-      gameId: input.gameId,
-      branchId: input.branchId,
-      turnId,
-      messageId: input.assistantMessageId,
-      contentVersion,
-      contentExcerpt: input.assistantText,
-      fullText: input.assistantText,
-      status: 'shown',
-      target: {
-        type: 'story_message',
-        id: input.assistantMessageId,
-        version: contentVersion,
-      },
-    });
-
-    this.runGit(branchDir, ['add', '-A']);
-    const status = this.runGit(branchDir, ['status', '--porcelain']);
-    if (status.length > 0) {
-      this.runGit(branchDir, [
-        'commit',
-        '-m',
-        `Turn ${input.turnNumber} checkpoint (${input.assistantMessageId})`,
-      ]);
-    } else {
-      this.runGit(branchDir, [
-        'commit',
-        '--allow-empty',
-        '-m',
-        `Turn ${input.turnNumber} checkpoint (${input.assistantMessageId})`,
-      ]);
-    }
-    let gitCommitHash = this.runGit(branchDir, ['rev-parse', 'HEAD']);
-
-    const checkpoint: TurnCheckpoint = {
-      ...(input.nativeTurn ? { nativeTurn: input.nativeTurn } : {}),
-      checkpointId: `cp-${input.gameId}-${input.branchId}-${input.turnNumber}`,
-      gameId: input.gameId,
-      branchId: input.branchId,
-      turnId,
-      turnNumber: input.turnNumber,
-      sessionSeq: input.sessionSeq,
-      gitCommitHash,
-      userMessageId: input.userMessageId,
-      assistantMessageId: input.assistantMessageId,
-      assistantText: input.assistantText,
-      toolCallIds: input.toolCallIds,
-      createdAt: new Date().toISOString(),
-    };
-
-    const existingIdx = checkpoints.findIndex((c) => c.turnNumber === input.turnNumber);
-    if (existingIdx >= 0) {
-      checkpoints[existingIdx] = checkpoint;
-    } else {
-      checkpoints.push(checkpoint);
-    }
-    this.saveCheckpoints(input.gameId, input.branchId, checkpoints);
-    branchMeta.headCommit = gitCommitHash;
-    this.saveBranchMeta(branchMeta);
-
-    this.runGit(branchDir, ['add', '.tarven-branch.json', '.tarven-checkpoints.json']);
-    this.runGit(branchDir, ['commit', '--amend', '--no-edit']);
-    gitCommitHash = this.runGit(branchDir, ['rev-parse', 'HEAD']);
-    checkpoint.gitCommitHash = gitCommitHash;
-    branchMeta.headCommit = gitCommitHash;
-    this.saveCheckpoints(input.gameId, input.branchId, checkpoints);
-    this.saveBranchMeta(branchMeta);
-    this.runGit(branchDir, ['add', '.tarven-branch.json', '.tarven-checkpoints.json']);
-    this.runGit(branchDir, ['commit', '--amend', '--no-edit']);
-    checkpoint.gitCommitHash = this.runGit(branchDir, ['rev-parse', 'HEAD']);
-
-    return checkpoint;
-  }
-
-  public async rollbackAndForkBranch(input: {
-    gameId: string;
-    fromBranchId?: string;
-    targetTurnNumber: number;
-    newBranchId?: string;
-    reasonDomain?: ObserverDomain;
-    freeTextReason?: string;
-  }): Promise<{
-    newBranch: BranchMetadata;
-    restoredCheckpoint: TurnCheckpoint;
-    rejectedExposures: ObservationEnvelope<ExposurePayload>[];
-    feedbackEnvelope: ObservationEnvelope;
-  }> {
-    const game = this.getGame(input.gameId);
-    const sourceBranchId = input.fromBranchId || game.activeBranchId;
-    const sourceCheckpoints = this.listCheckpoints(input.gameId, sourceBranchId);
-    const sourceBranchDir = this.getBranchDir(input.gameId, sourceBranchId);
-
-    const targetCheckpoint = sourceCheckpoints.find(
-      (cp) => cp.turnNumber === input.targetTurnNumber,
-    );
-    if (!targetCheckpoint) {
-      throw new Error(
-        `TurnCheckpoint ${input.targetTurnNumber} not found in branch ${sourceBranchId}`,
-      );
-    }
-
-    const rejectedTurnIds = sourceCheckpoints
-      .filter((cp) => cp.turnNumber > input.targetTurnNumber)
-      .map((cp) => cp.turnId);
-
-    const newBranchId =
-      input.newBranchId || `branch-t${input.targetTurnNumber}-${Date.now().toString(36).slice(-4)}`;
-    const newBranchDir = this.getBranchDir(input.gameId, newBranchId);
-
-    if (fs.existsSync(newBranchDir)) {
-      fs.rmSync(newBranchDir, { recursive: true, force: true });
-    }
-    fs.mkdirSync(newBranchDir, { recursive: true });
-
-    this.runGit(this.gameDir(input.gameId), [
-      'clone',
-      '--no-hardlinks',
-      sourceBranchDir,
-      newBranchDir,
-    ]);
-    this.runGit(newBranchDir, ['checkout', '-B', newBranchId, targetCheckpoint.gitCommitHash]);
-
-    const nowIso = new Date().toISOString();
-    const newBranchMeta: BranchMetadata = {
-      branchId: newBranchId,
-      gameId: input.gameId,
-      name: `第 ${input.targetTurnNumber} 幕平行线`,
-      parentBranchId: sourceBranchId,
-      forkedFromTurnId: targetCheckpoint.turnId,
-      forkedFromCommit: targetCheckpoint.gitCommitHash,
-      dshSessionId: `dsh-sess-${input.gameId}-${newBranchId}`,
-      headCommit: targetCheckpoint.gitCommitHash,
-      createdAt: nowIso,
-      status: 'active',
-    };
-    const forkedCheckpoints = sourceCheckpoints
-      .filter((cp) => cp.turnNumber <= input.targetTurnNumber)
-      .map((cp) => ({ ...cp, branchId: newBranchId }));
-
-    this.saveBranchMeta(newBranchMeta);
-    this.saveCheckpoints(input.gameId, newBranchId, forkedCheckpoints);
-    this.runGit(newBranchDir, ['add', '.tarven-branch.json', '.tarven-checkpoints.json']);
-    this.runGit(newBranchDir, [
-      'commit',
-      '-m',
-      `Fork branch ${newBranchId} from ${sourceBranchId}@${targetCheckpoint.turnId}`,
-    ]);
-    newBranchMeta.headCommit = this.runGit(newBranchDir, ['rev-parse', 'HEAD']);
-    this.saveBranchMeta(newBranchMeta);
-
-    const fbEnv = this.store.recordFeedback({
-      playerId: game.playerId,
-      gameId: input.gameId,
-      branchId: sourceBranchId,
-      turnId: targetCheckpoint.turnId,
-      target: {
-        type: 'story_message',
-        id: targetCheckpoint.assistantMessageId,
-      },
-      uiEntry: 'rollback',
-      explicitDomain: input.reasonDomain ?? 'shared',
-      polarity: 'dislike',
-      freeText: input.freeTextReason ?? '',
-      rejectedVersionId: `${sourceBranchId}:after-${targetCheckpoint.turnId}`,
-      acceptedVersionId: `${newBranchId}:${targetCheckpoint.turnId}`,
-    });
-
-    const rejectedExposures = this.store.markExposuresRejectedAfterTurn({
-      playerId: game.playerId,
-      gameId: input.gameId,
-      branchId: sourceBranchId,
-      rejectedTurnIds,
-      rollbackEventId: fbEnv.eventId,
-    });
-
-    if (fbEnv.domain !== 'shared') {
-      await this.observers.processFeedback(fbEnv);
-    }
-
-    game.activeBranchId = newBranchId;
-    game.dshSessionId = newBranchMeta.dshSessionId;
-    this.saveGame(game);
-
-    return {
-      newBranch: newBranchMeta,
-      restoredCheckpoint: targetCheckpoint,
-      rejectedExposures,
-      feedbackEnvelope: fbEnv,
-    };
-  }
-
-  public switchBranch(gameId: string, branchId: string): GameMetadata {
-    const game = this.getGame(gameId);
-    const branch = this.getBranchMeta(gameId, branchId);
-    game.activeBranchId = branchId;
-    game.dshSessionId = branch.dshSessionId;
-    this.saveGame(game);
-    return game;
-  }
-
   public async applyPreferenceCorrection(input: PreferenceCorrectionInput): Promise<{
     scope: 'current_game' | 'long_term';
     updatedFile: string;
@@ -1105,10 +754,10 @@ export class WorldBranchManager {
   }> {
     const game = this.getGame(input.gameId);
     const playerId = input.playerId ?? game.playerId;
-    const branchId = input.branchId || game.activeBranchId;
+    const branchId = input.branchId || 'main';
 
     if (input.scope === 'current_game') {
-      const branchDir = this.getBranchDir(input.gameId, branchId);
+      const branchDir = this.getWorldDir(input.gameId);
       const directionPath = path.join(branchDir, 'DIRECTION.md');
       const current = fs.existsSync(directionPath)
         ? fs.readFileSync(directionPath, 'utf-8')
@@ -1161,9 +810,9 @@ export class WorldBranchManager {
     }
   }
 
-  public listBranchEntityCards(gameId: string, branchId: string): EntityCard[] {
-    const branchDir = this.getBranchDir(gameId, branchId);
-    const indexPath = this.branchEntitiesIndexPath(gameId, branchId);
+  public listEntityCards(gameId: string): EntityCard[] {
+    const branchDir = this.getWorldDir(gameId);
+    const indexPath = this.entityIndexPath(gameId);
     const indexedCards: EntityCard[] = fs.existsSync(indexPath)
       ? (JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as EntityCard[])
       : [];
@@ -1215,16 +864,29 @@ export class WorldBranchManager {
     scanFolder('characters', 'character');
     scanFolder('locations', 'location');
     scanFolder('world_facts', 'world_fact');
+    const chapters = new ChapterStore(this.workspaceRoot);
+    if (chapters.exists(gameId)) for (const chapter of chapters.list(gameId)) {
+      if (chapter.status !== 'archived') continue;
+      for (const change of chapter.changes || []) {
+        const card = cardsByKey.get(`${change.type}:${change.id}`);
+        if (card) cardsByKey.set(`${change.type}:${change.id}`, { ...card, content: change.content });
+      }
+    }
     return Array.from(cardsByKey.values());
   }
 
-  public readBranchWorldFiles(gameId: string, branchId: string): Record<string, string> {
-    const branchDir = this.getBranchDir(gameId, branchId);
-    const files = ['WORLD.md', 'DIRECTION.md', 'STORY.md', 'ATTENTION.md'];
+  public readWorldFiles(gameId: string): Record<string, string> {
+    const branchDir = this.getWorldDir(gameId);
+    const files = ['WORLD.md', 'DIRECTION.md', 'ATTENTION.md'];
     const result: Record<string, string> = {};
     for (const f of files) {
       const p = path.join(branchDir, f);
       result[f] = fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : '';
+    }
+    const chapters = new ChapterStore(this.workspaceRoot);
+    if (chapters.exists(gameId)) for (const chapter of chapters.list(gameId)) {
+      if (chapter.status !== 'archived') continue;
+      for (const change of chapter.changes || []) if (change.type === 'world') result['WORLD.md'] = change.content;
     }
     return result;
   }

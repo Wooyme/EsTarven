@@ -2,7 +2,7 @@
  * Tarven — Sandbox, Path Isolation & Role-Based File/Shell Permission Guard
  *
  * Enforces strict separation between:
- * 1. Story Agent (writes only to active branch worktree; reads PROFILE.md & SUMMARY.md; never writes Observer private memory)
+ * 1. Story Agent (writes only to shared world directory; reads PROFILE.md & SUMMARY.md; never writes Observer private memory)
  * 2. Five Domain Observers (each writes only to its own observers/<domain>/ directory; never writes game world or other Observers)
  * 3. Cross-player & cross-branch isolation
  */
@@ -73,27 +73,27 @@ export function checkFilePermission(
     return { allowed: true, resolvedPath: resolved };
   }
 
-  const activeBranchDir =
+  const worldDirectory =
     actor.kind === 'story_agent'
-      ? path.join(root, 'games', actor.gameId, 'branches', actor.branchId)
+      ? path.join(root, 'games', actor.gameId, 'branches', 'main')
       : '';
   const playerDir = path.join(root, 'players', actor.playerId);
 
   if (actor.kind === 'story_agent') {
     if (operation === 'write') {
-      if (isSubPath(activeBranchDir, resolved)) {
+      if (isSubPath(worldDirectory, resolved)) {
         return { allowed: true, resolvedPath: resolved };
       }
       return {
         allowed: false,
         resolvedPath: resolved,
-        reason: `Story Agent may only write inside active game branch "${activeBranchDir}". Attempted write to "${resolved}".`,
+        reason: `Story Agent may only write inside shared world directory "${worldDirectory}". Attempted write to "${resolved}".`,
       };
     }
 
     // Story Agent READ permissions:
     // 1. Active branch files
-    if (isSubPath(activeBranchDir, resolved)) {
+    if (isSubPath(worldDirectory, resolved)) {
       return { allowed: true, resolvedPath: resolved };
     }
     // 2. Player PROFILE.md
@@ -197,7 +197,7 @@ export async function executeSandboxedShell(options: {
 
   const defaultCwd =
     actor.kind === 'story_agent'
-      ? path.join(root, 'games', actor.gameId, 'branches', actor.branchId)
+      ? path.join(root, 'games', actor.gameId, 'branches', 'main')
       : actor.kind === 'observer'
         ? path.join(root, 'players', actor.playerId, 'observers', actor.domain)
         : root;

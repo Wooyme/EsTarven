@@ -35,14 +35,17 @@ window.__ModuleLoader__.load({
     var routeMethods = {
   "/feedback": "feedback",
   "/entities/upsert": "entitiesUpsert",
-  "/rollback": "rollback",
-  "/branches/switch": "branchesSwitch",
   "/preference-correction": "preferenceCorrection",
   "/games/co-create/start": "gamesCoCreateStart",
   "/games/co-create/draft": "gamesCoCreateDraft",
   "/state": "state",
   "/bind": "bind",
-  "/games/confirm-co-creation": "gamesConfirmCoCreation"
+  "/games/confirm-co-creation": "gamesConfirmCoCreation",
+  "/chapters/create": "chaptersCreate",
+  "/chapters/draft": "chaptersDraft",
+  "/chapters/confirm": "chaptersConfirm",
+  "/chapters/cancel": "chaptersCancel",
+  "/session/edit": "sessionEdit"
 };
     function remoteCall(endpoint, body) {
       return Promise.resolve().then(function () {
@@ -601,7 +604,7 @@ window.__ModuleLoader__.load({
     }
 
     // Create a brand-new DSH session via DSH's sessions service and open it in the conversation panel
-    function createAndOpenFreshDshSession(bindGameId) {
+    function createAndOpenFreshDshSession(bindGameId, chapterId) {
       if (layoutRef && typeof layoutRef.selectPanel === 'function') {
         try {
           layoutRef.selectPanel(null);
@@ -619,7 +622,7 @@ window.__ModuleLoader__.load({
                 : created && (created.sessionId || created.id);
             if (newSessionId) {
               if (bindGameId) {
-                await remoteCall('/bind', { gameId: bindGameId, dshSessionId: newSessionId });
+                await remoteCall('/bind', { gameId: bindGameId, chapterId: chapterId, dshSessionId: newSessionId });
               }
               currentDshSessionId = newSessionId;
               currentDshSessionIsBlank = false;
@@ -702,7 +705,7 @@ window.__ModuleLoader__.load({
       setTimeout(trySubmit, 100);
     }
 
-    function openBranchSession(result, gameId) {
+    function openStorySession(result, gameId) {
       if (result.dshSessionId && uiWorkspaceRef) {
         currentDshSessionId = result.dshSessionId;
         sessionGameMap[result.dshSessionId] = gameId;
@@ -776,10 +779,11 @@ window.__ModuleLoader__.load({
     };
 
     function postTarven(endpoint, body) {
+      if (endpoint === '/entities/upsert') body = Object.assign({}, body, { dshSessionId: currentDshSessionId });
       var game = sharedStore.state && sharedStore.state.game;
       if (game && body && body.gameId === game.gameId && !body.branchId &&
           ['/feedback', '/entities/upsert', '/preference-correction'].indexOf(endpoint) !== -1) {
-        body = Object.assign({}, body, { branchId: game.activeBranchId });
+        body = Object.assign({}, body, { branchId: 'main' });
       }
       return remoteCall(endpoint, body);
     }
@@ -1098,21 +1102,9 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
-                h('div', { className: 'tv-field-label' }, '世界观设定（WORLD.md）'),
+                h('div', { className: 'tv-field-label' }, '世界观设定'),
                 h('div', { className: 'tv-longtext-box' }, renderMarkdownOrText(worldFiles['WORLD.md']))
               ),
-              worldFiles['STORY.md']
-                ? h(
-                    'div',
-                    { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
-                    h('div', { className: 'tv-field-label' }, '当前篇章纪要'),
-                    h(
-                      'div',
-                      { className: 'tv-longtext-box' },
-                      renderMarkdownOrText(worldFiles['STORY.md'])
-                    )
-                  )
-                : null,
               // Codex Preference Box for World Setting (with optional input box)
               h(
                 'div',
@@ -1381,230 +1373,69 @@ window.__ModuleLoader__.load({
     // Full-page view for story chapters, full narrative inspection, and branch rollback.
     // ============================================================================
     function TarvenTimelineTabView() {
-      var snap = useSharedTarvenState();
-      var state = snap.state;
-      var activeGame = state && state.game;
-      var checkpoints = (state && state.checkpoints) || [];
-      var branches = (state && state.branches) || [];
-
-      var _selectedTurn = useState(null);
-      var selectedTurn = _selectedTurn[0];
-      var setSelectedTurn = _selectedTurn[1];
-
-      var _branchTitle = useState('');
-      var branchTitle = _branchTitle[0];
-      var setBranchTitle = _branchTitle[1];
-
-      var _busy = useState(false);
-      var busy = _busy[0];
-      var setBusy = _busy[1];
-
-      var selectedCheckpoint = null;
-      if (checkpoints.length > 0) {
-        selectedCheckpoint =
-          checkpoints.find(function (cp) {
-            return cp.turnNumber === selectedTurn;
-          }) || checkpoints[checkpoints.length - 1];
+      var state = useSharedTarvenState().state;
+      var game = state && state.game;
+      var _selection = useState(null), selected = _selection[0], setSelected = _selection[1];
+      var _kind = useState('mainline'), kind = _kind[0], setKind = _kind[1];
+      var _characters = useState([]), characters = _characters[0], setCharacters = _characters[1];
+      var _search = useState(''), search = _search[0], setSearch = _search[1];
+      var _location = useState(''), location = _location[0], setLocation = _location[1];
+      var _opening = useState(''), opening = _opening[0], setOpening = _opening[1];
+      var _changes = useState(null), changes = _changes[0], setChanges = _changes[1];
+      var _draft = useState(null), draft = _draft[0], setDraft = _draft[1];
+      var _busy = useState(false), busy = _busy[0], setBusy = _busy[1];
+      var _error = useState(''), error = _error[0], setError = _error[1];
+      var _domain = useState('plot'), domain = _domain[0], setDomain = _domain[1];
+      var _reason = useState(''), reason = _reason[0], setReason = _reason[1];
+      if (!game) return h('div', { className: 'tv-empty' }, '请先开启新篇');
+      var chapters = state.chapters || [], cards = state.cards || [];
+      var chapter = chapters.find(function(c) { return c.id === selected; }) || state.chapter;
+      function act(work) {
+        setBusy(true); setError('');
+        return Promise.resolve().then(work).catch(function(e) { setError(e.message || '操作失败，请重试'); }).finally(function() { setBusy(false); });
       }
-
-      function handleSwitchBranch(branchId) {
-        if (!activeGame || branchId === activeGame.activeBranchId) return;
-        setBusy(true);
-        postTarven('/branches/switch', {
-          gameId: activeGame.gameId,
-          branchId: branchId,
-        })
-          .then(function (result) {
-            showToast('已切换故事分支走向', 'success');
-            return openBranchSession(result, activeGame.gameId);
-          })
-          .finally(function () {
-            setBusy(false);
-          });
+      function open(c) {
+        return (c.sessionId ? Promise.resolve(c.sessionId) : createAndOpenFreshDshSession(game.gameId, c.id)).then(function(id) {
+          if (!id) throw new Error('创建章节会话失败');
+          currentDshSessionId = id; sessionGameMap[id] = game.gameId;
+          uiWorkspaceRef.openSession(id);
+          return sharedStore.refresh(game.gameId, id);
+        });
       }
-
-      function handleForkFromCheckpoint() {
-        if (!activeGame || !selectedCheckpoint) return;
-        setBusy(true);
-        postTarven('/rollback', {
-          gameId: activeGame.gameId,
-          fromBranchId: selectedCheckpoint.branchId,
-          targetTurnNumber: selectedCheckpoint.turnNumber,
-          reasonDomain: 'plot',
-          freeTextReason: branchTitle.trim() || undefined,
-        })
-          .then(function (result) {
-            showToast('已从第 ' + selectedCheckpoint.turnNumber + ' 幕开启新的平行故事线', 'success');
-            setBranchTitle('');
-            return openBranchSession(result, activeGame.gameId);
-          })
-          .finally(function () {
-            setBusy(false);
-          });
-      }
-
-      return h(
-        'div',
-        { className: 'tv-peer-tab-view', 'data-testid': 'tarven-tab-timeline' },
-        h(
-          'div',
-          { className: 'tv-peer-header' },
-          h(
-            'div',
-            { className: 'tv-peer-title-group' },
-            h(
-              'span',
-              { className: 'tv-peer-title' },
-              activeGame ? '《' + activeGame.title + '》故事脉络' : '故事脉络与平行分支'
-            ),
-            h(
-              'span',
-              { className: 'tv-peer-sub' },
-              '浏览每一幕完整叙事节点，随时从任意一幕分叉开启平行走向（原分支完整保留）'
-            )
-          ),
-          branches.length > 0
-            ? h(
-                'div',
-                { className: 'tv-tab-group' },
-                branches.map(function (b) {
-                  var isCurrent = activeGame && b.branchId === activeGame.activeBranchId;
-                  var label = b.branchId === 'main' ? '主线故事' : b.name || '平行分支';
-                  return h(
-                    'button',
-                    {
-                      key: b.branchId,
-                      type: 'button',
-                      className: 'tv-chip' + (isCurrent ? ' tv-chip-active' : ''),
-                      disabled: busy,
-                      onClick: function () {
-                        handleSwitchBranch(b.branchId);
-                      },
-                    },
-                    label
-                  );
-                })
-              )
-            : null
-        ),
-        checkpoints.length === 0
-          ? h(
-              'div',
-              { className: 'tv-longtext-box' },
-              h('div', { className: 'tv-empty' }, '尚未留下章节节点，推进一幕剧情后即可在此回顾脉络与回溯分支。')
-            )
-          : h(
-              'div',
-              { className: 'tv-codex-grid' },
-              h(
-                'div',
-                { className: 'tv-codex-sidebar' },
-                checkpoints.map(function (cp) {
-                  var isSelected =
-                    selectedCheckpoint && selectedCheckpoint.turnNumber === cp.turnNumber;
-                  var turnLabel = cp.turnNumber === 0 ? '开篇序章' : '第 ' + cp.turnNumber + ' 幕';
-                  return h(
-                    'button',
-                    {
-                      key: String(cp.checkpointId || cp.turnNumber),
-                      type: 'button',
-                      className: 'tv-card-row' + (isSelected ? ' tv-card-row-active' : ''),
-                      onClick: function () {
-                        setSelectedTurn(cp.turnNumber);
-                      },
-                    },
-                    h(
-                      'div',
-                      { className: 'tv-card-row-main' },
-                      h(
-                        'span',
-                        { className: 'tv-card-tile' },
-                        IconClockOutlineRegular
-                          ? h(IconClockOutlineRegular, { width: 16, height: 16 })
-                          : cp.turnNumber
-                      ),
-                      h(
-                        'div',
-                        { className: 'tv-card-texts' },
-                        h('span', { className: 'tv-card-title' }, turnLabel),
-                        h(
-                          'span',
-                          { className: 'tv-card-sub' },
-                          extractOneLinePreview('', cp.assistantText)
-                        )
-                      )
-                    ),
-                    IconChevronRightOutlineRegular
-                      ? h(IconChevronRightOutlineRegular, {
-                          width: 16,
-                          height: 16,
-                          style: { color: 'var(--dsw-alias-label-tertiary)', flexShrink: 0 },
-                        })
-                      : null
-                  );
-                })
-              ),
-              selectedCheckpoint
-                ? h(
-                    'div',
-                    { className: 'tv-codex-detail' },
-                    h(
-                      'div',
-                      { className: 'tv-longtext-box' },
-                      h(
-                        'div',
-                        {
-                          className: 'tv-row-between',
-                          style: {
-                            marginBottom: '10px',
-                            paddingBottom: '8px',
-                            borderBottom: '.5px solid var(--dsw-alias-border-l1)',
-                          },
-                        },
-                        h(
-                          'span',
-                          { className: 'tv-peer-title' },
-                          selectedCheckpoint.turnNumber === 0
-                            ? '开篇序章'
-                            : '第 ' + selectedCheckpoint.turnNumber + ' 幕正文回顾'
-                        ),
-                        h('span', { className: 'tv-dock-meta' }, '节点存档')
-                      ),
-                      renderMarkdownOrText(selectedCheckpoint.assistantText)
-                    ),
-                    h(
-                      'div',
-                      { className: 'tv-pref-box' },
-                      h(
-                        'div',
-                        { className: 'tv-field-label' },
-                        '从「第 ' +
-                          selectedCheckpoint.turnNumber +
-                          ' 幕」开辟平行走向（原故事线仍会完整保留）'
-                      ),
-                      h('input', {
-                        className: 'tv-input',
-                        placeholder: '选填：写下你想从这一幕尝试的不同抉择或改写方向……',
-                        value: branchTitle,
-                        onChange: function (e) {
-                          setBranchTitle(e.target.value);
-                        },
-                      }),
-                      h(
-                        'div',
-                        { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } },
-                        renderActionButton(
-                          busy ? '正在回溯…' : '从此处重新抉择',
-                          handleForkFromCheckpoint,
-                          'primary',
-                          busy
-                        )
-                      )
-                    )
-                  )
-                : null
-            )
-      );
+      function request(route, body) { return postTarven(route, Object.assign({ gameId: game.gameId, chapterId: chapter && chapter.id, dshSessionId: chapter && chapter.sessionId }, body || {})); }
+      return h('div', { className: 'tv-peer-tab-view', 'data-testid': 'tarven-tab-timeline' },
+        h('h2', null, '故事脉络'), error ? h('p', { role: 'alert' }, error) : null,
+        h('div', { className: 'tv-tab-group' }, chapters.map(function(c) {
+          return h(Button || 'button', { key: c.id, onClick: function() { setSelected(c.id); setDraft(c.draft || ''); setChanges(c.changes || []); } }, c.title + ' · ' + ({playing:'进行中', review:'待确认', archived:'已存档'})[c.status]);
+        })),
+        chapter ? h('section', { className: 'tv-longtext-box' }, h('h3', null, chapter.title),
+          renderActionButton('查看对话', function() { act(function() { return open(chapter); }); }, 'secondary', busy),
+          chapter.status === 'archived' ? renderMarkdownOrText(chapter.archive) : null,
+          chapter.status === 'playing' ? renderActionButton('结束本章并整理存档', function() { act(function() {
+            return open(chapter).then(function() { return request('/chapters/draft', { dshSessionId: currentDshSessionId }); }).then(function(c) { setDraft(c.draft); setChanges(c.changes || []); return sharedStore.refresh(); });
+          }); }, 'primary', busy) : null,
+          chapter.status === 'review' ? h('div', null,
+            h('textarea', { className: 'tv-textarea', rows: 20, value: draft === null ? chapter.draft || '' : draft, onChange: function(e) { setDraft(e.target.value); }, 'aria-label': '编辑章节存档' }),
+            (changes || chapter.changes || []).map(function(change, i) { return h('div', {key:change.type+change.id}, h('h4',null,'设定变更：' + (change.type === 'world' ? '世界背景' : (cards.find(function(card) { return card.id === change.id; }) || {}).name || '人物或地点')), h('textarea', {className:'tv-textarea',rows:8,value:change.content,onChange:function(e) { var next=(changes || chapter.changes).slice(); next[i]=Object.assign({},change,{content:e.target.value});setChanges(next); }})); }),
+            renderActionButton('确认存档', function() { act(function() { return request('/chapters/confirm', { revision: chapter.revision, text: draft === null ? chapter.draft : draft, changes: changes || chapter.changes || [] }).then(function() { return sharedStore.refresh(); }); }); }, 'primary', busy),
+            renderActionButton('返回故事', function() { act(function() { return request('/chapters/cancel').then(function() { return sharedStore.refresh(); }); }); }, 'secondary', busy)) : null,
+          chapter.status === 'playing' && chapter.sessionId === currentDshSessionId ? h('div', { className: 'tv-pref-box' },
+            h('h4', null, '最后一轮'),
+            renderActionButton('撤回上一次操作', function() { act(function() { return request('/session/edit', { action: 'undo', expectedMessageId: (state.checkpoints[state.checkpoints.length - 1] || {}).assistantMessageId }).then(function(r) { var actions = inputActionsBySession[currentDshSessionId]; if (actions) actions.setDraft(r.draft); switchToConversationTab('对话'); }); }); }, 'secondary', busy),
+            h('select', { className: 'tv-input', value: domain, onChange: function(e) { setDomain(e.target.value); }, 'aria-label': '重新生成的反馈领域' }, Object.entries({plot:'情节',writing:'文笔',character:'人物',scene:'场景',world:'世界设定'}).map(function(pair) { return h('option', { key: pair[0], value: pair[0] }, pair[1]); })),
+            h('textarea', { className: 'tv-textarea', value: reason, placeholder: '选填：希望怎样改进这次回复', onChange: function(e) { setReason(e.target.value); } }),
+            renderActionButton('按反馈重新生成', function() { act(function() { return request('/session/edit', { action: 'regenerate', expectedMessageId: (state.checkpoints[state.checkpoints.length - 1] || {}).assistantMessageId, domain: domain, reason: reason }).then(function() { switchToConversationTab('对话'); }); }); }, 'primary', busy)) : null
+        ) : null,
+        h('section', { className: 'tv-longtext-box' }, h('h3', null, '开启新章'),
+          h('select', { className: 'tv-input', value: kind, onChange: function(e) { setKind(e.target.value); } }, h('option', {value:'mainline'}, '主线'), h('option', {value:'episode'}, '单元剧')),
+          kind === 'episode' ? h('div', null,
+            h('h4', null, '参与人物'), h('input', {className:'tv-input',value:search,placeholder:'搜索人物',onChange:function(e){setSearch(e.target.value);}}), cards.filter(function(c) { return c.type === 'character' && c.name.includes(search); }).map(function(c) {
+              return h('label', { key: c.id, className: 'tv-card-row' }, h('input', { type: 'checkbox', checked: characters.indexOf(c.id) !== -1, onChange: function(e) { setCharacters(e.target.checked ? characters.concat(c.id) : characters.filter(function(id) { return id !== c.id; })); } }), c.name, h('details', null, h('summary', null, '阅读档案'), renderMarkdownOrText(c.content)));
+            }),
+            h('h4', null, '发生地点（一个）'), h('select', { className: 'tv-input', value: location, onChange: function(e) { setLocation(e.target.value); } }, h('option', {value:''}, '请选择地点'), cards.filter(function(c) { return c.type === 'location'; }).map(function(c) { return h('option', {key:c.id,value:c.id}, c.name); })), renderMarkdownOrText((cards.find(function(c) { return c.id === location && c.type === 'location'; }) || {}).content || '')) : null,
+          h('textarea', {className:'tv-textarea',value:opening,placeholder:'选填：这一章的开篇意图',onChange:function(e) { setOpening(e.target.value); }}),
+          renderActionButton('开启新章', function() { act(function() { return request('/chapters/create', {kind:kind,characterIds:characters,locationId:location,opening:opening}).then(function(c) { setSelected(c.id); return open(c); }); }); }, 'primary', busy || chapters.some(function(c) { return c.kind === kind && c.status !== 'archived'; }))
+        ));
     }
 
     // ============================================================================
@@ -2032,7 +1863,8 @@ window.__ModuleLoader__.load({
 
       var isCoCreating = Boolean(activeGame && activeGame.coCreation &&
         activeGame.coCreation.coCreationSessionId === currentSessionId);
-      var hasStorySession = Boolean(state && state.activeBranch && state.activeBranch.nativeSessionBound);
+      var mainChapter = state && (state.chapters || []).filter(function(c) { return c.kind === 'mainline'; }).slice(-1)[0];
+      var hasStorySession = Boolean(mainChapter && mainChapter.sessionId);
 
       function handleFinishCoCreationAndOpenActOne() {
         if (busy || !activeGame || !isCoCreating) return;
@@ -2041,11 +1873,11 @@ window.__ModuleLoader__.load({
           .then(function (res) {
             var finalGame = (res && res.game) || activeGame;
             var finalGameId = finalGame && finalGame.gameId;
-            // Re-read the saved branch on an explicit click; revisiting the guide must not create another Story.
+            // Re-read the saved chapter on an explicit click; revisiting the guide must not create another Story.
             return remoteCall('/state', { dshSessionId: currentSessionId }).then(function (latest) {
-              var branch = latest && latest.activeBranch;
-              if (branch && branch.nativeSessionBound && branch.dshSessionId) {
-                return openBranchSession({ dshSessionId: branch.dshSessionId }, finalGameId);
+              var chapter = latest && (latest.chapters || []).filter(function(c) { return c.kind === 'mainline'; }).slice(-1)[0];
+              if (chapter && chapter.sessionId) {
+                return openStorySession({ dshSessionId: chapter.sessionId }, finalGameId);
               }
               return openFreshNativeDshChatSession('请开启第一幕。', finalGameId);
             });
@@ -2179,7 +2011,7 @@ window.__ModuleLoader__.load({
             },
           },
           IconBranchOutlineRegular ? h(IconBranchOutlineRegular, { width: 14, height: 14 }) : null,
-          h('span', null, '回到此处')
+          h('span', null, '章节与最后一轮操作')
         )
       );
     }

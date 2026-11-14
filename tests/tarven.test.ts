@@ -277,103 +277,15 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     }, /TOOL_GUARD_VIOLATION/);
   });
 
-  it('2. 回退一致性测试 (Git Branch Rollback & Exposure Rejection)', async () => {
-    const ws = createTempWorkspace('tarven-rollback-');
+  it('world and turn stores do not create Git or branch metadata', async () => {
+    const ws = createTempWorkspace('tarven-no-git-');
     const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
-
-    await rt.world.createGameInCoCreation({
-      gameId: 'game-rb',
-      title: '回退一致性测试局',
-    });
-    await rt.world.confirmCoCreationAndStartActOne({
-      gameId: 'game-rb',
-      worldSettingSummary: '测试回退与Git快照绑定。',
-      openingSceneTitle: '第一幕开启',
-      openingProtagonistCompanion: {
-        id: 'char_x',
-        name: '角色X (Character X)',
-        role: '核心同伴',
-        keywords: ['守礼', '剑客'],
-        description: '状态：存活 (Alive)。随主角一同踏入迷雾。',
-      },
-    });
-
-    // Turn 2 & Turn 3: Character X remains alive
-    await rt.executeStoryTurn({
-      gameId: 'game-rb',
-      playerInput: 'Turn 2: 与角色X并肩侦查钟楼。',
-    });
-    await rt.executeStoryTurn({
-      gameId: 'game-rb',
-      playerInput: 'Turn 3: 角色X发现密道入口。',
-    });
-
-    // Turn 4: Character X dies in an ambush
-    const turn4 = await rt.executeStoryTurn({
-      gameId: 'game-rb',
-      playerInput: 'Turn 4: 强行突围，角色X在伏击中阵亡。',
-    });
-    const charXPathMain = path.join(
-      rt.world.getBranchDir('game-rb', 'main'),
-      'characters',
-      'char_x.md',
-    );
-    fs.writeFileSync(
-      charXPathMain,
-      '# 角色X (Character X)\n\n状态：阵亡 (Dead at Turn 4)。\n',
-      'utf-8',
-    );
-    rt.world.commitTurnCheckpoint({
-      gameId: 'game-rb',
-      branchId: 'main',
-      turnNumber: 4,
-      sessionSeq: 4,
-      assistantMessageId: turn4.assistantMessageId,
-      assistantText: 'Turn 4: 角色X阵亡。',
-      toolCallIds: turn4.toolCallIds,
-    });
-
-    // Turn 5: aftermath on main branch
-    await rt.executeStoryTurn({
-      gameId: 'game-rb',
-      playerInput: 'Turn 5: 独自埋葬角色X的佩剑。',
-    });
-
-    // Rollback to Turn 3 into a new branch
-    const rbResult = await rt.world.rollbackAndForkBranch({
-      gameId: 'game-rb',
-      fromBranchId: 'main',
-      targetTurnNumber: 3,
-      newBranchId: 'branch-saved-x',
-      reasonDomain: 'plot',
-      freeTextReason: '不希望角色X在第四回合草率阵亡',
-    });
-
-    assert.equal(rbResult.newBranch.branchId, 'branch-saved-x');
-    const newBranchCheckpoints = rt.world.listCheckpoints('game-rb', 'branch-saved-x');
-    assert.equal(newBranchCheckpoints[newBranchCheckpoints.length - 1].turnNumber, 3);
-
-    // Verify in new branch: Character X is Alive, and Turn 4/5 death does not exist
-    const charXInNewBranch = fs.readFileSync(
-      path.join(rt.world.getBranchDir('game-rb', 'branch-saved-x'), 'characters', 'char_x.md'),
-      'utf-8',
-    );
-    assert.ok(charXInNewBranch.includes('存活 (Alive)'));
-    assert.ok(!charXInNewBranch.includes('阵亡 (Dead at Turn 4)'));
-
-    // Verify in old branch ('main'): Turn 4 death is still preserved
-    const charXInOldBranch = fs.readFileSync(charXPathMain, 'utf-8');
-    assert.ok(charXInOldBranch.includes('阵亡 (Dead at Turn 4)'));
-
-    // Verify Turn 4 & Turn 5 exposures in old branch are marked as 'rejected'
-    const mainExposures = rt.store.listEvents(rt.defaultPlayerId, {
-      kind: 'Exposure',
-      gameId: 'game-rb',
-      branchId: 'main',
-    }) as ObservationEnvelope<ExposurePayload>[];
-    const turn4Exp = mainExposures.find((e) => e.turnId === 'turn-4');
-    assert.ok(turn4Exp);
-    assert.equal(turn4Exp.payload.status, 'rejected');
+    await seedTestStoryGame(rt, 'game-rb');
+    assert.equal(fs.existsSync(path.join(rt.world.getWorldDir('game-rb'), '.git')), false);
+    assert.equal('rollbackAndForkBranch' in rt.world, false);
+    assert.equal('switchBranch' in rt.world, false);
+    assert.ok(rt.turns.list('game-rb').every(turn => !('gitCommitHash' in turn)));
+    assert.equal(fs.existsSync(path.join(rt.world.getWorldDir('game-rb'), '.tarven-branch.json')), false);
   });
 
   it('3. 统一协议完备性测试 (POP v1 Integrity & Idempotency)', async () => {
@@ -667,10 +579,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const started = await rt.startCoCreationSession({ gameId: 'game-indep' });
     assert.equal(started.game.phase, 'co_creation');
     assert.ok(started.game.coCreation.coCreationSessionId);
-    assert.notEqual(
-      started.game.coCreation.coCreationSessionId,
-      started.game.dshSessionId,
-    );
+    assert.equal('dshSessionId' in started.game, false);
     assert.equal(started.game.coCreation.negotiationHistory.length, 1);
     assert.equal(started.game.coCreation.negotiationHistory[0].role, 'co_creation_agent');
 
@@ -699,8 +608,8 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.equal(step3.turnResult.readyToStart, true);
 
     // Verify STORY.md does NOT contain the Co-Creation Agent's chat dialogue before confirmation
-    const storyBeforeConfirm = rt.world.readBranchWorldFiles('game-indep', 'main')['STORY.md'];
-    assert.ok(!storyBeforeConfirm.includes('在这个世界里'));
+    const storyBeforeConfirm = rt.world.readWorldFiles('game-indep')['STORY.md'];
+    assert.equal(storyBeforeConfirm, undefined);
     assert.equal(step1.turnResult.suggestedReplies.length, 0);
     assert.equal(step2.turnResult.suggestedReplies.length, 0);
     assert.equal(step3.turnResult.suggestedReplies.length, 0);
@@ -722,11 +631,11 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.ok(bundleAfterConfirm.runtimeContextText.includes('蒸汽发条群岛'));
     assert.ok(!bundleAfterConfirm.runtimeContextText.includes('在正式开启新篇之前，我想先听听你的想法'));
 
-    const worldFiles = rt.world.readBranchWorldFiles('game-indep', 'main');
+    const worldFiles = rt.world.readWorldFiles('game-indep');
     assert.ok(worldFiles['WORLD.md'].includes('蒸汽发条群岛'));
-    assert.ok(worldFiles['DIRECTION.md'].includes('钟表匠'));
-    assert.ok(worldFiles['STORY.md'].includes('第一幕'));
-    const cards = rt.world.listBranchEntityCards('game-indep', 'main');
+    assert.ok(!worldFiles['WORLD.md'].includes('停摆怀表委托'));
+    assert.equal(worldFiles['STORY.md'], undefined);
+    const cards = rt.world.listEntityCards('game-indep');
     assert.ok(cards.some((c) => c.id === 'protagonist' && c.type === 'character'));
   });
 
@@ -808,8 +717,8 @@ describe('Required opening generation', () => {
     const llmDriver = new FixtureLlmDriver();
     const rt = new TarvenRuntime(ws, { llmDriver });
     await rt.world.createGameInCoCreation({ gameId: 'game-failure', title: '开篇测试', context: '世界' });
-    const storyBefore = rt.world.readBranchWorldFiles('game-failure', 'main')['STORY.md'];
-    const checkpointsBefore = rt.world.listCheckpoints('game-failure', 'main');
+    const storyBefore = rt.world.readWorldFiles('game-failure')['STORY.md'];
+    const checkpointsBefore = rt.turns.list('game-failure');
     const generate = t.mock.method(llmDriver, 'generateActOneOpening', async () => {
       throw new Error('Opening generation failed');
     });
@@ -820,7 +729,7 @@ describe('Required opening generation', () => {
 
     assert.equal(generate.mock.callCount(), 1);
     assert.equal(rt.world.getGame('game-failure').phase, 'co_creation');
-    assert.deepEqual(rt.world.listCheckpoints('game-failure', 'main'), checkpointsBefore);
-    assert.equal(rt.world.readBranchWorldFiles('game-failure', 'main')['STORY.md'], storyBefore);
+    assert.deepEqual(rt.turns.list('game-failure'), checkpointsBefore);
+    assert.equal(rt.world.readWorldFiles('game-failure')['STORY.md'], storyBefore);
   });
 });

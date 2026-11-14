@@ -1,4 +1,12 @@
 - insert:
+    - id: tarven-archive-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-archive
+        name: 整理章节
+        plugins:
+          - id: tarven-archive-agent
+            name: dsh-tarven-plugin/archive-agent
     - id: tarven-character-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

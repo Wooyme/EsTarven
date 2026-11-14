@@ -7,7 +7,8 @@
     "./client": "./lib/client.js",
     "./character-agent": "./lib/character-agent.js",
     "./consultation-agent": "./lib/consultation-agent.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./archive-agent": "./lib/archive-agent.js"
   },
   "dsh": {
     "bundle": {

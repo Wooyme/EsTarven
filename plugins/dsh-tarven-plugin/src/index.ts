@@ -1,3 +1,4 @@
+import { installChapterSessions } from './chapter-session';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
 import { createCharacterDesignRunner } from './character-design';
@@ -23,6 +24,7 @@ export async function apply(ctx: any, config: any) {
   });
   await runtime.ensureDefaultDemoGameSeeded();
   const service = new TarvenService(ctx, runtime);
+  installChapterSessions(ctx, service);
   ctx.typert.register({
     package: 'dsh-tarven-plugin',
     face: 'host',
@@ -32,11 +34,28 @@ export async function apply(ctx: any, config: any) {
   });
   const bundle = (agent: any) => {
     const b = service.resolve(agent.session.id);
-    return runtime.getDshPromptBundle(b.gameId, b.branchId, b.phase);
+    const result = runtime.getDshPromptBundle(b.gameId, b.branchId, b.phase);
+    if (b.chapterId) {
+      const c = service.chapters.get(b.gameId, b.chapterId);
+      if (c.status !== 'playing') throw new Error('本章正在确认存档或已经结束');
+      const cards = runtime.world.listEntityCards(b.gameId).filter(card => c.kind !== 'episode' || c.characterIds.includes(card.id) || c.locationId === card.id);
+      result.runtimeContextText = [runtime.world.readWorldFiles(b.gameId)['WORLD.md'],
+        `当前章节：${c.title}\n开篇要求：${c.opening}`,
+        c.kind === 'episode' ? '本章是单元剧，只允许以下人物登场，只在所选地点发生。不得新增人物或地点。' : '',
+        c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name }))),
+        '已确认章节目录（分页读取工具可查看全部）：' + JSON.stringify(service.archivesList(b)),
+        runtime.promptContext.buildTrailingContext(b.gameId, 'main').renderedText].join('\n\n');
+    }
+    return result;
   };
   ctx.on('agent/created', ({ agent }: any) => {
     if (agent.session.header.origin === 'subagent') return;
     const scope = agent.ctx;
+    scope.on('agent/pre-step', async (_payload: any, next: any) => {
+      const binding = service.resolve(agent.session.id);
+      if (binding.chapterId && service.chapters.get(binding.gameId, binding.chapterId).status !== 'playing') return { kind: 'reject' };
+      return next();
+    });
     scope.systemPrompt.suppressRuntimeContext();
     scope.systemPrompt.section({
       name: 'tarven-persona',
@@ -59,6 +78,9 @@ export async function apply(ctx: any, config: any) {
         'design_character',
         'consult_world',
         'consult_scene',
+        'list_chapter_archives',
+        'read_chapter_archive',
+        'read_entity',
       ],
     });
   });
@@ -80,6 +102,7 @@ export async function apply(ctx: any, config: any) {
         },
         async execute(args: any, exec: any) {
           const binding = service.resolve(exec.agent.session.id);
+          if (binding.chapterId && service.chapters.get(binding.gameId, binding.chapterId).status !== 'playing') throw new Error('本章已暂停或结束');
           if (binding.phase !== phase) throw new Error('工具不适用于当前会话');
           return JSON.stringify(
             await run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id }),
@@ -132,11 +155,20 @@ export async function apply(ctx: any, config: any) {
   );
   register(
     'consult_scene',
-    '获取场景构思',
+    '获取场景构思并保存场景风物档案',
     { scenePurpose: str('场景目的', true) },
     'playing',
     (a: any) => service.consultScene(a),
   );
+  register('read_entity', '读取本世界人物或地点档案', { entityId: str('档案编号', true) }, 'playing', (a: any) => {
+    const chapter = service.chapters.get(a.gameId, a.chapterId);
+    if (chapter.kind === 'episode' && !chapter.characterIds.includes(a.entityId) && chapter.locationId !== a.entityId) throw new Error('不在本章参与范围');
+    const card = runtime.world.listEntityCards(a.gameId).find(c => c.id === a.entityId);
+    if (!card) throw new Error('档案不存在');
+    return card;
+  });
+  register('list_chapter_archives', '分页查看已确认章节目录', { offset: { type: 'number' } }, 'playing', (a: any) => service.archivesList(a));
+  register('read_chapter_archive', '读取已确认章节存档', { archiveId: str('存档编号', true) }, 'playing', (a: any) => service.archivesRead(a));
   ctx.on('session/event', (session: any, event: any) => {
     if (
       event.type !== 'turn/end' ||

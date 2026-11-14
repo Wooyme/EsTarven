@@ -124,7 +124,7 @@ test('reloading or revisiting guide, Story and unbound sessions only reads state
       assert.deepEqual(page.opened, []);
       assert.ok(page.requests.every(method => method === 'state'));
       assert.equal(f.runtime.world.listGames().length, 1);
-      assert.equal(f.runtime.world.getBranchMeta(f.game.gameId, 'main').dshSessionId, 'existing-story');
+      assert.equal(f.service.chapters.list(f.game.gameId).find(c => c.kind === 'mainline')?.sessionId, 'existing-story');
     }
   } finally { f.cleanup(); }
 });

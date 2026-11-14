@@ -77,6 +77,7 @@ export class ProtocolEventStore {
     snapshotId: string;
     gameId: string;
     branchId: string;
+    chapterId?: string;
     turnId: string;
     messageId: string;
     text: string;
@@ -90,6 +91,7 @@ export class ProtocolEventStore {
       snapshotId: params.snapshotId,
       gameId: params.gameId,
       branchId: params.branchId,
+      chapterId: params.chapterId,
       turnId: params.turnId,
       messageId: params.messageId,
       text: params.text,
@@ -105,6 +107,7 @@ export class ProtocolEventStore {
     snapshotId: string;
     gameId: string;
     branchId: string;
+    chapterId?: string;
     turnId: string;
     messageId: string;
     text: string;
@@ -156,6 +159,7 @@ export class ProtocolEventStore {
       domain: input.domain,
       playerId: input.playerId,
       ...(input.gameId ? { gameId: input.gameId } : {}),
+      ...(input.chapterId ? { chapterId: input.chapterId } : {}),
       ...(input.branchId ? { branchId: input.branchId } : {}),
       ...(input.turnId ? { turnId: input.turnId } : {}),
       createdAt: input.createdAt ?? new Date().toISOString(),
@@ -203,6 +207,7 @@ export class ProtocolEventStore {
       domain?: EventDomain;
       gameId?: string;
       branchId?: string;
+    chapterId?: string;
       targetId?: string;
     },
   ): ObservationEnvelope[] {
@@ -263,6 +268,7 @@ export class ProtocolEventStore {
     domain: EventDomain;
     gameId: string;
     branchId: string;
+    chapterId?: string;
     turnId: string;
     messageId: string;
     contentVersion: string;
@@ -282,6 +288,7 @@ export class ProtocolEventStore {
         snapshotId: params.contentVersion,
         gameId: params.gameId,
         branchId: params.branchId,
+      chapterId: params.chapterId,
         turnId: params.turnId,
         messageId: params.messageId,
         text: params.fullText,
@@ -295,6 +302,7 @@ export class ProtocolEventStore {
       playerId: params.playerId,
       gameId: params.gameId,
       branchId: params.branchId,
+      chapterId: params.chapterId,
       turnId: params.turnId,
       sourceRefs: params.sourceRefs ?? [params.messageId],
       target: params.target ?? {
@@ -377,6 +385,7 @@ export class ProtocolEventStore {
     playerId: string;
     gameId: string;
     branchId: string;
+    chapterId?: string;
     rejectedTurnIds: string[];
     rollbackEventId?: string;
   }): ObservationEnvelope<ExposurePayload>[] {
@@ -385,6 +394,7 @@ export class ProtocolEventStore {
       kind: 'Exposure',
       gameId: params.gameId,
       branchId: params.branchId,
+      chapterId: params.chapterId,
     }) as ObservationEnvelope<ExposurePayload>[];
 
     const updated: ObservationEnvelope<ExposurePayload>[] = [];
@@ -412,6 +422,7 @@ export class ProtocolEventStore {
     playerId: string;
     gameId?: string;
     branchId?: string;
+    chapterId?: string;
     turnId?: string;
     target: ObservationTarget;
     uiEntry: FeedbackPayload['uiEntry'];
@@ -434,6 +445,7 @@ export class ProtocolEventStore {
       domain,
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
+      ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs ?? [params.target.id],
@@ -460,6 +472,7 @@ export class ProtocolEventStore {
     domain: ObserverDomain;
     gameId?: string;
     branchId?: string;
+    chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
     target: ObservationTarget;
@@ -471,6 +484,7 @@ export class ProtocolEventStore {
       domain: params.domain,
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
+      ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,
@@ -485,6 +499,7 @@ export class ProtocolEventStore {
     domain: ObserverDomain;
     gameId?: string;
     branchId?: string;
+    chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
     target: ObservationTarget;
@@ -496,6 +511,7 @@ export class ProtocolEventStore {
       domain: params.domain,
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
+      ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,
