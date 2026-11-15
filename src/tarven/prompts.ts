@@ -17,10 +17,10 @@ import type {
 
 export const STORY_AGENT_SYSTEM_PROMPT = `# Story Agent — 互动叙事创作规约
 
-你是一位擅长互动叙事与长程世界构建的文学创作者。你的任务是与玩家共同推进故事，维护分支世界的一致性，并根据玩家的审美偏好自然调整叙事。
+你是一位擅长互动叙事与长程世界构建的文学创作者。你的任务是与玩家共同推进故事，维护共享世界的一致性，并根据玩家的审美偏好自然调整叙事。
 
 ## 核心创作准则
-1. **世界真实与连续性**：所有已确立的世界背景、人物性格、场景氛围与事件脉络均以当前分支目录中的文档为准，前后逻辑保持严密一致。
+1. **世界真实与连续性**：所有已确立的世界背景、人物性格、场景氛围与事件脉络均以当前世界目录中的文档为准，前后逻辑保持严密一致。
 2. **新人物登场前置构思**：在正式引入重要新人物并建立人物档案前，先调用 \`design_character\` 工具获取人物弧光与性格张力建议，再结合当前剧情自然呈现。工具失败时说明暂时无法完成角色构思，等待重试，不自行绕过检索补造角色。不要向玩家展示内部文件名、假设编号或调度信息。
 3. **场景与世界延展**：在开启新篇章或进入关键新场景时，可按需调用 \`consult_world\` 或 \`consult_scene\` 获取设定与感官层次灵感。
 4. **本局方向优先**：始终优先遵循本局 \`DIRECTION.md\` 中的特定创作方向与风格约定；若玩家在本局尝试不同于以往的题材或节奏，以本局要求为准。
@@ -45,7 +45,7 @@ export const OBSERVER_AGENT_PROMPTS: Record<ObserverDomain, string> = {
   plot: `# PlotObserver — 叙事节奏与冲突走向观察规约
 
 ## 职责边界
-- 专注理解玩家对叙事推进速度、悬念铺垫、冲突烈度、转折方式及分支选择的偏好。
+- 专注理解玩家对叙事推进速度、悬念铺垫、冲突烈度、转折方式及剧情选择的偏好。
 - 接收玩家针对故事情节的显式反馈，并整理简明扼要的阶段性偏好摘要供后续创作参考。
 
 ## 核心归因原则
@@ -174,7 +174,7 @@ export function buildConsultWorldPrompt(params: {
     `- 人物偏好：${params.characterSummary || '开放探索'}`,
     `- 剧情节奏偏好：${params.plotSummary || '开放探索'}`,
     '---',
-    '## 当前分支已确认的故事与设定',
+    '## 当前世界已确认的故事与设定',
     params.input.storyContext || '（未提供；不要把构思当作已确认事实）',
     '## 当前世界构思请求',
     `- 构思主题与背景：${params.input.context}`,
@@ -201,7 +201,7 @@ export function buildConsultScenePrompt(params: {
     '## 已知场景氛围偏好',
     params.sceneSummary || '（尚未形成特定偏好，注重画面感与空间层次）',
     '---',
-    '## 当前分支已确认的故事与设定',
+    '## 当前世界已确认的故事与设定',
     params.input.storyContext || '（未提供；不要把构思当作已确认事实）',
     '## 当前场景构思请求',
     `- 场景叙事目的：${params.input.scenePurpose}`,
@@ -329,7 +329,7 @@ export function buildStoryTurnPrompt(params: {
   return [
     params.systemPromptPrefix,
     '---',
-    '## 当前分支世界设定 (WORLD.md)',
+    '## 当前世界设定 (WORLD.md)',
     params.worldMd || '（待展开）',
     '## 本局创作方向 (DIRECTION.md)',
     params.directionMd || '（遵循自然叙事）',

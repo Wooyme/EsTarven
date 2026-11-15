@@ -24,7 +24,6 @@ window.__ModuleLoader__.load({
     var IconSparkleRegular = Primitives.IconSparkleRegular;
     var IconUserOutlineRegular = Primitives.IconUserOutlineRegular;
     var IconGlobeOutlineRegular = Primitives.IconGlobeOutlineRegular;
-    var IconBranchOutlineRegular = Primitives.IconBranchOutlineRegular;
     var IconLikeOutlineRegular = Primitives.IconLikeOutlineRegular;
     var IconChevronRightOutlineRegular = Primitives.IconChevronRightOutlineRegular;
     var IconClockOutlineRegular = Primitives.IconClockOutlineRegular;
@@ -741,11 +740,6 @@ window.__ModuleLoader__.load({
 
     function postTarven(endpoint, body) {
       if (endpoint === '/entities/upsert') body = Object.assign({}, body, { dshSessionId: currentDshSessionId });
-      var game = sharedStore.state && sharedStore.state.game;
-      if (game && body && body.gameId === game.gameId && !body.branchId &&
-          ['/feedback', '/entities/upsert', '/preference-correction'].indexOf(endpoint) !== -1) {
-        body = Object.assign({}, body, { branchId: 'main' });
-      }
       return remoteCall(endpoint, body);
     }
 
@@ -1351,7 +1345,7 @@ window.__ModuleLoader__.load({
 
     // ============================================================================
     // Peer Tab 2 (`conversation.view` id: 'tarven-timeline'): 故事脉络
-    // Full-page view for story chapters, full narrative inspection, and branch rollback.
+    // Full-page view for story chapters, full narrative inspection, and dialogue editing.
     // ============================================================================
     function TarvenTimelineTabView() {
       var state = useSharedTarvenState().state;

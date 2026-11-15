@@ -7,8 +7,7 @@ import type { ProtocolEventStore } from './protocol-store.ts';
 export class TurnStore {
   constructor(private root: string, private store: ProtocolEventStore, private getGame: (id: string) => GameMetadata) {}
   private file(gameId: string) {
-    // Retain the existing physical storage location without retaining world branches.
-    return path.join(this.root, 'games', gameId, 'branches', 'main', '.tarven-checkpoints.json');
+    return path.join(this.root, 'games', gameId, 'world', '.tarven-checkpoints.json');
   }
   public list(gameId: string): TurnCheckpoint[] {
     const file = this.file(gameId);
@@ -34,7 +33,6 @@ export class TurnStore {
     chapterId?: string;
     nativeTurn?: string;
     gameId: string;
-    branchId: string;
     turnNumber: number;
     sessionSeq: number;
     userMessageId?: string;
@@ -51,7 +49,6 @@ export class TurnStore {
       playerId: game.playerId,
       snapshotId: contentVersion,
       gameId: input.gameId,
-      branchId: input.branchId,
       chapterId: input.chapterId,
       turnId,
       messageId: input.assistantMessageId,
@@ -62,7 +59,6 @@ export class TurnStore {
       playerId: game.playerId,
       domain: 'shared',
       gameId: input.gameId,
-      branchId: input.branchId,
       chapterId: input.chapterId,
       turnId,
       messageId: input.assistantMessageId,
@@ -79,9 +75,8 @@ export class TurnStore {
 
     const checkpoint: TurnCheckpoint = {
       ...(input.nativeTurn ? { nativeTurn: input.nativeTurn } : {}),
-      checkpointId: `cp-${input.gameId}-${input.branchId}-${input.turnNumber}`,
+      checkpointId: `cp-${input.gameId}-${input.turnNumber}`,
       gameId: input.gameId,
-      branchId: input.branchId,
       chapterId: input.chapterId,
       turnId,
       turnNumber: input.turnNumber,

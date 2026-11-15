@@ -25,7 +25,6 @@ import { CO_CREATION_AGENT_SYSTEM_PROMPT, STORY_AGENT_SYSTEM_PROMPT } from './pr
 
 export interface StoryTurnExecutionResult {
   gameId: string;
-  branchId: string;
   turnNumber: number;
   turnId: string;
   assistantMessageId: string;
@@ -157,7 +156,7 @@ export class TarvenRuntime {
     return { game };
   }
 
-  public getDshPromptBundle(gameId?: string, requestedBranchId?: string, sessionPhase?: 'co_creation' | 'playing') {
+  public getDshPromptBundle(gameId?: string, sessionPhase?: 'co_creation' | 'playing') {
     let targetGameId = gameId || this.getActiveGameId();
     const games = this.world.listGames();
     if (!targetGameId || !games.some((g) => g.gameId === targetGameId)) {
@@ -199,7 +198,7 @@ export class TarvenRuntime {
     }
 
     const worldFiles = this.world.readWorldFiles(game.gameId);
-    const trailing = this.promptContext.buildTrailingContext(game.gameId, requestedBranchId || 'main');
+    const trailing = this.promptContext.buildTrailingContext(game.gameId);
     const storyContext = [
       `## 当前故事：《${game.title}》`,
       '### 世界设定 (WORLD.md)',
@@ -207,7 +206,7 @@ export class TarvenRuntime {
       '### 本局创作方向 (DIRECTION.md)',
       worldFiles['DIRECTION.md'] || '（自然叙事）',
       worldFiles['PLAYER.md'],
-      '### 当前分支设定集',
+      '### 当前世界设定集',
       this.world.listEntityCards(game.gameId).map(card => card.content).join('\n\n'),
       trailing.renderedText ? `\n${trailing.renderedText}` : '',
     ]
@@ -226,7 +225,6 @@ export class TarvenRuntime {
   public recordNativeStoryTurn(input: {
     chapterId?: string;
     gameId?: string;
-    branchId?: string;
     nativeTurn?: string;
     sessionSeq?: number;
     assistantMessageId?: string;
@@ -239,7 +237,6 @@ export class TarvenRuntime {
     const game = this.world.getGame(targetGameId);
     if (game.phase !== 'playing') return null;
 
-    const branchId = input.branchId || 'main';
     const checkpoints = this.turns.list(targetGameId);
     const lastTurnNumber = checkpoints.reduce((max, c) => Math.max(max, c.turnNumber), 0);
     const existing = checkpoints.find(c => input.nativeTurn && c.nativeTurn === input.nativeTurn);
@@ -250,11 +247,10 @@ export class TarvenRuntime {
     }
 
     const nextTurnNumber = lastTurnNumber + 1;
-    const assistantMessageId = input.assistantMessageId || `msg-${targetGameId}-${branchId}-t${nextTurnNumber}`;
+    const assistantMessageId = input.assistantMessageId || `msg-${targetGameId}-t${nextTurnNumber}`;
 
     return this.turns.record({
       gameId: targetGameId,
-      branchId,
       turnNumber: nextTurnNumber,
       sessionSeq: input.sessionSeq ?? nextTurnNumber,
       nativeTurn: input.nativeTurn,
@@ -290,7 +286,7 @@ export class TarvenRuntime {
       throw new Error('请先开启新篇共创对话');
     }
     const game = this.world.getGame(targetGameId);
-    const trailing = this.promptContext.buildTrailingContext(targetGameId, 'main');
+    const trailing = this.promptContext.buildTrailingContext(targetGameId);
     const selectedProposal =
       input?.selectedOptionId && game.coCreation.proposals.length > 0
         ? game.coCreation.proposals.find((p) => p.id === input.selectedOptionId)
@@ -314,7 +310,6 @@ export class TarvenRuntime {
 
   public async executeStoryTurn(input: {
     gameId?: string;
-    branchId?: string;
     sessionSeq?: number;
     playerInput: string;
     introduceCharacter?: {
@@ -344,17 +339,15 @@ export class TarvenRuntime {
     }
 
     const game = this.world.getGame(gameId);
-    const branchId = input.branchId || 'main';
     const checkpoints = this.turns.list(gameId);
     const lastTurnNumber = checkpoints.reduce((max, c) => Math.max(max, c.turnNumber), 0);
     const nextTurnNumber = lastTurnNumber + 1;
     const turnId = `turn-${nextTurnNumber}`;
-    const branchDir = this.world.getWorldDir(gameId);
+    const worldDir = this.world.getWorldDir(gameId);
     const storyActor: ActorRole = {
       kind: 'story_agent',
       playerId: game.playerId,
       gameId,
-      branchId,
     };
 
     if (game.phase === 'co_creation') {
@@ -370,7 +363,6 @@ export class TarvenRuntime {
       const dummyCheckpoint: TurnCheckpoint = {
         checkpointId: `cp-cocreate-${nextTurnNumber}`,
         gameId,
-        branchId,
         turnId,
         turnNumber: 0,
         sessionSeq: input.sessionSeq ?? 0,
@@ -381,7 +373,6 @@ export class TarvenRuntime {
       };
       return {
         gameId,
-        branchId,
         turnNumber: 0,
         turnId: 'turn-0',
         assistantMessageId,
@@ -401,7 +392,6 @@ export class TarvenRuntime {
       const worldRes = await this.observers.consultWorld({
         playerId: game.playerId,
         gameId,
-        branchId,
         context: input.consultWorldTopic.context,
         themeOverride: input.consultWorldTopic.themeOverride,
       });
@@ -409,7 +399,7 @@ export class TarvenRuntime {
       toolCallIds.push(worldRes.toolCallId);
 
       const factFileId = `fact_t${nextTurnNumber}`;
-      const factTargetPath = path.join(branchDir, 'world_facts', `${factFileId}.md`);
+      const factTargetPath = path.join(worldDir, 'world_facts', `${factFileId}.md`);
       assertFilePermission(this.workspaceRoot, storyActor, factTargetPath, 'write');
       const factContent = [
         `# ${input.consultWorldTopic.context}`,
@@ -434,7 +424,6 @@ export class TarvenRuntime {
       const sceneRes = await this.observers.consultScene({
         playerId: game.playerId,
         gameId,
-        branchId,
         scenePurpose: input.consultSceneAtmosphere.scenePurpose,
         participatingCharacters: input.consultSceneAtmosphere.participatingCharacters,
         locationId: input.consultSceneAtmosphere.locationId,
@@ -451,7 +440,6 @@ export class TarvenRuntime {
       const designRes = await this.observers.designCharacter({
         playerId: game.playerId,
         gameId,
-        branchId,
         turnId,
         worldContext: game.title,
         roleInStory: charSpec.role,
@@ -477,18 +465,16 @@ export class TarvenRuntime {
         playerId: game.playerId,
         snapshotId,
         gameId,
-        branchId,
         turnId,
-        messageId: `msg-${gameId}-${branchId}-t${nextTurnNumber}`,
+        messageId: `msg-${gameId}-t${nextTurnNumber}`,
         text: storyParagraph,
       });
       this.store.recordExposure({
         playerId: game.playerId,
         domain: 'character',
         gameId,
-        branchId,
         turnId,
-        messageId: `msg-${gameId}-${branchId}-t${nextTurnNumber}`,
+        messageId: `msg-${gameId}-t${nextTurnNumber}`,
         contentVersion: snapshotId,
         contentExcerpt: storyParagraph,
         fullText: storyParagraph,
@@ -512,7 +498,7 @@ export class TarvenRuntime {
       existingStory + '\n' + input.playerInput,
     );
 
-    const assistantMessageId = `msg-${gameId}-${branchId}-t${nextTurnNumber}`;
+    const assistantMessageId = `msg-${gameId}-t${nextTurnNumber}`;
     const narrativeText =
       input.customNarrativeText ||
       (await this.llmDriver.generateNarrativeTurn({
@@ -526,7 +512,7 @@ export class TarvenRuntime {
         toolOutputs,
       }));
 
-    const eventTargetPath = path.join(branchDir, 'events', `turn-${nextTurnNumber}.md`);
+    const eventTargetPath = path.join(worldDir, 'events', `turn-${nextTurnNumber}.md`);
     assertFilePermission(this.workspaceRoot, storyActor, eventTargetPath, 'write');
     fs.writeFileSync(
       eventTargetPath,
@@ -536,7 +522,6 @@ export class TarvenRuntime {
 
     const checkpoint = this.turns.record({
       gameId,
-      branchId,
       turnNumber: nextTurnNumber,
       sessionSeq: input.sessionSeq ?? nextTurnNumber,
       assistantMessageId,
@@ -546,7 +531,6 @@ export class TarvenRuntime {
 
     return {
       gameId,
-      branchId,
       turnNumber: nextTurnNumber,
       turnId,
       assistantMessageId,
@@ -560,7 +544,6 @@ export class TarvenRuntime {
 
   public writeCharacterFileWithGuard(input: {
     gameId: string;
-    branchId: string;
     characterId: string;
     content: string;
     designExposureId?: string;
@@ -592,7 +575,6 @@ export class TarvenRuntime {
         kind: 'story_agent',
         playerId: game.playerId,
         gameId: input.gameId,
-        branchId: input.branchId,
       },
       targetPath,
       'write',
@@ -602,7 +584,6 @@ export class TarvenRuntime {
 
   public async submitExplicitUiFeedback(input: {
     gameId?: string;
-    branchId?: string;
     turnId?: string;
     uiEntry: FeedbackPayload['uiEntry'];
     target: ObservationTarget;
@@ -618,14 +599,10 @@ export class TarvenRuntime {
   }> {
     const gameId = input.gameId || this.getActiveGameId();
     const playerId = gameId ? this.world.getGame(gameId).playerId : this.defaultPlayerId;
-    const branchId = gameId
-      ? input.branchId || 'main'
-      : input.branchId || 'main';
 
     const fbEnv = this.store.recordFeedback({
       playerId,
       gameId: gameId || 'cross-game',
-      branchId,
       turnId: input.turnId ?? 'turn-latest',
       target: input.target,
       uiEntry: input.uiEntry,
@@ -641,7 +618,7 @@ export class TarvenRuntime {
     return { feedbackEnvelope: fbEnv, observerResult };
   }
 
-  public getDashboardState(gameId?: string, requestedBranchId?: string) {
+  public getDashboardState(gameId?: string) {
     const games = this.world.listGames();
     const targetGameId = gameId || this.getActiveGameId();
     const playerId = this.defaultPlayerId;
@@ -697,14 +674,12 @@ export class TarvenRuntime {
 
     const promptSnapshot = this.promptContext.buildTrailingContext(
       targetGameId,
-      'main',
     );
     const cacheMetrics: PromptCacheMetrics = this.promptContext.getMetrics();
     const recentEvents = this.store.listEvents(playerId).slice(-40).reverse();
     const effectiveExposures = this.store.listEvents(playerId, {
       kind: 'Exposure',
       gameId: targetGameId,
-      branchId: 'main',
     });
 
     return {

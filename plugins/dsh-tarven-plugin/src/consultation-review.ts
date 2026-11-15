@@ -77,7 +77,7 @@ export class ConsultationReviews {
     const playerId = runtime.world.getGame(r.gameId).playerId;
     if (r.exposureId) runtime.store.updateExposure({ playerId, exposureId: r.exposureId, status: input.action === 'accept' ? 'accepted' : input.action === 'retry' ? 'superseded' : 'rejected' });
     if (preference) {
-      const feedback = runtime.store.recordFeedback({ playerId, gameId: r.gameId, branchId: 'main',
+      const feedback = runtime.store.recordFeedback({ playerId, gameId: r.gameId,
         target: { type: r.tool === 'design_character' ? 'character' : r.tool === 'consult_scene' ? 'location' : 'world_fact', id: `${r.id}:${r.version}` },
         uiEntry: r.tool === 'design_character' ? 'character_card' : r.tool === 'consult_scene' ? 'location_card' : 'world_fact_card',
         polarity: 'undetermined', scope: 'long_term', freeText: `本次操作：${input.action}。操作不等于喜恶。玩家明确偏好：${preference}` });
@@ -107,7 +107,7 @@ export class ConsultationReviews {
           signal.throwIfAborted();
           const domain = tool === 'design_character' ? 'character' : tool === 'consult_scene' ? 'scene' : 'world';
           r.exposureId = this.service.runtime.store.recordExposure({ playerId: this.service.runtime.world.getGame(r.gameId).playerId,
-            domain, gameId: r.gameId, branchId: 'main', turnId: input.nativeCallId, messageId: r.callId,
+            domain, gameId: r.gameId, turnId: input.nativeCallId, messageId: r.callId,
             contentVersion: `${r.id}:${r.version}`, contentExcerpt: JSON.stringify(r.output), status: 'shown',
             target: { type: domain === 'scene' ? 'location' : domain === 'world' ? 'world_fact' : 'character', id: `${r.id}:${r.version}` } }).payload.exposureId;
           r.status = 'pending';

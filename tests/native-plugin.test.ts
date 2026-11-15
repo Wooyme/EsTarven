@@ -106,7 +106,7 @@ test('native service keeps co-creation bound and archives without generating the
       'distinct native turns may have identical text',
     );
     assert.equal(
-      f.runtime.getDshPromptBundle(f.game.gameId, 'main', 'co_creation').phase,
+      f.runtime.getDshPromptBundle(f.game.gameId, 'co_creation').phase,
       'co_creation',
     );
     assert.equal(

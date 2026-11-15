@@ -441,7 +441,6 @@ export class ObserverManager {
         playerId,
         domain,
         ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
-        ...(feedbackEnvelope.branchId ? { branchId: feedbackEnvelope.branchId } : {}),
         ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
         sourceRefs: [
           feedbackEnvelope.eventId,
@@ -481,7 +480,6 @@ export class ObserverManager {
           playerId,
           domain,
           ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
-          ...(feedbackEnvelope.branchId ? { branchId: feedbackEnvelope.branchId } : {}),
           ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
           sourceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
           target: feedbackEnvelope.target,
@@ -601,7 +599,6 @@ export class ObserverManager {
         playerId,
         domain: 'character',
         gameId: input.gameId ?? 'game-default',
-        branchId: input.branchId ?? 'main',
         turnId: input.turnId ?? 'turn-tool',
         messageId: `tool-msg-${toolCallId}`,
         contentVersion: `ver-${toolCallId}`,

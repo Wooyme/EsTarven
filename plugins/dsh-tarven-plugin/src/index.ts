@@ -44,7 +44,7 @@ export async function apply(ctx: any, config: any) {
   });
   const bundle = (agent: any) => {
     const b = service.resolve(agent.session.id);
-    const result = runtime.getDshPromptBundle(b.gameId, b.branchId, b.phase);
+    const result = runtime.getDshPromptBundle(b.gameId, b.phase);
     if (b.chapterId) {
       const c = service.chapters.get(b.gameId, b.chapterId);
       if (c.status !== 'playing' || c.summarySessionId) throw new Error('本章正在确认存档或已经结束');
@@ -54,7 +54,7 @@ export async function apply(ctx: any, config: any) {
         c.kind === 'episode' ? '本章是单元剧，只允许以下人物登场，只在所选地点发生。不得新增人物或地点。' : '',
         c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name }))),
         '已确认章节目录（分页读取工具可查看全部）：' + JSON.stringify(service.archivesList(b)),
-        runtime.promptContext.buildTrailingContext(b.gameId, 'main').renderedText].join('\n\n');
+        runtime.promptContext.buildTrailingContext(b.gameId).renderedText].join('\n\n');
     }
     return result;
   };

@@ -29,7 +29,6 @@ export interface EntityCard {
 export interface PreferenceCorrectionInput {
   playerId?: string;
   gameId: string;
-  branchId?: string;
   domain: ObserverDomain;
   scope: 'current_game' | 'long_term';
   action: 'modify' | 'weaken' | 'delete';
@@ -75,7 +74,7 @@ export class WorldStore {
   }
 
   public getWorldDir(gameId: string): string {
-    return path.join(this.gameDir(gameId), 'branches', 'main');
+    return path.join(this.gameDir(gameId), 'world');
   }
 
   private entityIndexPath(gameId: string): string {
@@ -99,7 +98,6 @@ export class WorldStore {
   public persistCharacterDesign(input: DesignCharacterInput, output: DesignCharacterOutput): void {
     if (!input.gameId) throw new Error('角色设计缺少篇章');
     const game = this.getGame(input.gameId);
-    const branchId = input.branchId || 'main';
     const id = input.entityId || output.toolCallId;
     const t = { ...output.template, suggestedName: input.confirmedName || output.template.suggestedName };
     const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n## 关系\n${t.relationshipDynamic}\n\n${t.narrativeHook}\n\n${input.knownFacts || ''}\n`;
@@ -112,7 +110,6 @@ export class WorldStore {
   public persistSceneConsultation(input: ConsultSceneInput, output: ConsultSceneOutput): void {
     if (!input.gameId) throw new Error('场景构思缺少篇章');
     const game = this.getGame(input.gameId);
-    const branchId = input.branchId || 'main';
     const id = input.locationId || output.toolCallId;
     if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效场景 ID');
     const name = input.locationName || output.sceneTemplate.suggestedLocation;
@@ -180,12 +177,11 @@ export class WorldStore {
       nextIdx++;
     }
     const gameId = input?.gameId || `game-${nextIdx}`;
-    const branchId = 'main';
-    const branchDir = this.getWorldDir(gameId);
-    fs.mkdirSync(path.join(branchDir, 'characters'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'locations'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'world_facts'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'events'), { recursive: true });
+    const worldDir = this.getWorldDir(gameId);
+    fs.mkdirSync(path.join(worldDir, 'characters'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'locations'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'world_facts'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'events'), { recursive: true });
 
     const worldSummaryPref = this.observers.readObserverFiles(playerId, 'world').summaryMd;
     const characterSummaryPref = this.observers.readObserverFiles(playerId, 'character').summaryMd;
@@ -216,12 +212,12 @@ export class WorldStore {
 
     const title = openingTurn.title || '待定新篇';
     fs.writeFileSync(
-      path.join(branchDir, 'DIRECTION.md'),
+      path.join(worldDir, 'DIRECTION.md'),
       `# 本局创作方向 — ${title}\n`,
       'utf-8',
     );
-    fs.writeFileSync(path.join(branchDir, 'WORLD.md'), `# ${title}\n`, 'utf-8');
-    fs.writeFileSync(path.join(branchDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
+    fs.writeFileSync(path.join(worldDir, 'WORLD.md'), `# ${title}\n`, 'utf-8');
+    fs.writeFileSync(path.join(worldDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
     fs.writeFileSync(this.entityIndexPath(gameId), '[]\n', 'utf-8');
 
     const nowIso = new Date().toISOString();
@@ -272,7 +268,7 @@ export class WorldStore {
   }> {
     const game = this.getGame(input.gameId);
     const playerId = game.playerId;
-    const branchDir = this.getWorldDir(game.gameId);
+    const worldDir = this.getWorldDir(game.gameId);
 
     const worldSummaryPref = this.observers.readObserverFiles(playerId, 'world').summaryMd;
     const characterSummaryPref = this.observers.readObserverFiles(playerId, 'character').summaryMd;
@@ -341,14 +337,14 @@ export class WorldStore {
       '',
     ].filter((l) => l !== '');
     fs.writeFileSync(
-      path.join(branchDir, 'DIRECTION.md'),
+      path.join(worldDir, 'DIRECTION.md'),
       directionLines.join('\n') + '\n',
       'utf-8',
     );
 
     if (game.coCreation.worldSummary) {
       fs.writeFileSync(
-        path.join(branchDir, 'WORLD.md'),
+        path.join(worldDir, 'WORLD.md'),
         `# ${game.title}\n\n${game.coCreation.worldSummary}\n`,
         'utf-8',
       );
@@ -367,7 +363,7 @@ export class WorldStore {
     toneNotes?: string;
   }): GameMetadata {
     const game = this.getGame(input.gameId);
-    const branchDir = this.getWorldDir(game.gameId);
+    const worldDir = this.getWorldDir(game.gameId);
 
     if (input.title && input.title.trim() && input.title.trim() !== '待定新篇') {
       game.title = input.title.trim();
@@ -401,14 +397,14 @@ export class WorldStore {
       '',
     ].filter((l) => l !== '');
     fs.writeFileSync(
-      path.join(branchDir, 'DIRECTION.md'),
+      path.join(worldDir, 'DIRECTION.md'),
       directionLines.join('\n') + '\n',
       'utf-8',
     );
 
     if (game.coCreation.worldSummary) {
       fs.writeFileSync(
-        path.join(branchDir, 'WORLD.md'),
+        path.join(worldDir, 'WORLD.md'),
         `# ${game.title}\n\n${game.coCreation.worldSummary}\n`,
         'utf-8',
       );
@@ -431,17 +427,15 @@ export class WorldStore {
     const playerId = input.playerId ?? 'default-player';
     this.observers.ensurePlayerInitialized(playerId);
 
-    const branchId = 'main';
-    const branchDir = this.getWorldDir(input.gameId);
-    fs.mkdirSync(path.join(branchDir, 'characters'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'locations'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'world_facts'), { recursive: true });
-    fs.mkdirSync(path.join(branchDir, 'events'), { recursive: true });
+    const worldDir = this.getWorldDir(input.gameId);
+    fs.mkdirSync(path.join(worldDir, 'characters'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'locations'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'world_facts'), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, 'events'), { recursive: true });
 
     const consultOut = await this.observers.consultWorld({
       playerId,
       gameId: input.gameId,
-      branchId,
       context: input.context || input.title,
       themeOverride: input.themeOverride,
     });
@@ -457,21 +451,20 @@ export class WorldStore {
       '',
     ];
 
-    fs.writeFileSync(path.join(branchDir, 'DIRECTION.md'), directionLines.join('\n'), 'utf-8');
+    fs.writeFileSync(path.join(worldDir, 'DIRECTION.md'), directionLines.join('\n'), 'utf-8');
     fs.writeFileSync(
-      path.join(branchDir, 'WORLD.md'),
+      path.join(worldDir, 'WORLD.md'),
       `# ${input.title}\n\n${input.context || ''}\n`,
       'utf-8',
     );
-    fs.writeFileSync(path.join(branchDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
+    fs.writeFileSync(path.join(worldDir, 'ATTENTION.md'), `# 当前叙事焦点\n`, 'utf-8');
 
     const nowIso = new Date().toISOString();
     this.turns.save(input.gameId, []);
 
     const initCheckpoint: TurnCheckpoint = {
-      checkpointId: `cp-${input.gameId}-${branchId}-0`,
+      checkpointId: `cp-${input.gameId}-0`,
       gameId: input.gameId,
-      branchId,
       turnId: 'turn-0',
       turnNumber: 0,
       sessionSeq: 0,
@@ -528,8 +521,8 @@ export class WorldStore {
     longTermProfileUnchanged: boolean;
   } {
     const game = this.getGame(input.gameId);
-    const branchDir = this.getWorldDir(game.gameId);
-    const directionPath = path.join(branchDir, 'DIRECTION.md');
+    const worldDir = this.getWorldDir(game.gameId);
+    const directionPath = path.join(worldDir, 'DIRECTION.md');
     const existingDirection = fs.existsSync(directionPath)
       ? fs.readFileSync(directionPath, 'utf-8')
       : `# 本局创作方向 — ${game.title}\n`;
@@ -609,8 +602,7 @@ export class WorldStore {
     actOneNarrative: string;
   }> {
     const game = this.getGame(input.gameId);
-    const branchId = 'main';
-    const branchDir = this.getWorldDir(game.gameId);
+    const worldDir = this.getWorldDir(game.gameId);
 
     const distilledWorld =
       input.worldSettingSummary ||
@@ -640,7 +632,7 @@ export class WorldStore {
       .filter(Boolean)
       .join('\n');
 
-    fs.writeFileSync(path.join(branchDir, 'WORLD.md'), worldMdContent, 'utf-8');
+    fs.writeFileSync(path.join(worldDir, 'WORLD.md'), worldMdContent, 'utf-8');
 
     const locId = input.openingLocation?.id ?? input.openingLocationId;
     const locName = input.openingLocation?.name ?? input.openingLocationName;
@@ -649,7 +641,7 @@ export class WorldStore {
 
     if (locId && locName) {
       const locContent = [`# ${locName}`, '', locSummary, ''].join('\n');
-      fs.writeFileSync(path.join(branchDir, 'locations', `${locId}.md`), locContent, 'utf-8');
+      fs.writeFileSync(path.join(worldDir, 'locations', `${locId}.md`), locContent, 'utf-8');
       this.upsertEntityCardRecord(game.gameId, {
         id: locId,
         name: locName,
@@ -664,7 +656,7 @@ export class WorldStore {
     if (input.openingFactId && input.openingFactTitle) {
       const factContent = [`# ${input.openingFactTitle}`, '', distilledWorld, ''].join('\n');
       fs.writeFileSync(
-        path.join(branchDir, 'world_facts', `${input.openingFactId}.md`),
+        path.join(worldDir, 'world_facts', `${input.openingFactId}.md`),
         factContent,
         'utf-8',
       );
@@ -686,7 +678,6 @@ export class WorldStore {
       const designRes = await this.observers.designCharacter({
         playerId: game.playerId,
         gameId: game.gameId,
-        branchId,
         turnId: 'turn-1',
         worldContext: distilledWorld,
         roleInStory: char.role,
@@ -698,7 +689,7 @@ export class WorldStore {
       toolCallIds.push(designRes.toolCallId);
     }
 
-    const directionPath = path.join(branchDir, 'DIRECTION.md');
+    const directionPath = path.join(worldDir, 'DIRECTION.md');
     const directionMd = fs.existsSync(directionPath)
       ? fs.readFileSync(directionPath, 'utf-8')
       : `# 本局创作方向 — ${game.title}\n`;
@@ -719,7 +710,7 @@ export class WorldStore {
     });
 
     fs.writeFileSync(
-      path.join(branchDir, 'ATTENTION.md'),
+      path.join(worldDir, 'ATTENTION.md'),
       [`# 当前叙事焦点`, '', `- 当前章节：${openingSceneTitle}`, ''].join('\n'),
       'utf-8',
     );
@@ -730,10 +721,9 @@ export class WorldStore {
 
     const checkpoint = this.turns.record({
       gameId: game.gameId,
-      branchId,
       turnNumber: 1,
       sessionSeq: 1,
-      assistantMessageId: `msg-${game.gameId}-${branchId}-t1`,
+      assistantMessageId: `msg-${game.gameId}-t1`,
       assistantText: actOneNarrative,
       toolCallIds,
     });
@@ -748,11 +738,10 @@ export class WorldStore {
   }> {
     const game = this.getGame(input.gameId);
     const playerId = input.playerId ?? game.playerId;
-    const branchId = input.branchId || 'main';
 
     if (input.scope === 'current_game') {
-      const branchDir = this.getWorldDir(input.gameId);
-      const directionPath = path.join(branchDir, 'DIRECTION.md');
+      const worldDir = this.getWorldDir(input.gameId);
+      const directionPath = path.join(worldDir, 'DIRECTION.md');
       const current = fs.existsSync(directionPath)
         ? fs.readFileSync(directionPath, 'utf-8')
         : `# 本局创作方向 — ${game.title}\n`;
@@ -768,14 +757,13 @@ export class WorldStore {
       fs.writeFileSync(directionPath, updated, 'utf-8');
       return {
         scope: 'current_game',
-        updatedFile: `games/${input.gameId}/branches/${branchId}/DIRECTION.md`,
+        updatedFile: `games/${input.gameId}/world/DIRECTION.md`,
         content: updated,
       };
     } else {
       const fbEnv = this.store.recordFeedback({
         playerId,
         gameId: input.gameId,
-        branchId,
         target: { type: 'game', id: input.gameId },
         uiEntry: 'preference_correction',
         explicitDomain: input.domain,
@@ -805,7 +793,7 @@ export class WorldStore {
   }
 
   public listEntityCards(gameId: string): EntityCard[] {
-    const branchDir = this.getWorldDir(gameId);
+    const worldDir = this.getWorldDir(gameId);
     const indexPath = this.entityIndexPath(gameId);
     const indexedCards: EntityCard[] = fs.existsSync(indexPath)
       ? (JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as EntityCard[])
@@ -814,7 +802,7 @@ export class WorldStore {
     const cardsByKey = new Map<string, EntityCard>();
     for (const c of indexedCards) {
       if (c.type === 'character' && c.id === 'protagonist') continue;
-      const fullPath = path.join(branchDir, c.filePath);
+      const fullPath = path.join(worldDir, c.filePath);
       if (fs.existsSync(fullPath)) {
         cardsByKey.set(`${c.type}:${c.id}`, {
           ...c,
@@ -827,7 +815,7 @@ export class WorldStore {
       folder: string,
       type: 'character' | 'location' | 'world_fact',
     ) => {
-      const dir = path.join(branchDir, folder);
+      const dir = path.join(worldDir, folder);
       if (!fs.existsSync(dir)) return;
       for (const file of fs.readdirSync(dir)) {
         if (!file.endsWith('.md')) continue;
@@ -880,12 +868,12 @@ export class WorldStore {
   }
 
   public readWorldFiles(gameId: string): Record<string, string> {
-    const branchDir = this.getWorldDir(gameId);
+    const worldDir = this.getWorldDir(gameId);
     const files = ['WORLD.md', 'DIRECTION.md', 'ATTENTION.md'];
     const player = this.getPlayerCharacter(gameId);
     const result: Record<string, string> = { 'PLAYER.md': `# 玩家角色\n姓名：${player.name || '尚未取名'}\n${player.description}\n这是玩家直接维护的自身资料，不得调用人物设计工具为其重建档案或推断人物偏好。` };
     for (const f of files) {
-      const p = path.join(branchDir, f);
+      const p = path.join(worldDir, f);
       result[f] = fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : '';
     }
     const chapters = new ChapterStore(this.workspaceRoot);

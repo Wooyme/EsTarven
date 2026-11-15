@@ -1,12 +1,14 @@
 # Tarven DSH Plugin v3 — 长程记忆与偏好学习评估报告 (Stage F Evaluation)
 
-本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨分支回退、跨局开局共创下的表现。
+> 历史评估记录：以下数字保留原评估结果，不代表当前版本重新测量的数据。
+
+本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨局开局共创下的表现。
 
 ---
 
 ## 1. 核心架构指标汇总
 
-运行 `pnpm run evaluate`（模拟 2 局游戏、10+ 回合叙事推进、Turn 8 分支回退与重生成、8 次跨五域显式 UI 反馈与 3 次主动工具调用）实测指标如下：
+运行 `pnpm run evaluate`（模拟 2 局游戏、10+ 回合叙事推进、8 次跨五域显式 UI 反馈与 3 次主动工具调用）实测指标如下：
 
 | 评估维度 | 实测指标 | 结果说明 |
 | :--- | :--- | :--- |
@@ -47,4 +49,4 @@
 2. **计划特征 (`plannedKeywords`) vs 实际落地特征 (`actualKeywords`)**：
    - `design_character` 给出的探索特征 `脆弱感流露` 若在正文中未被 Story Agent 实际采用，当玩家对该角色卡片提交评价时，Observer 惰性提取正文实际特征（`高位者反差`、`克制守礼`）并据此更新假设，绝不因未落地的计划标签误判玩家口味。
 3. **跨局画像 (`PROFILE.md`) 与本局特调 (`DIRECTION.md`) 隔离**：
-   - 在第二局「星海孤航：静默黎明」开局共创中，玩家提出“本局换口味尝试轻松太空日常”，系统将其写入 `games/game-2/branches/main/DIRECTION.md`，同时验证 `players/default-player/PROFILE.md` 字节级保持不变。
+   - 在第二局「星海孤航：静默黎明」开局共创中，玩家提出“本局换口味尝试轻松太空日常”，系统将其写入 本局的 `DIRECTION.md`，同时验证 `players/default-player/PROFILE.md` 字节级保持不变。

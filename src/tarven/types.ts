@@ -120,7 +120,6 @@ export interface ObservationEnvelope<P = ObservationPayload> {
   domain: EventDomain;
   playerId: string;
   gameId?: string;
-  branchId?: string;
   chapterId?: string;
   turnId?: string;
   createdAt: string;
@@ -167,7 +166,6 @@ export interface DesignCharacterInput {
   knownFacts?: string;
   playerId?: string;
   gameId?: string;
-  branchId?: string;
   chapterId?: string;
   turnId?: string;
   worldContext: string;
@@ -203,7 +201,6 @@ export interface ConsultWorldInput {
   storyContext?: string;
   playerId?: string;
   gameId?: string;
-  branchId?: string;
   chapterId?: string;
   context: string;
   themeOverride?: string;
@@ -234,7 +231,6 @@ export interface ConsultSceneInput {
   storyContext?: string;
   playerId?: string;
   gameId?: string;
-  branchId?: string;
   chapterId?: string;
   locationId?: string;
   locationName?: string;
@@ -264,7 +260,6 @@ export interface TurnCheckpoint {
   nativeTurn?: string;
   checkpointId: string;
   gameId: string;
-  branchId: string;
   turnId: string;
   turnNumber: number;
   sessionSeq: number;
@@ -313,7 +308,6 @@ export interface PromptContextSnapshot {
   version: number;
   hash: string;
   gameId: string;
-  branchId: string;
   assembledAt: string;
   plotSummary: string;
   writingSummary: string;

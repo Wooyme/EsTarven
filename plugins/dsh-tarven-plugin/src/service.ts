@@ -33,12 +33,11 @@ export class TarvenService extends TypertRemoteService {
       if (game.coCreation.coCreationSessionId === sessionId)
         return {
           gameId: game.gameId,
-          branchId: 'main',
           phase: 'co_creation' as const,
         };
       if (this.chapters.exists(game.gameId)) {
         const chapter = this.chapters.list(game.gameId).find(c => c.sessionId === sessionId || c.summarySessionId === sessionId);
-        if (chapter) return { gameId: game.gameId, branchId: 'main', chapterId: chapter.id, phase: 'playing' as const };
+        if (chapter) return { gameId: game.gameId, chapterId: chapter.id, phase: 'playing' as const };
       }
 
     }
@@ -74,7 +73,6 @@ export class TarvenService extends TypertRemoteService {
       : undefined;
     const state = this.runtime.getDashboardState(
       binding?.gameId || input.gameId,
-      binding?.branchId,
     );
     if (!state.game || !this.chapters.exists(state.game.gameId)) return state;
     const chapters = this.chapters.list(state.game.gameId);
@@ -127,14 +125,12 @@ export class TarvenService extends TypertRemoteService {
   async design(input: any) {
     if (input.chapterId && this.chapters.get(input.gameId, input.chapterId).kind === 'episode') throw new Error('单元剧不能创建人物、地点或世界设定');
     const game = this.runtime.world.getGame(input.gameId);
-    const branchId = input.branchId || 'main';
     const files = this.runtime.world.readWorldFiles(
       game.gameId,
     );
     const out = await this.runtime.observers.designCharacter({
       ...input,
       playerId: game.playerId,
-      branchId,
       worldContext:
         Object.values(files).join('\n\n') +
         '\n## 当前设定集\n' +
@@ -150,11 +146,10 @@ export class TarvenService extends TypertRemoteService {
 
   private consultationInput(input: any) {
     const game = this.runtime.world.getGame(input.gameId);
-    const branchId = input.branchId || 'main';
     const files = this.runtime.world.readWorldFiles(game.gameId);
     const cards = this.runtime.world.listEntityCards(game.gameId);
     return {
-      ...input, playerId: game.playerId, branchId,
+      ...input, playerId: game.playerId,
       storyContext: Object.values(files).join('\n\n') + '\n## 当前设定集\n' + cards.map(card => card.content).join('\n\n'),
     };
   }
@@ -185,7 +180,6 @@ export class TarvenService extends TypertRemoteService {
     if (input?.target?.type === 'character' && input.target.id === 'protagonist') throw new Error('玩家资料请直接编辑，不记录人物偏好');
     const out = await this.runtime.submitExplicitUiFeedback({
       gameId: input?.gameId,
-      branchId: input?.branchId,
       turnId: input?.turnId,
       uiEntry: input?.uiEntry || 'message_plot',
       target: input?.target || { type: 'story_message', id: 'turn-latest' },
@@ -206,7 +200,6 @@ export class TarvenService extends TypertRemoteService {
       throw new Error('请先开启篇章');
     }
     const game = this.runtime.world.getGame(gameId);
-    const branchId = input.branchId || 'main';
     const entityType =
       input?.entityType === 'location' ? 'location' : 'character';
     const name = String(input?.name || '').trim();
@@ -235,7 +228,6 @@ export class TarvenService extends TypertRemoteService {
   async preferenceCorrection(input: any) {
     const out = await this.runtime.world.applyPreferenceCorrection({
       gameId: input?.gameId,
-      branchId: input?.branchId,
       domain: (input?.domain || 'plot') as ObserverDomain,
       scope: input?.scope === 'long_term' ? 'long_term' : 'current_game',
       action: input?.action || 'modify',

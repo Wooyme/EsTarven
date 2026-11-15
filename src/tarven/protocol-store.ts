@@ -6,7 +6,7 @@
  * - Append-only JSONL persistence in workspace/players/<player-id>/observer-events/
  * - Idempotent event recording & cursor tracking per Observer
  * - Explicit UI entry -> Observer domain binding (ZERO semantic routing)
- * - Cross-branch Exposure lifecycle (shown -> accepted / rejected / superseded)
+ * - Exposure lifecycle (shown -> accepted / rejected / superseded)
  */
 
 import fs from 'node:fs';
@@ -70,13 +70,12 @@ export class ProtocolEventStore {
   }
 
   /**
-   * Save an immutable text snapshot so rolled-back / rejected branch messages remain inspectable
+   * Save an immutable text snapshot so rolled-back / rejected messages remain inspectable
    */
   saveTextSnapshot(params: {
     playerId: string;
     snapshotId: string;
     gameId: string;
-    branchId: string;
     chapterId?: string;
     turnId: string;
     messageId: string;
@@ -90,7 +89,6 @@ export class ProtocolEventStore {
     const record = {
       snapshotId: params.snapshotId,
       gameId: params.gameId,
-      branchId: params.branchId,
       chapterId: params.chapterId,
       turnId: params.turnId,
       messageId: params.messageId,
@@ -106,7 +104,6 @@ export class ProtocolEventStore {
   ): {
     snapshotId: string;
     gameId: string;
-    branchId: string;
     chapterId?: string;
     turnId: string;
     messageId: string;
@@ -160,7 +157,6 @@ export class ProtocolEventStore {
       playerId: input.playerId,
       ...(input.gameId ? { gameId: input.gameId } : {}),
       ...(input.chapterId ? { chapterId: input.chapterId } : {}),
-      ...(input.branchId ? { branchId: input.branchId } : {}),
       ...(input.turnId ? { turnId: input.turnId } : {}),
       createdAt: input.createdAt ?? new Date().toISOString(),
       sourceRefs: [...input.sourceRefs],
@@ -206,7 +202,6 @@ export class ProtocolEventStore {
       kind?: ObservationKind;
       domain?: EventDomain;
       gameId?: string;
-      branchId?: string;
     chapterId?: string;
       targetId?: string;
     },
@@ -242,7 +237,6 @@ export class ProtocolEventStore {
     if (filter?.kind) list = list.filter((e) => e.kind === filter.kind);
     if (filter?.domain) list = list.filter((e) => e.domain === filter.domain);
     if (filter?.gameId) list = list.filter((e) => e.gameId === filter.gameId);
-    if (filter?.branchId) list = list.filter((e) => e.branchId === filter.branchId);
     if (filter?.targetId) list = list.filter((e) => e.target.id === filter.targetId);
     return list;
   }
@@ -267,7 +261,6 @@ export class ProtocolEventStore {
     playerId: string;
     domain: EventDomain;
     gameId: string;
-    branchId: string;
     chapterId?: string;
     turnId: string;
     messageId: string;
@@ -287,7 +280,6 @@ export class ProtocolEventStore {
         playerId: params.playerId,
         snapshotId: params.contentVersion,
         gameId: params.gameId,
-        branchId: params.branchId,
       chapterId: params.chapterId,
         turnId: params.turnId,
         messageId: params.messageId,
@@ -301,7 +293,6 @@ export class ProtocolEventStore {
       domain: params.domain,
       playerId: params.playerId,
       gameId: params.gameId,
-      branchId: params.branchId,
       chapterId: params.chapterId,
       turnId: params.turnId,
       sourceRefs: params.sourceRefs ?? [params.messageId],
@@ -360,7 +351,6 @@ export class ProtocolEventStore {
       domain: existing.domain,
       playerId: params.playerId,
       ...(existing.gameId ? { gameId: existing.gameId } : {}),
-      ...(existing.branchId ? { branchId: existing.branchId } : {}),
       ...(existing.turnId ? { turnId: existing.turnId } : {}),
       createdAt: new Date().toISOString(),
       sourceRefs: params.sourceRef
@@ -379,40 +369,6 @@ export class ProtocolEventStore {
   }
 
   /**
-   * Mark all exposures on a branch after a rollback point as 'rejected'
-   */
-  markExposuresRejectedAfterTurn(params: {
-    playerId: string;
-    gameId: string;
-    branchId: string;
-    chapterId?: string;
-    rejectedTurnIds: string[];
-    rollbackEventId?: string;
-  }): ObservationEnvelope<ExposurePayload>[] {
-    const turnSet = new Set(params.rejectedTurnIds);
-    const exposures = this.listEvents(params.playerId, {
-      kind: 'Exposure',
-      gameId: params.gameId,
-      branchId: params.branchId,
-      chapterId: params.chapterId,
-    }) as ObservationEnvelope<ExposurePayload>[];
-
-    const updated: ObservationEnvelope<ExposurePayload>[] = [];
-    for (const exp of exposures) {
-      if (exp.turnId && turnSet.has(exp.turnId) && exp.payload.status !== 'rejected') {
-        const res = this.updateExposure({
-          playerId: params.playerId,
-          exposureId: exp.payload.exposureId,
-          status: 'rejected',
-          sourceRef: params.rollbackEventId,
-        });
-        if (res) updated.push(res);
-      }
-    }
-    return updated;
-  }
-
-  /**
    * Record explicit player Feedback from WebUI.
    * Domain is strictly bound from the UI entry type — never inferred from content semantics.
    */
@@ -421,7 +377,6 @@ export class ProtocolEventStore {
     feedbackId?: string;
     playerId: string;
     gameId?: string;
-    branchId?: string;
     chapterId?: string;
     turnId?: string;
     target: ObservationTarget;
@@ -446,7 +401,6 @@ export class ProtocolEventStore {
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
-      ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs ?? [params.target.id],
       target: params.target,
@@ -471,7 +425,6 @@ export class ProtocolEventStore {
     playerId: string;
     domain: ObserverDomain;
     gameId?: string;
-    branchId?: string;
     chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
@@ -485,7 +438,6 @@ export class ProtocolEventStore {
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
-      ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,
       target: params.target,
@@ -498,7 +450,6 @@ export class ProtocolEventStore {
     playerId: string;
     domain: ObserverDomain;
     gameId?: string;
-    branchId?: string;
     chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
@@ -512,7 +463,6 @@ export class ProtocolEventStore {
       playerId: params.playerId,
       ...(params.gameId ? { gameId: params.gameId } : {}),
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
-      ...(params.branchId ? { branchId: params.branchId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,
       target: params.target,

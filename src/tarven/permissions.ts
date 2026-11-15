@@ -4,7 +4,7 @@
  * Enforces strict separation between:
  * 1. Story Agent (writes only to shared world directory; reads PROFILE.md & SUMMARY.md; never writes Observer private memory)
  * 2. Five Domain Observers (each writes only to its own observers/<domain>/ directory; never writes game world or other Observers)
- * 3. Cross-player & cross-branch isolation
+ * 3. Cross-player & cross-game isolation
  */
 
 import path from 'node:path';
@@ -15,7 +15,7 @@ import type { ObserverDomain } from './types.ts';
 const execFileAsync = promisify(execFile);
 
 export type ActorRole =
-  | { kind: 'story_agent'; playerId: string; gameId: string; branchId: string }
+  | { kind: 'story_agent'; playerId: string; gameId: string }
   | { kind: 'observer'; playerId: string; domain: ObserverDomain; gameId?: string }
   | { kind: 'runtime'; playerId?: string };
 
@@ -75,7 +75,7 @@ export function checkFilePermission(
 
   const worldDirectory =
     actor.kind === 'story_agent'
-      ? path.join(root, 'games', actor.gameId, 'branches', 'main')
+      ? path.join(root, 'games', actor.gameId, 'world')
       : '';
   const playerDir = path.join(root, 'players', actor.playerId);
 
@@ -92,7 +92,7 @@ export function checkFilePermission(
     }
 
     // Story Agent READ permissions:
-    // 1. Active branch files
+    // 1. Shared world files
     if (isSubPath(worldDirectory, resolved)) {
       return { allowed: true, resolvedPath: resolved };
     }
@@ -110,7 +110,7 @@ export function checkFilePermission(
     return {
       allowed: false,
       resolvedPath: resolved,
-      reason: `Story Agent is forbidden from reading private observer memory, raw feedback logs, or other game branches ("${resolved}").`,
+      reason: `Story Agent is forbidden from reading private observer memory, raw feedback logs, or other games ("${resolved}").`,
     };
   }
 
@@ -146,7 +146,7 @@ export function checkFilePermission(
     if (isSubPath(allObserversDir, resolved) && path.basename(resolved) === 'SUMMARY.md') {
       return { allowed: true, resolvedPath: resolved };
     }
-    // 4. Game branch snapshots (read-only for context inspection)
+    // 4. Game world files (read-only for context inspection)
     const gamesDir = path.join(root, 'games');
     if (isSubPath(gamesDir, resolved)) {
       return { allowed: true, resolvedPath: resolved };
@@ -197,7 +197,7 @@ export async function executeSandboxedShell(options: {
 
   const defaultCwd =
     actor.kind === 'story_agent'
-      ? path.join(root, 'games', actor.gameId, 'branches', 'main')
+      ? path.join(root, 'games', actor.gameId, 'world')
       : actor.kind === 'observer'
         ? path.join(root, 'players', actor.playerId, 'observers', actor.domain)
         : root;

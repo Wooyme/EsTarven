@@ -55,17 +55,16 @@ export class PromptContextAssembler {
       agentRules.trim(),
       '',
       '## Narrative Execution Protocol',
-      '- Maintain strict continuity with active branch markdown files.',
+      '- Maintain strict continuity with shared world markdown files.',
       '- Keep character voices distinct and grounded in `characters/<id>.md`.',
       '- Use sensory detail, concrete stakes, and clear player agency hooks at the end of every turn.',
     ].join('\n');
   }
 
-  public buildTrailingContext(gameId: string, branchId?: string): PromptContextSnapshot {
+  public buildTrailingContext(gameId: string): PromptContextSnapshot {
     const game = this.world.getGame(gameId);
     const playerId = game.playerId;
-    const worldScope = 'main';
-    const branchDir = this.world.getWorldDir(gameId);
+    const worldDir = this.world.getWorldDir(gameId);
 
     const plotSummary = this.compactBullets(
       this.observers.readObserverFiles(playerId, 'plot').summaryMd,
@@ -80,7 +79,7 @@ export class PromptContextAssembler {
       3,
     );
 
-    const directionPath = path.join(branchDir, 'DIRECTION.md');
+    const directionPath = path.join(worldDir, 'DIRECTION.md');
     const directionRaw = fs.existsSync(directionPath)
       ? fs.readFileSync(directionPath, 'utf-8')
       : '';
@@ -88,7 +87,6 @@ export class PromptContextAssembler {
 
     const rawComposite = JSON.stringify({
       gameId,
-      worldScope,
       plotSummary,
       writingSummary,
       sceneSummary,
@@ -115,7 +113,6 @@ export class PromptContextAssembler {
       version: this.currentVersion,
       hash,
       gameId,
-      branchId: worldScope,
       assembledAt: new Date().toISOString(),
       plotSummary,
       writingSummary,

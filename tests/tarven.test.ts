@@ -147,7 +147,6 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       kind: 'story_agent' as const,
       playerId,
       gameId: 'game-1',
-      branchId: 'main',
     };
 
     // Story Agent cannot write to observers/ or observer-events/
@@ -205,9 +204,9 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       true,
     );
 
-    // Story Agent CAN write to active branch in games/
+    // Story Agent CAN write to shared world in games/
     assert.equal(
-      checkFilePermission(ws, storyActor, 'games/game-1/branches/main/STORY.md', 'write').allowed,
+      checkFilePermission(ws, storyActor, 'games/game-1/world/STORY.md', 'write').allowed,
       true,
     );
 
@@ -236,12 +235,12 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       false,
     );
     assert.equal(
-      checkFilePermission(ws, charObsActor, 'games/game-1/branches/main/WORLD.md', 'write')
+      checkFilePermission(ws, charObsActor, 'games/game-1/world/WORLD.md', 'write')
         .allowed,
       false,
     );
 
-    // Sandboxed shell: allows rg/grep/find/cat inside active branch, blocks parent traversal and private observer paths
+    // Sandboxed shell: allows rg/grep/find/cat inside shared world, blocks parent traversal and private observer paths
     const okShell = await executeSandboxedShell({
       workspaceRoot: ws,
       actor: storyActor,
@@ -270,22 +269,18 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.throws(() => {
       rt.writeCharacterFileWithGuard({
         gameId: 'game-1',
-        branchId: 'main',
         characterId: 'unregistered_npc',
         content: '# Unregistered NPC',
       });
     }, /TOOL_GUARD_VIOLATION/);
   });
 
-  it('world and turn stores do not create Git or branch metadata', async () => {
+  it('world and turn stores do not create Git metadata', async () => {
     const ws = createTempWorkspace('tarven-no-git-');
     const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-rb');
     assert.equal(fs.existsSync(path.join(rt.world.getWorldDir('game-rb'), '.git')), false);
-    assert.equal('rollbackAndForkBranch' in rt.world, false);
-    assert.equal('switchBranch' in rt.world, false);
     assert.ok(rt.turns.list('game-rb').every(turn => !('gitCommitHash' in turn)));
-    assert.equal(fs.existsSync(path.join(rt.world.getWorldDir('game-rb'), '.tarven-branch.json')), false);
   });
 
   it('3. 统一协议完备性测试 (POP v1 Integrity & Idempotency)', async () => {
