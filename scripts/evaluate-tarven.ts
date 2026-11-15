@@ -22,12 +22,7 @@ async function runStageFEvaluation() {
     gameId: 'game-1',
     worldSettingSummary: '边境自治港湾的契约调查。',
     openingSceneTitle: '序幕开启',
-    openingLocation: {
-      id: 'loc_1',
-      name: '第三栈桥',
-      summary: '外港交通枢纽。',
-      traits: ['外港', '栈桥'],
-    },
+    openingLocation: {id:'loc_1',name:'第三栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null,structure:'外港交通枢纽',atmosphere:'潮湿'},
     openingProtagonistCompanion: {
       id: 'char_1',
       name: '同伴甲',

@@ -32,7 +32,7 @@
       config:
         id: tarven-scene
         name: 场景构思
-        description: 依据当前故事与阅读偏好提供场景构思建议
+        description: 依据空间状态与场景偏好描述常规结构和氛围
         plugins:
           - id: tarven-scene-agent
             name: dsh-tarven-plugin/consultation-agent

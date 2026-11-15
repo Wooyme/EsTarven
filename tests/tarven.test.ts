@@ -110,12 +110,7 @@ async function seedTestStoryGame(rt: TarvenRuntime, gameId = 'game-1'): Promise<
     gameId,
     worldSettingSummary: '一座边境自治城邦的旧日契约调查。',
     openingSceneTitle: '序幕开启',
-    openingLocation: {
-      id: 'loc_1',
-      name: '第三栈桥',
-      summary: '边境城邦外港的交通枢纽。',
-      traits: ['边境港湾', '夜间航道'],
-    },
+    openingLocation: {id:'loc_1',name:'第三栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null,structure:'外港交通枢纽',atmosphere:'潮湿'},
     openingProtagonistCompanion: {
       id: 'char_1',
       name: '同伴甲',

@@ -24,7 +24,7 @@
 - **启动兼容修正**：Host 插件通过 Cordis 的服务名称数组声明 `tools`、`systemPrompt`、`agents`、`workspaceRegistry`、`typert`、`subagents` 依赖；旧 `{ optional: [...] }` 写法会被解释成等待名为 `optional` 的服务。服务接收 SIGINT/SIGTERM 后终止 DSH 子进程并退出，以便重启释放端口。
 - **原生 Character 子会话**：`design_character` 将当前执行 Agent 传给 `ctx.subagents.startActivation()`，使用 `spawn`、独立 `tarven-character` preset 与 `delivery: 'caller'`。原生管理器记录父会话 catalog、子会话 lineage 和 preset，提供 `structured_output` 捕获及生命周期清理；超时或父调用取消时释放 activation。Character preset 在创建/恢复时安装只读 shell、检索先决条件与结构化结果校验。Tarven 的共创绑定、Story prompt、归档及输入栏排除原生子会话。可从 DSH 页头子 Agent 菜单进入子会话再查看「轨迹」，无需另建日志 UI。
 - **会话导航回归修复**：删除依赖 `game.phase` 从共创变为正文的前端自动跳转 effect；初次加载的空状态和已完成篇章之间的切换不能视为“刚完成共创”。移除 Host 的未绑定会话自动建篇与默认共创 prompt，状态刷新不再调用 `/bind`；绑定只发生在用户明确创建会话后、打开和发送首条消息之前。完成共创保留原会话，按钮明确进入正文并优先复用章节已有的原生会话。
-- **世界与场景原生子会话**：`consult_world` / `consult_scene` 通过 `ConsultationRunners` 接入原生 `spawn`；与角色设计共用 `managed-task.ts` 的父会话校验、超时、取消及释放流程。`TarvenService` 注入当前世界故事、设定集与正确的玩家标识，Observer 再补领域摘要。独立 preset 禁用继承工具，只保留 activation 内的 `structured_output`，在提交时校验必填字段。工具返回形状不变；直接 HTTP driver 留给独立运行路径与测试，原生调用失败不降级。UI 反馈分析没有改成 Story 工具子会话。
+- **世界与场景原生子会话**：`consult_world` / `consult_scene` 通过 `ConsultationRunners` 接入原生 `spawn`；与角色设计共用 `managed-task.ts` 的父会话校验、超时、取消及释放流程。世界顾问由 `TarvenService` 注入当前世界故事和设定集；场景顾问仅接收空间请求、实时空间状态及场景偏好。独立 preset 禁用继承工具，只保留 activation 内的 `structured_output`，在提交时校验必填字段。场景工具输出仅保留结构与氛围；直接 HTTP driver 留给独立运行路径与测试，原生调用失败不降级。UI 反馈分析没有改成 Story 工具子会话。
 
 - **仓库初始状态**：初始仓库为空白模板（无历史单 Observer 或旧版记忆目录），因此可直接建立符合 PLAN v3 规范的 `workspace/` 目录结构，无旧数据兼容包袱。
 - **已安装 DSH 版本**：`@deepseek-ai/dsh@0.2.2-rc.2`（包含 `@deepseek-ai/dsh-base@0.2.2-rc.2`、`@deepseek-ai/dsh-web-app@0.2.2-rc.2`、`@deepseek-ai/dsh-web-frontend@0.2.2-rc.2`、`@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.2`、`@deepseek-ai/dsh-tools@0.2.2-rc.2`、`@deepseek-ai/dsh-system-prompt@0.2.2-rc.2`、`@deepseek-ai/dsh-session@0.2.2-rc.2`、`@deepseek-ai/dsh-agent@0.2.2-rc.2`、`@deepseek-ai/dsh-subagent@0.2.2-rc.2`、`@deepseek-ai/dsh-llm@0.2.2-rc.2`、`@deepseek-ai/cordis@4.1.0`）。
@@ -85,3 +85,12 @@
 | **末尾偏好动态上下文** | `@deepseek-ai/dsh-system-prompt` (`ctx.systemPrompt.context`) | 将已发布 `plot/SUMMARY.md`、`writing/SUMMARY.md`、`scene/SUMMARY.md` 与本局 `DIRECTION.md` 组装为带版本号的短快照追加到会话末尾，保持 Node 0 System Prompt 不变 | 单元测试与评估脚本验证 `PromptContext` 版本更新与 `prompt_cache_hit_tokens` 命中率 |
 | **WebUI 显式反馈入口** | `@deepseek-ai/dsh-client-ui-slots` (`ctx.slots.register`) | 在 `conversation.chat.assistant-actions`、`conversation.input.dock`、`conversation.view` 注册角色卡、地点卡、设定卡、单段文本「剧情/文风」双入口、无理由/可选理由回退、本局/长期偏好纠正与调试面板 | Playwright 浏览器快照与截图验证所有入口直接绑定对应 Observer，无后台语义路由 |
 | **跨局画像与新游戏多轮共创** | DSH 聊天流 + `PROFILE.md` + `consult_world` | 新游戏处于 `co-creation` 阶段时读取跨局 `PROFILE.md` 协商世界观与开场；支持本局反向口味写入 `DIRECTION.md` 而不污染长期画像；玩家点击确认后初始化第一幕 | 单元测试与 Playwright E2E 验证跨游戏画像继承、本局口味覆盖与确认进入第一幕 |
+
+
+### Scene 空间模型（新格式故事）
+
+`consult_scene` 只创建能够容纳角色活动的空间。Story 提供名称、空间类型、父空间 ID（顶层为 null）、归属名字与可选物理约束；场景顾问只输出 structure 和 atmosphere。保留 SceneObserver 偏好摘要和本次修改意见，不提供剧情、人物或整份世界文档。顾问使用独立规约，不复用 Observer 的分析指令。
+
+`world/scenes.json` 保存单父级空间树和各章位置。接受构思同时保存空间并进入，重复接受幂等，过期位置拒绝提交；`enter_scene` 读取已有空间并移动。新主线继承上一主线位置，单元剧限定所选地点。撤回恢复该轮之前的位置，已接受档案保留。章节归档对空间只更新结构与氛围。设定集用层级目录与路径导航展示空间，浏览不移动角色。
+
+故事格式为 2，无旧故事迁移。EsTarven 旧故事与可确定关联的会话已清理；跨故事偏好与模型设置保留。

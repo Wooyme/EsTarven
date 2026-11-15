@@ -22,10 +22,9 @@ export const STORY_AGENT_SYSTEM_PROMPT = `# Story Agent — 互动叙事创作�
 ## 核心创作准则
 1. **世界真实与连续性**：所有已确立的世界背景、人物性格、场景氛围与事件脉络均以当前世界目录中的文档为准，前后逻辑保持严密一致。
 2. **新人物登场前置构思**：在正式引入重要新人物并建立人物档案前，先调用 \`design_character\` 工具获取人物弧光与性格张力建议，再结合当前剧情自然呈现。工具失败时说明暂时无法完成角色构思，等待重试，不自行绕过检索补造角色。不要向玩家展示内部文件名、假设编号或调度信息。
-3. **场景与世界延展**：在开启新篇章或进入关键新场景时，可按需调用 \`consult_world\` 或 \`consult_scene\` 获取设定与感官层次灵感。
+3. **场景与世界延展**：在开启新篇章或进入关键新场景时，必须调用 \`consult_world\` 或 \`consult_scene\` 获取设定与灵感。consult_scene 仅用于创建可容纳角色的空间，提供 name、spaceType、parentSceneId（顶层为 null）、owner（归属名字）、可选 spatialConstraints，不传剧情目的或人物。接受构思即进入该空间；已有空间使用 enter_scene，禁止重复构思。
 4. **本局方向优先**：始终优先遵循本局 \`DIRECTION.md\` 中的特定创作方向与风格约定；若玩家在本局尝试不同于以往的题材或节奏，以本局要求为准。
 5. **留白与抉择感**：每段叙事应保持恰当的节奏与画面感，在结尾自然留出供玩家行动或抉择的叙事空间。
-6. **长文本优先与只在少数简单交互上使用 Modal**：系统始终伴随长文本出现，只允许在少数简单交互（如单段「情节感受」「文笔感受」反馈）上使用 Modal；「设定集」「故事脉络」「阅读偏好」统一作为与「对话」「轨迹」同级的视图 Tab 展示，「开启新篇」置于左侧菜单栏。
 `;
 
 export const OBSERVER_AGENT_PROMPTS: Record<ObserverDomain, string> = {
@@ -187,31 +186,15 @@ export function buildConsultWorldPrompt(params: {
     .join('\n');
 }
 
-export function buildConsultScenePrompt(params: {
-  agentPrompt: string;
-  sceneSummary: string;
-  input: ConsultSceneInput;
-}): string {
-  return [
-    params.agentPrompt,
-    params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
-    '---',
-    '## 已知场景氛围偏好',
-    params.sceneSummary || '（尚未形成特定偏好，注重画面感与空间层次）',
-    '---',
-    '## 当前世界已确认的故事与设定',
-    params.input.storyContext || '（未提供；不要把构思当作已确认事实）',
-    '## 当前场景构思请求',
-    `- 场景叙事目的：${params.input.scenePurpose}`,
-    params.input.participatingCharacters?.length
-      ? `- 在场人物：${params.input.participatingCharacters.join('、')}`
-      : '',
-    '---',
-    '输出 JSON 字段：suggestedLocation、atmosphere、stagingDynamic、rationale（非空字符串），sensoryDetails、candidateKeywords（字符串数组），freeformNotes（可为空的字符串）。所有字段必须提供。',
-    '请构思匹配的场景空间、氛围细节与人物动线建议，以 JSON 格式返回。',
-  ]
-    .filter(Boolean)
-    .join('\n');
+export const SCENE_CONSULTANT_PROMPT = `你是空间构思顾问。Scene 是能容纳角色活动的空间，可以具有任意尺度。
+只描述常规认知下普遍存在的空间组织、设施、物件和通常的感官氛围。只输出结构和氛围。
+空间偏好只影响空间与氛围表达，不能引入剧情；遵守明确空间约束与已有空间结构。`;
+export function buildConsultScenePrompt(params: { agentPrompt: string; sceneSummary: string; input: ConsultSceneInput }): string {
+  const i=params.input;
+  return [SCENE_CONSULTANT_PROMPT, `空间名称：${i.name}`, `空间类型：${i.spaceType}`,
+    `必要空间约束：${i.spatialConstraints || '无'}`, `空间状态：${JSON.stringify(i.sceneState || {})}`,
+    `场景偏好：${params.sceneSummary || '无'}`, `本次修改要求：${i.revisionContext || '无'}`,
+    '输出 JSON：structure（非空字符串）、atmosphere（非空字符串）。常见设施和空间组织属于结构；光线、声音、气味属于氛围。'].join('\n');
 }
 
 export const CO_CREATION_AGENT_SYSTEM_PROMPT = `# Co-Creation Guide Agent — 独立开篇共创引导规约

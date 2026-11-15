@@ -1,3 +1,4 @@
+import { STORY_AGENT_SYSTEM_PROMPT } from './prompts.ts';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -47,12 +48,8 @@ export class PromptContextAssembler {
   }
 
   public getStableSystemPromptPrefix(): string {
-    const agentPath = path.join(this.world.workspaceRoot, 'story-agent', 'AGENT.md');
-    const agentRules = fs.existsSync(agentPath)
-      ? fs.readFileSync(agentPath, 'utf-8')
-      : '# Tarven Story Agent';
     return [
-      agentRules.trim(),
+      STORY_AGENT_SYSTEM_PROMPT,
       '',
       '## Narrative Execution Protocol',
       '- Maintain strict continuity with shared world markdown files.',

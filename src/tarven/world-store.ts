@@ -1,3 +1,4 @@
+import { SceneStore } from './scenes.ts';
 import { TurnStore } from './turn-store.ts';
 import { ChapterStore } from './chapters.ts';
 import * as fs from 'node:fs';
@@ -38,6 +39,7 @@ export interface PreferenceCorrectionInput {
 export class WorldStore {
   public readonly workspaceRoot: string;
   public readonly turns: TurnStore;
+  public readonly scenes: SceneStore;
   private readonly store: ProtocolEventStore;
   private readonly observers: ObserverManager;
 
@@ -48,6 +50,7 @@ export class WorldStore {
     private readonly llmDriver: LlmDriver,
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
+    this.scenes = new SceneStore(this.workspaceRoot);
     this.store = store;
     this.observers = observers;
     this.turns = new TurnStore(this.workspaceRoot, store, id => this.getGame(id));
@@ -57,12 +60,6 @@ export class WorldStore {
   private ensureRootDirs(): void {
     fs.mkdirSync(path.join(this.workspaceRoot, 'games'), { recursive: true });
     fs.mkdirSync(path.join(this.workspaceRoot, 'players'), { recursive: true });
-    const storyAgentDir = path.join(this.workspaceRoot, 'story-agent');
-    fs.mkdirSync(storyAgentDir, { recursive: true });
-    const agentMdPath = path.join(storyAgentDir, 'AGENT.md');
-    if (!fs.existsSync(agentMdPath)) {
-      fs.writeFileSync(agentMdPath, STORY_AGENT_SYSTEM_PROMPT, 'utf-8');
-    }
   }
 
   private gameDir(gameId: string): string {
@@ -109,22 +106,8 @@ export class WorldStore {
 
   public persistSceneConsultation(input: ConsultSceneInput, output: ConsultSceneOutput): void {
     if (!input.gameId) throw new Error('场景构思缺少篇章');
-    const game = this.getGame(input.gameId);
-    const id = input.locationId || output.toolCallId;
-    if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效场景 ID');
-    const name = input.locationName || output.sceneTemplate.suggestedLocation;
-    const { atmosphere, sensoryDetails, stagingDynamic } = output.sceneTemplate;
-    const content = [
-      `# ${name}`, '', '## 氛围', atmosphere, '',
-      '## 感官细节', ...sensoryDetails.map(detail => `- ${detail}`), '',
-      '## 人物与空间', stagingDynamic, '',
-    ].join('\n');
-    const filePath = `locations/${id}.md`;
-    fs.writeFileSync(path.join(this.getWorldDir(game.gameId), filePath), content, 'utf-8');
-    this.upsertEntityCardRecord(game.gameId, {
-      id, name, type: 'location', filePath, summary: atmosphere,
-      keywords: output.candidateKeywords, content,
-    });
+    const scene = output.scene || {id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner:input.owner,...output.sceneTemplate};
+    this.scenes.create(input.gameId,scene,input.chapterId || 'standalone',input.expectedSceneRevision,input.operationSeq);
   }
 
   public listGames(): GameMetadata[] {
@@ -137,7 +120,7 @@ export class WorldStore {
       const metaFile = this.gameMetaPath(entry.name);
       if (fs.existsSync(metaFile)) {
         try {
-          games.push(JSON.parse(fs.readFileSync(metaFile, 'utf-8')) as GameMetadata);
+          const game=JSON.parse(fs.readFileSync(metaFile,'utf8')); if(game.formatVersion===2) games.push(game);
         } catch {
           // ignore malformed
         }
@@ -151,7 +134,7 @@ export class WorldStore {
     if (!fs.existsSync(metaFile)) {
       throw new Error(`Game not found: ${gameId}`);
     }
-    return JSON.parse(fs.readFileSync(metaFile, 'utf-8')) as GameMetadata;
+    const game=JSON.parse(fs.readFileSync(metaFile,'utf8')); if(game.formatVersion!==2) throw Error('旧故事格式不受支持，请开启新篇'); return game as GameMetadata;
   }
 
   public saveGame(meta: GameMetadata): void {
@@ -224,6 +207,7 @@ export class WorldStore {
     this.turns.save(gameId, []);
 
     const gameMeta: GameMetadata = {
+      formatVersion: 2,
       gameId,
       playerId,
       title,
@@ -476,6 +460,7 @@ export class WorldStore {
     this.turns.save(input.gameId, [initCheckpoint]);
 
     const gameMeta: GameMetadata = {
+      formatVersion: 2,
       gameId: input.gameId,
       playerId,
       title: input.title,
@@ -579,12 +564,7 @@ export class WorldStore {
     openingSceneTitle?: string;
     openingLocationId?: string;
     openingLocationName?: string;
-    openingLocation?: {
-      id: string;
-      name: string;
-      summary: string;
-      traits?: string[];
-    };
+    openingLocation?: import('./scenes.ts').Scene;
     openingFactId?: string;
     openingFactTitle?: string;
     openingProtagonistCompanion?: {
@@ -634,24 +614,7 @@ export class WorldStore {
 
     fs.writeFileSync(path.join(worldDir, 'WORLD.md'), worldMdContent, 'utf-8');
 
-    const locId = input.openingLocation?.id ?? input.openingLocationId;
-    const locName = input.openingLocation?.name ?? input.openingLocationName;
-    const locSummary = input.openingLocation?.summary ?? distilledWorld;
-    const locKeywords = input.openingLocation?.traits ?? (locName ? [locName] : []);
-
-    if (locId && locName) {
-      const locContent = [`# ${locName}`, '', locSummary, ''].join('\n');
-      fs.writeFileSync(path.join(worldDir, 'locations', `${locId}.md`), locContent, 'utf-8');
-      this.upsertEntityCardRecord(game.gameId, {
-        id: locId,
-        name: locName,
-        type: 'location',
-        filePath: `locations/${locId}.md`,
-        summary: locSummary,
-        keywords: locKeywords,
-        content: locContent,
-      });
-    }
+    if(input.openingLocation) this.scenes.create(game.gameId,input.openingLocation,'standalone');
 
     if (input.openingFactId && input.openingFactTitle) {
       const factContent = [`# ${input.openingFactTitle}`, '', distilledWorld, ''].join('\n');
@@ -801,6 +764,7 @@ export class WorldStore {
 
     const cardsByKey = new Map<string, EntityCard>();
     for (const c of indexedCards) {
+      if(c.type==='location') continue;
       if (c.type === 'character' && c.id === 'protagonist') continue;
       const fullPath = path.join(worldDir, c.filePath);
       if (fs.existsSync(fullPath)) {
@@ -846,14 +810,14 @@ export class WorldStore {
     };
 
     scanFolder('characters', 'character');
-    scanFolder('locations', 'location');
+    for (const card of this.scenes.cards(gameId)) cardsByKey.set(`location:${card.id}`, card);
     scanFolder('world_facts', 'world_fact');
     const chapters = new ChapterStore(this.workspaceRoot);
     if (chapters.exists(gameId)) for (const chapter of chapters.list(gameId)) {
       if (chapter.status !== 'archived') continue;
       for (const change of chapter.changes || []) {
         const card = cardsByKey.get(`${change.type}:${change.id}`);
-        if (card) cardsByKey.set(`${change.type}:${change.id}`, { ...card, content: change.content });
+        if (card && change.type!=='location') cardsByKey.set(`${change.type}:${change.id}`, { ...card, content: change.content });
       }
     }
     return Array.from(cardsByKey.values());

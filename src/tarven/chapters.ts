@@ -6,7 +6,7 @@ export interface Chapter {
   id: string; kind: ChapterKind; number: number; title: string;
   status: 'playing' | 'review' | 'archived'; sessionId?: string; summarySessionId?: string;
   opening?: string; characterIds: string[]; locationId?: string;
-  changes?: Array<{ id: string; type: 'world' | 'character' | 'location'; content: string }>;
+  changes?: Array<{ id: string; type: 'world' | 'character' | 'location'; content: string; structure?: string; atmosphere?: string }>;
   feedback?: Record<string, any>;
   draft?: string; archive?: string; revision: number;
 }

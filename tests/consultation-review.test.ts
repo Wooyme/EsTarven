@@ -19,7 +19,7 @@ async function fixture() {
   await service.gamesConfirmCoCreation({gameId:game.gameId});
   await service.bind({gameId:game.gameId,dshSessionId:'story'});
   const controller=new AbortController();
-  const input={...service.resolve('story'),parentSessionId:'story',nativeCallId:'native-call',signal:controller.signal,worldContext:'世界',roleInStory:'朋友',scenePurpose:'会面',context:'规则'};
+  const input={...service.resolve('story'),parentSessionId:'story',nativeCallId:'native-call',signal:controller.signal,worldContext:'世界',roleInStory:'朋友',name:'大厅',spaceType:'大厅',owner:'公会',parentSceneId:null,context:'规则'};
   const state=()=>service.consultationsState({dshSessionId:'story'})[0];
   async function ready() { for(let i=0;i<100;i++){const r=state();if(r && ['pending','failed'].includes(r.status))return r;await new Promise(r=>setImmediate(r));}throw Error('not ready'); }
   const decide=(action:string,preference='')=>{const r=state();return service.consultationsDecide({dshSessionId:'story',id:r.id,version:r.version,action,preference});};
@@ -32,11 +32,13 @@ for(const tool of ['design_character','consult_scene','consult_world']) test(`${
   const pending=f.service.reviews.run(tool,f.input,async a=>{inputs.push(a);return f.service[method](a);});
   let settled=false;pending.then(()=>{settled=true;});
   await f.ready();assert.equal(settled,false);assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length,0);
+  if(tool==='consult_scene') assert.equal(f.runtime.world.scenes.position(f.input.gameId,f.input.chapterId).current,null);
   assert.equal(inputs[0].revisionContext,undefined);
   f.decide('retry');await f.ready();assert.equal(f.state().version,2);assert.match(inputs[1].revisionContext,/retry/);
   assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length,0);
   f.decide('accept');f.decide('accept');
   const result=await pending;assert.equal(result.reviewStatus,'accepted');assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length,1);
+  if(tool==='consult_scene'){const scene=f.runtime.world.scenes.get(f.input.gameId,result.toolCallId);assert.equal(scene.owner,'公会');assert.equal(scene.parentSceneId,null);assert.equal(f.runtime.world.scenes.position(f.input.gameId,f.input.chapterId).current,result.toolCallId);}
   assert.throws(()=>f.decide('reject'),/更新|中断/);
  }finally{f.cleanup();}
 });

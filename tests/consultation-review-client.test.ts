@@ -8,7 +8,7 @@ test('native review cards render public fields and composer submits optional pre
  const react={createElement:(type:any,props:any,...children:any[])=>({type,props,children}),
   useState:(value:any)=>{const i=cursor++;if(!(i in values))values[i]=value;return[values[i],(v:any)=>{values[i]=typeof v==='function'?v(values[i]):v;}];},
   useEffect:(fn:any)=>effects.push(fn),useRef:(v:any)=>({current:v})};
- const row={id:'review',sessionId:'story',callId:'call',version:1,tool:'consult_scene',status:'pending',history:[],output:{sceneTemplate:{suggestedLocation:'港湾',atmosphere:'宁静',sensoryDetails:['潮声'],stagingDynamic:'沿岸而行'},hypothesisRefs:['private-id']}};
+ const row={id:'review',sessionId:'story',callId:'call',version:1,tool:'consult_scene',status:'pending',history:[],output:{scene:{name:'港湾',owner:'港务局'},sceneTemplate:{atmosphere:'宁静',structure:'堤岸与码头'},hypothesisRefs:['private-id']}};
  vm.runInNewContext(fs.readFileSync('plugins/dsh-tarven-plugin/src/client.js','utf8'),{window:{__ModuleLoader__:{load:(entry:any)=>{plugin=entry.factory((name:string)=>name==='react'?react:name==='dsh-tarven-plugin/remote'?{default:{}}:{});}}},setInterval:()=>1,clearInterval:()=>{}});
  let published:any;
  const ctx:any={inject:async(_:any,fn:any)=>fn(ctx),effect:(fn:any)=>fn(),

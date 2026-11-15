@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SceneStore } from '../src/tarven/scenes.ts';
 import { ChapterStore } from '../src/tarven/chapters.ts';
 import { effectiveDialogue, installChapterSessions } from '../plugins/dsh-tarven-plugin/src/chapter-session.ts';
 import { createRequire } from 'node:module';
@@ -45,7 +46,7 @@ test('undo replaces the native surface in the same session without observer call
  session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'原操作'}]}),{surfaceOp:'append'});
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'旧正文'}]})},{surfaceOp:'append'});
  const before=fs.readFileSync(path.join(root,'games/g/chapters.json'),'utf8');
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{observers:{processFeedback:()=>{throw new Error('must not observe undo');}}}};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root)},observers:{processFeedback:()=>{throw new Error('must not observe undo');}}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal)};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  await service.sessionEdit({dshSessionId:'s',action:'undo'});
@@ -62,7 +63,7 @@ test('regeneration awaits the selected observer and feeds its result to the new 
  session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'同一个动作'}]}),{surfaceOp:'append'});
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'不满意的回复'}]})},{surfaceOp:'append'});
  const calls:string[]=[];
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{calls.push('feedback');return f;}},observers:{processFeedback:async(f:any)=>{assert.equal(f.explicitDomain,'writing');calls.push('observed');return {result:'updated'};},readObserverFiles:()=>({summaryMd:'更简洁的文笔'})}}};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{calls.push('feedback');return f;}},observers:{processFeedback:async(f:any)=>{assert.equal(f.explicitDomain,'writing');calls.push('observed');return {result:'updated'};},readObserverFiles:()=>({summaryMd:'更简洁的文笔'})}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal),send:(message:any)=>{assert.equal(calls.at(-1),'observed');assert.match(JSON.stringify(session.deriveMessages()),/更简洁的文笔/);assert.equal(message.content[0].text,'同一个动作');calls.push('send');}};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  await service.sessionEdit({dshSessionId:'s',action:'regenerate',domain:'writing',reason:'简练一些'});
@@ -77,7 +78,7 @@ test('failed observer leaves effective narrative intact and retry reuses feedbac
  session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'动作'}]}),{surfaceOp:'append'});
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'保留原回复'}]})},{surfaceOp:'append'});
  let recorded=0;
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{recorded++;return f;}},observers:{processFeedback:async()=>({result:'failed'})}}};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{recorded++;return f;}},observers:{processFeedback:async()=>({result:'failed'})}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal),send:()=>assert.fail('must not generate')};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  for(let i=0;i<2;i++) await assert.rejects(service.sessionEdit({dshSessionId:'s',action:'regenerate',domain:'plot'}),/分析失败/);
@@ -92,7 +93,7 @@ test('undo still removes the latest action after native context compaction',asyn
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'最后事件'}]})},{surfaceOp:'append'});
  const old=[...session.surface.nodes];
  session.append('user/message',createUserMessage({source:{kind:'compact-checkpoint',compactionId:'test'},content:[{type:'text',text:'压缩后仍包含最后事件'}]}),{surfaceOp:{op:'replace',startSeq:old[0],endSeq:old.at(-1)},sourceEventSeqs:old});
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id})};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root)}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal)};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  const result=await service.sessionEdit({dshSessionId:'s',action:'undo'});
@@ -176,7 +177,7 @@ test('opening context is admitted after the native system head and survives a fu
  const requireCatalog=createRequire(new URL('../../deepseek-harness/packages/session/session-format-catalog/package.json',import.meta.url));
  const {sessionFormatCatalog}=await import(requireCatalog.resolve('@deepseek-ai/dsh-session-format-catalog'));
  let restored:any;
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id})};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root)}}};
  const ctx:any={on:()=>{},sessions:{get:()=>session},agents:{get:()=>({id:session.id,session})},parallel:async()=>{
    const reader=sessionFormatCatalog.createRestore(sessionFormatCatalog.encodeCurrentHeader({...session.header,delegationDepth:0},0),{recovery:'strict',validation:'current'});
    for(const event of session.snapshotEvents())reader.decodeRow(sessionFormatCatalog.encodeCurrentEvent(event));

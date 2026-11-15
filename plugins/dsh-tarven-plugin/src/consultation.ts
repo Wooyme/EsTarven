@@ -21,14 +21,14 @@ export const WORLD_SCHEMA = {
   required: ['proposals', 'rationale', 'freeformNotes'], additionalProperties: false,
 } satisfies ObjectJsonSchema;
 
-export const SCENE_SCHEMA = {
-  type: 'object', properties: {
-    suggestedLocation: text, atmosphere: text, sensoryDetails: strings,
-    stagingDynamic: text, candidateKeywords: strings, rationale: text, freeformNotes: text,
-  },
-  required: ['suggestedLocation', 'atmosphere', 'sensoryDetails', 'stagingDynamic', 'candidateKeywords', 'rationale', 'freeformNotes'],
-  additionalProperties: false,
-} satisfies ObjectJsonSchema;
+export const SCENE_INPUT_SCHEMA = {
+  name: {type:'string',required:true,description:'空间名称'},
+  spaceType: {type:'string',required:true,description:'空间类型'},
+  parentSceneId: {oneOf:[{type:'string'},{type:'null'}],required:true,description:'父空间 ID，顶层为 null'},
+  owner: {type:'string',required:true,description:'归属名字'},
+  spatialConstraints: {type:'string',description:'必要物理空间约束，不包含剧情目的或人物'},
+};
+export const SCENE_SCHEMA = {type:'object',properties:{structure:text,atmosphere:text},required:['structure','atmosphere'],additionalProperties:false} satisfies ObjectJsonSchema;
 
 export function createConsultationRunners(ctx: any, timeoutMs = 180000, config?: any): ConsultationRunners {
   const run = createManagedTaskRunner(ctx, timeoutMs, config);
@@ -43,7 +43,7 @@ export function createConsultationRunners(ctx: any, timeoutMs = 180000, config?:
     async consultScene(params) {
       return parseSceneConsultation(await run({
         input: params.input, namePrefix: 'scene', taskName: '场景构思',
-        label: `场景构思：${params.input.scenePurpose}`, preset: 'tarven-scene',
+        label: `场景构思：${params.input.name}`, preset: 'tarven-scene',
         prompt: buildConsultScenePrompt(params), schema: SCENE_SCHEMA,
       }));
     },

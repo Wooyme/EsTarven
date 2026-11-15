@@ -1,4 +1,4 @@
-import { OBSERVER_AGENT_PROMPTS } from '../../../src/tarven/prompts.ts';
+import { OBSERVER_AGENT_PROMPTS, SCENE_CONSULTANT_PROMPT } from '../../../src/tarven/prompts.ts';
 import { parseWorldConsultation, parseSceneConsultation } from '../../../src/tarven/llm-driver.ts';
 
 export const name = 'tarven-consultation-agent';
@@ -10,8 +10,8 @@ export function apply(ctx: any, config: { domain: 'world' | 'scene' }) {
   const parse = config.domain === 'world' ? parseWorldConsultation : parseSceneConsultation;
   ctx.systemPrompt.section({
     name: `tarven-${config.domain}`, order: 0, complete: true, interpolate: false,
-    text: OBSERVER_AGENT_PROMPTS[config.domain] + `
-你是 Story 委托的独立构思顾问。依据请求中提供的当前世界故事、已确认设定和阅读偏好，提出可供 Story 选择的建议。
+    text: (config.domain === 'scene' ? SCENE_CONSULTANT_PROMPT : OBSERVER_AGENT_PROMPTS.world) + `
+你是 Story 委托的独立构思顾问。依据本领域请求明确提供的信息，提出可供 Story 选择的建议。
 保持已确认事实与连续性，不重设已有世界，不把新建议说成已经发生的事实。不自行保存设定、修改偏好或推进故事正文。
 只使用提供的上下文；没有检索或文件读写任务，不调用其他 Story 工具，不委派其他 Agent。
 完成后必须调用 structured_output 提交完整结果。参数必须为合法 JSON，正文引用使用中文引号「」，ASCII 双引号与换行必须正确转义。

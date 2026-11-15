@@ -221,33 +221,26 @@ export interface ConsultWorldOutput {
 }
 
 export interface ConsultSceneInput {
-  /** Internal: native review defers publication until acceptance. */
   deferPersistence?: boolean;
   revisionContext?: string;
   parentSessionId?: string;
   signal?: AbortSignal;
-  storyContext?: string;
   playerId?: string;
   gameId?: string;
   chapterId?: string;
-  locationId?: string;
-  locationName?: string;
-  scenePurpose: string;
-  participatingCharacters?: string[];
+  name: string;
+  spaceType: string;
+  parentSceneId: string | null;
+  owner: string;
+  spatialConstraints?: string;
+  sceneState?: unknown;
+  expectedSceneRevision?: number;
+  operationSeq?: number;
 }
-
 export interface ConsultSceneOutput {
   toolCallId: string;
-  sceneTemplate: {
-    suggestedLocation: string;
-    atmosphere: string;
-    sensoryDetails: string[];
-    stagingDynamic: string;
-  };
-  candidateKeywords: string[];
-  rationale: string;
-  hypothesisRefs: string[];
-  freeformNotes: string;
+  sceneTemplate: { structure: string; atmosphere: string };
+  scene?: import('./scenes.ts').Scene;
 }
 
 /**
@@ -291,6 +284,7 @@ export interface CoCreationDraft {
 }
 
 export interface GameMetadata {
+  formatVersion: 2;
   playerCharacter?: { name: string; description: string; revision: number };
   workspaceId?: string;
   gameId: string;

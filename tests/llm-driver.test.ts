@@ -26,9 +26,8 @@ const cases = [
   },
   {
     name: 'scene', json: true,
-    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { scenePurpose: '调查' } }),
-    response: { suggestedLocation: '栈桥', atmosphere: '阴冷', sensoryDetails: ['潮声'],
-      stagingDynamic: '两人相对', candidateKeywords: ['阴冷'], rationale: '符合当前情境', freeformNotes: '' },
+    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { name:'栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null } }),
+    response: {structure:'木质栈桥',atmosphere:'阴冷'},
   },
   {
     name: 'co-creation', json: true,

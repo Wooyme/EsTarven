@@ -14,7 +14,7 @@ test('archive preset compiles real DSH tool schemas and enforces required change
   });
   assert.deepEqual([...tools.keys()], ['read_chapter_source', 'set_chapter_summary']);
   const tool = tools.get('set_chapter_summary');
-  assert.deepEqual(tool.parameters.properties.changes.items.required, ['id', 'type', 'content']);
+  assert.deepEqual(tool.parameters.properties.changes.items.required, ['id', 'type']);
   await tool.execute({ text: '本章总结', changes: [{ id: 'world', type: 'world', content: '已确认的规则' }] }, { agent: { id: 'summary' } });
   assert.equal(saved.text, '本章总结');
   await assert.rejects(tool.execute({ text: '本章总结', changes: [{ id: 'world', type: 'world' }] }, { agent: { id: 'summary' } }), /content/);

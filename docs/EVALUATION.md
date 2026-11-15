@@ -2,6 +2,8 @@
 
 > 历史评估记录：以下数字保留原评估结果，不代表当前版本重新测量的数据。
 
+> 当前 Story Agent 的系统规则以代码中的 `STORY_AGENT_SYSTEM_PROMPT` 为准，不再创建或读取 `story-agent/AGENT.md`；下表中的文件注入方式属于历史实现。
+
 本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨局开局共创下的表现。
 
 ---

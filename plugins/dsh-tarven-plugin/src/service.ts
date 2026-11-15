@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { ConsultationReviews } from './consultation-review';
 import { ChapterStore } from '../../../src/tarven/chapters.ts';
 import fs from 'node:fs';
@@ -79,7 +80,7 @@ export class TarvenService extends TypertRemoteService {
     const chapter = chapters.find(c => c.id === binding?.chapterId);
     const effective = chapter?.sessionId && this.effectiveMessageIds?.(chapter.sessionId);
     if (effective) state.checkpoints = state.checkpoints.filter(c => effective.has(c.assistantMessageId));
-    return { ...state, chapters, chapter, summary: chapter?.summarySessionId ? await this.archiveState?.(chapter.summarySessionId) : undefined, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
+    return { ...state, sceneState: chapter ? this.runtime.world.scenes.position(state.game.gameId,chapter.id) : null, chapters, chapter, summary: chapter?.summarySessionId ? await this.archiveState?.(chapter.summarySessionId) : undefined, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
   }
   async gamesConfirmCoCreation(input: any) {
     const game = this.runtime.world.getGame(input.gameId);
@@ -104,7 +105,11 @@ export class TarvenService extends TypertRemoteService {
   chaptersCreate(input: any) {
     const game = this.runtime.world.getGame(input.gameId);
     if (!game.coCreation.confirmed) throw new Error('请先完成共创');
-    return this.chapters.create(game.gameId, input, this.runtime.world.listEntityCards(game.gameId));
+    const previous=this.chapters.list(game.gameId).filter(c=>c.kind==='mainline').at(-1);
+    const chapter=this.chapters.create(game.gameId, input, this.runtime.world.listEntityCards(game.gameId));
+    const initial=chapter.kind==='episode' ? chapter.locationId! : previous ? this.runtime.world.scenes.position(game.gameId,previous.id).current : null;
+    this.runtime.world.scenes.initialize(game.gameId,chapter.id,initial);
+    return chapter;
   }
   chaptersConfirm(input: any) { return this.confirmSummary(input); }
   chaptersCancel(input: any) { return this.cancelSummary(input); }
@@ -163,7 +168,21 @@ export class TarvenService extends TypertRemoteService {
 
   async consultScene(input: any) {
     if (input.chapterId && this.chapters.get(input.gameId, input.chapterId).kind === 'episode') throw new Error('单元剧不能创建人物、地点或世界设定');
-    return this.runtime.observers.consultScene(this.consultationInput(input));
+    const game=this.runtime.world.getGame(input.gameId);
+    for(const k of ['name','spaceType','owner']) if(typeof input[k]!=='string' || !input[k].trim()) throw Error('请填写空间名称、类型和归属');
+    if(input.parentSceneId!==null && typeof input.parentSceneId!=='string') throw Error('请明确父空间，顶层为 null');
+    const sceneState=this.runtime.world.scenes.context(input.gameId,input.chapterId || 'standalone',input.parentSceneId);
+    const request={...input,playerId:game.playerId,sceneState,expectedSceneRevision:sceneState.revision};
+    Object.assign(input,{expectedSceneRevision:sceneState.revision});
+    const output=await this.runtime.observers.consultScene(request);
+    return {...output,parentSceneName:input.parentSceneId ? this.runtime.world.scenes.get(input.gameId,input.parentSceneId).name : null,scene:{id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner:input.owner,...output.sceneTemplate},expectedSceneRevision:sceneState.revision};
+  }
+
+  enterScene(input: any) {
+    const c=this.chapters.get(input.gameId,input.chapterId);
+    if(c.status!=='playing' || c.summarySessionId) throw Error('章节已暂停或结束');
+    if(c.kind==='episode' && c.locationId!==input.sceneId) throw Error('单元剧只能在选定地点发生');
+    return this.runtime.world.scenes.enter(input.gameId,c.id,input.sceneId,input.nativeCallId || crypto.randomUUID(),input.operationSeq);
   }
 
   playerCharacterUpdate(input: any) {
@@ -204,10 +223,15 @@ export class TarvenService extends TypertRemoteService {
     const game = this.runtime.world.getGame(gameId);
     const entityType =
       input?.entityType === 'location' ? 'location' : 'character';
+    if(entityType==='location') {
+      const id=crypto.randomUUID();
+      this.runtime.world.scenes.create(gameId,{id,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId ?? null,owner:input.owner,structure:input.structure,atmosphere:input.atmosphere});
+      return {ok:true,id};
+    }
     const name = String(input?.name || '').trim();
     const summary = String(input?.summary || name).trim();
     const id = `${entityType}_${Date.now().toString(36)}`;
-    const folder = entityType === 'location' ? 'locations' : 'characters';
+    const folder = 'characters';
     const relPath = `${folder}/${id}.md`;
     const fullPath = path.join(
       this.runtime.world.getWorldDir(gameId),

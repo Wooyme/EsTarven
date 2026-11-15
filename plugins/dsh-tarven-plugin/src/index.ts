@@ -5,7 +5,7 @@ import { installChapterSessions, chapterMessageSource } from './chapter-session'
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
 import { createCharacterDesignRunner } from './character-design';
-import { createConsultationRunners } from './consultation';
+import { createConsultationRunners, SCENE_INPUT_SCHEMA } from './consultation';
 import { TarvenService } from './service';
 import remote from './remote';
 export const name = 'dsh-tarven-plugin';
@@ -50,9 +50,10 @@ export async function apply(ctx: any, config: any) {
       if (c.status !== 'playing' || c.summarySessionId) throw new Error('本章正在确认存档或已经结束');
       const cards = runtime.world.listEntityCards(b.gameId).filter(card => c.kind !== 'episode' || c.characterIds.includes(card.id) || c.locationId === card.id);
       result.runtimeContextText = [Object.values(runtime.world.readWorldFiles(b.gameId)).join('\n\n'),
+        '当前空间状态：'+JSON.stringify(runtime.world.scenes.context(b.gameId,c.id,null)),
         `当前章节：${c.title}\n开篇要求：${chapterMessageSource(agent.session.snapshotEvents().find((e: any) => chapterMessageSource(e)?.kind === 'tarven-chapter-opening'))?.opening || c.opening || ''}`,
         c.kind === 'episode' ? '本章是单元剧，只允许以下人物登场，只在所选地点发生。不得新增人物或地点。' : '',
-        c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name }))),
+        c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name, ... (card.type==='location' ? {parentSceneId:(card as any).parentSceneId,owner:(card as any).owner} : {}) }))),
         '已确认章节目录（分页读取工具可查看全部）：' + JSON.stringify(service.archivesList(b)),
         runtime.promptContext.buildTrailingContext(b.gameId).renderedText].join('\n\n');
     }
@@ -94,6 +95,7 @@ export async function apply(ctx: any, config: any) {
         'design_character',
         'consult_world',
         'consult_scene',
+        'enter_scene',
         'list_chapter_archives',
         'read_chapter_archive',
         'read_entity',
@@ -122,8 +124,8 @@ export async function apply(ctx: any, config: any) {
           if (binding.phase !== phase) throw new Error('工具不适用于当前会话');
           return JSON.stringify(
             await (['design_character', 'consult_world', 'consult_scene'].includes(toolName)
-              ? service.reviews.run(toolName, { ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId: exec.callId }, run)
-              : run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id })),
+              ? service.reviews.run(toolName, { ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId: exec.callId, operationSeq: exec.agent.session.snapshotEvents().filter((e:any)=>e.type==='user/message' && e.data.source?.kind==='user').at(-1)?.seq }, run)
+              : run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId:exec.callId, operationSeq:exec.agent.session.snapshotEvents().filter((e:any)=>e.type==='user/message' && e.data.source?.kind==='user').at(-1)?.seq })),
           );
         },
       }),
@@ -175,10 +177,11 @@ export async function apply(ctx: any, config: any) {
   register(
     'consult_scene',
     '生成场景构思，等待玩家接受后保存档案；拒绝后不得自动重新调用',
-    { scenePurpose: str('场景目的', true) },
+    SCENE_INPUT_SCHEMA,
     'playing',
     (a: any) => service.consultScene(a),
   );
+  register('enter_scene','进入已有空间，复用档案，不重新构思',{sceneId:str('空间 ID',true)},'playing',(a:any)=>service.enterScene(a));
   register('read_entity', '读取本世界人物或地点档案', { entityId: str('档案编号', true) }, 'playing', (a: any) => {
     const chapter = service.chapters.get(a.gameId, a.chapterId);
     if (chapter.kind === 'episode' && !chapter.characterIds.includes(a.entityId) && chapter.locationId !== a.entityId) throw new Error('不在本章参与范围');

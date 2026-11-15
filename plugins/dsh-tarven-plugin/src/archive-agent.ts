@@ -11,9 +11,9 @@ export function apply(ctx: any) {
   ctx.tools.register(defineTool({ name: 'set_chapter_summary', description: '在当前会话中记录最新总结，等待玩家确认归档',
     parameters: { text: { type: 'string', required: true, description: '完整章节总结' },
       changes: { type: 'array', description: '已有设定变更，单元剧必须为空', items: { type: 'object', properties: {
-        id: { type: 'string', required: true }, type: { type: 'string', enum: ['world','character','location'], required: true }, content: { type: 'string', required: true }
+        id: { type: 'string', required: true }, type: { type: 'string', enum: ['world','character','location'], required: true }, content: { type: 'string', description:'世界或人物变更全文；场景请使用 structure 和 atmosphere' }, structure:{type:'string',description:'空间结构，场景变更必填'},atmosphere:{type:'string',description:'通常氛围，场景变更必填'}
       }, additionalProperties: false } } },
     output: { schema: { type: 'string' }, render: (_: any, value: any) => [{ type: 'text', text: value }] },
-    execute: (args: any, exec: any) => ctx.tarven.saveSummary(exec.agent, args) }));
+    execute: async (args: any, exec: any) => { for(const x of args.changes || []) if(x.type==='location' ? !x.structure?.trim() || !x.atmosphere?.trim() : !x.content?.trim()) throw Error('变更缺少 content 或 structure/atmosphere'); return ctx.tarven.saveSummary(exec.agent, args); } }));
   ctx.on('agent/created', ({ agent }: any) => { agent.ctx.tools.restrict({ allow: ['read_chapter_source', 'set_chapter_summary'] }); });
 }

@@ -324,12 +324,7 @@ export class TarvenRuntime {
       context: string;
       themeOverride?: string;
     };
-    consultSceneAtmosphere?: {
-      locationId?: string;
-      locationName?: string;
-      scenePurpose: string;
-      participatingCharacters?: string[];
-    };
+    consultSceneAtmosphere?: import('./types.ts').ConsultSceneInput;
     customNarrativeText?: string;
   }): Promise<StoryTurnExecutionResult> {
     let gameId = input.gameId || this.getActiveGameId();
@@ -424,10 +419,8 @@ export class TarvenRuntime {
       const sceneRes = await this.observers.consultScene({
         playerId: game.playerId,
         gameId,
-        scenePurpose: input.consultSceneAtmosphere.scenePurpose,
-        participatingCharacters: input.consultSceneAtmosphere.participatingCharacters,
-        locationId: input.consultSceneAtmosphere.locationId,
-        locationName: input.consultSceneAtmosphere.locationName,
+        ...input.consultSceneAtmosphere,
+        sceneState:this.world.scenes.context(gameId,'standalone',input.consultSceneAtmosphere.parentSceneId),
       });
       invokedTools.push('consult_scene');
       toolCallIds.push(sceneRes.toolCallId);

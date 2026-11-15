@@ -50,14 +50,7 @@ export class FixtureLlmDriver implements LlmDriver {
   }
 
   async consultScene(params: Parameters<LlmDriver['consultScene']>[0]) {
-    return {
-      sceneTemplate: {
-        suggestedLocation: params.input.scenePurpose, atmosphere: '测试氛围',
-        sensoryDetails: ['测试感官细节'], stagingDynamic: '测试人物动线',
-      },
-      candidateKeywords: [params.input.scenePurpose],
-      rationale: '场景构思测试结果', hypothesisRefs: [], freeformNotes: '',
-    };
+    return {sceneTemplate:{structure:'常见空间结构',atmosphere:'测试氛围'}};
   }
 
   async runCoCreationTurn(params: Parameters<LlmDriver['runCoCreationTurn']>[0]) {

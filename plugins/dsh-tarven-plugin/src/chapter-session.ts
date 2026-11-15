@@ -93,9 +93,9 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
     if (!input.text?.trim()) throw new Error('总结不能为空');
     const changes = input.changes || [];
     const cards = service.runtime.world.listEntityCards(b.gameId);
-    if (!Array.isArray(changes) || (c.kind === 'episode' && changes.length) || changes.some((x: any) => !x.content?.trim() ||
+    if (!Array.isArray(changes) || (c.kind === 'episode' && changes.length) || changes.some((x: any) => (x.type==='location' ? !x.structure?.trim() || !x.atmosphere?.trim() : !x.content?.trim()) ||
       !(x.type === 'world' && x.id === 'world' || cards.some(card => card.id === x.id && card.type === x.type)))) throw new Error('无效设定变更');
-    await record(agent, 'tarven-summary', {text: input.text, changes});
+    await record(agent, 'tarven-summary', {text: input.text, changes:changes.map((x:any)=>x.type==='location'?{id:x.id,type:x.type,structure:x.structure,atmosphere:x.atmosphere,content:`## 结构\n${x.structure}\n\n## 氛围\n${x.atmosphere}`}:x)});
     return '总结已更新，请向玩家展示完整总结与设定变更，等待玩家点击确认归档。';
   };
   service.confirmSummary = async input => {
@@ -256,6 +256,7 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
       session.append('user/message', message,
         {surfaceOp: {op: 'replace', startSeq: suffix[0], endSeq: suffix.at(-1)}, sourceEventSeqs: suffix});
       await ctx.parallel('session/flush', session);
+      service.runtime.world.scenes.rewind(binding.gameId,chapter.id,userSeq);
       if (input.action === 'regenerate') {
         const summary = service.runtime.observers.readObserverFiles(service.runtime.world.getGame(binding.gameId).playerId, input.domain).summaryMd;
         const correction = createUserMessage({

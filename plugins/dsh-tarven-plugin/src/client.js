@@ -867,6 +867,13 @@ window.__ModuleLoader__.load({
         return c.type === 'location';
       });
 
+      var sceneForm=useState({spaceType:'',owner:'',parentSceneId:'',atmosphere:''});
+      var collapsedState=useState({});
+      var currentScene=state && state.sceneState && state.sceneState.current;
+      function scenePath(id) {var result=[],seen={};while(id && !seen[id]){seen[id]=true;var item=locations.find(function(c){return c.id===id;});if(!item)break;result.unshift(item);id=item.parentSceneId;}return result;}
+      var currentPath=scenePath(currentScene);
+      function sceneLinks(items){return items.map(function(item){return h('button',{key:item.id,className:'tv-card-row',onClick:function(){selectEntityCard(item);}},item.name);});}
+      function sceneTree(parent,depth){return locations.filter(function(c){return (c.parentSceneId || null)===parent;}).flatMap(function(c){var hidden=collapsedState[0][c.id] && !currentPath.some(function(p){return p.id===c.id;});return [Object.assign({},c,{depth:depth})].concat(hidden?[]:sceneTree(c.id,depth+1));});}
       var _tab = useState('character');
       var tab = _tab[0];
       var setTab = _tab[1];
@@ -911,13 +918,14 @@ window.__ModuleLoader__.load({
       var freeText = _freeText[0];
       var setFreeText = _freeText[1];
 
-      var listToRender = tab === 'character' ? characters : tab === 'location' ? locations : [];
+      var listToRender = tab === 'character' ? characters : tab === 'location' ? sceneTree(null,0) : [];
       var selectedEntity = null;
-      if (tab !== 'world' && listToRender.length > 0) {
+      var selectableEntities=tab==='location'?locations:listToRender;
+      if (tab !== 'world' && selectableEntities.length > 0) {
         selectedEntity =
-          listToRender.find(function (item) {
+          selectableEntities.find(function (item) {
             return item.id === selectedId;
-          }) || listToRender[0];
+          }) || selectableEntities[0];
       }
 
       function selectEntityCard(card) {
@@ -936,6 +944,7 @@ window.__ModuleLoader__.load({
           entityType: entityType,
           name: newName.trim(),
           summary: newDesc.trim() || newName.trim(),
+          structure:newDesc.trim(),spaceType:sceneForm[0].spaceType,owner:sceneForm[0].owner,parentSceneId:sceneForm[0].parentSceneId || null,atmosphere:sceneForm[0].atmosphere,
         })
           .then(function () {
             setNewName('');
@@ -1069,12 +1078,15 @@ window.__ModuleLoader__.load({
                   setNewName(e.target.value);
                 },
               }),
+              tab==='location' ? h('div',null,
+                ['spaceType','owner','atmosphere'].map(function(k){return h('label',{key:k},{spaceType:'空间类型',owner:'归属名字',atmosphere:'氛围'}[k],h(k==='atmosphere'?'textarea':'input',{className:'tv-input',value:sceneForm[0][k],onChange:function(e){sceneForm[1](Object.assign({},sceneForm[0],{[k]:e.target.value}));}}));}),
+                h('label',null,'所属空间',h('select',{className:'tv-input',value:sceneForm[0].parentSceneId,onChange:function(e){sceneForm[1](Object.assign({},sceneForm[0],{parentSceneId:e.target.value}));}},h('option',{value:''},'顶层空间'),locations.map(function(c){return h('option',{key:c.id,value:c.id},c.name);})))):null,
               h('textarea', {
                 className: 'tv-textarea',
                 placeholder:
                   tab === 'character'
                     ? '描述TA的身份、气场、性格特征或与你的渊源'
-                    : '描述这里的风貌、气氛、历史细节或潜藏的秘密',
+                    : '描述通常的空间结构与设施',
                 value: newDesc,
                 onChange: function (e) {
                   setNewDesc(e.target.value);
@@ -1213,7 +1225,7 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { className: 'tv-card-texts' },
-                          h('span', { className: 'tv-card-title' }, item.name),
+                          h('span', { className: 'tv-card-title',style:{paddingLeft:((item.depth||0)*16)+'px'} }, item.name, item.id===currentScene?' · 当前所在':'',tab==='location' ? h('span',{role:'button',tabIndex:0,onClick:function(e){e.stopPropagation();collapsedState[1](Object.assign({},collapsedState[0],{[item.id]:!collapsedState[0][item.id]}));}},collapsedState[0][item.id]?' ▸':' ▾'):null),
                           h(
                             'span',
                             { className: 'tv-card-sub' },
@@ -1256,6 +1268,7 @@ window.__ModuleLoader__.load({
                             selectedEntity.type === 'character' ? '人物档案' : '场景风物档案'
                           )
                         ),
+                        tab==='location' ? h('nav',{'aria-label':'空间关系'},h('div',null,'空间路径：',sceneLinks(scenePath(selectedEntity.id))),h('div',null,'子空间：',sceneLinks(locations.filter(function(c){return c.parentSceneId===selectedEntity.id;}))),h('div',null,'同级空间：',sceneLinks(locations.filter(function(c){return c.id!==selectedEntity.id && c.parentSceneId===selectedEntity.parentSceneId;})))):null,
                         renderMarkdownOrText(selectedEntity.content)
                       ),
                       h(
@@ -2144,8 +2157,8 @@ window.__ModuleLoader__.load({
     function reviewBody(tool, output) {
       if (!output) return null;
       var fields = tool === 'design_character' ? output.template : tool === 'consult_scene' ? output.sceneTemplate : output.proposals && output.proposals[0];
-      var names = { suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', suggestedLocation:'地点', atmosphere:'氛围', sensoryDetails:'感官细节', stagingDynamic:'人物与空间', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
-      return h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} }, Object.keys(names).filter(function(k) { return fields && fields[k]; }).map(function(k) {
+      var names = { structure:'结构', suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', atmosphere:'氛围', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
+      return h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} },output.scene ? h('p',null,output.scene.name+' · 所属空间：'+(output.parentSceneName || '顶层空间')+' · 归属：'+output.scene.owner+' · 接受后进入此处'):null, Object.keys(names).filter(function(k) { return fields && fields[k]; }).map(function(k) {
         return h('section', {key:k}, h('strong',null,names[k]), h('p',null,Array.isArray(fields[k]) ? fields[k].join('\n') : fields[k]));
       }));
     }
@@ -2175,7 +2188,7 @@ window.__ModuleLoader__.load({
         if (busy) return;
         busyState[1](true); errorState[1]('');
         remoteCall('/consultations/decide',{dshSessionId:sessionId,id:r.id,version:r.version,action:action,preference:pref[0]})
-          .then(function(){return refreshReviews(sessionId);}).catch(function(e){errorState[1](e.message);}).finally(function(){busyState[1](false);});
+          .then(function(){return refreshReviews(sessionId);}).then(function(){return sharedStore.refresh(undefined,sessionId);}).catch(function(e){errorState[1](e.message);}).finally(function(){busyState[1](false);});
       }
       return h('div',{className:'tv-longtext-box'},h('strong',null,reviewTitle(r.tool)+' · 请确认'),
         h('label',null,'偏好或改进要求（可选）',h('textarea',{className:'tv-textarea',rows:3,value:pref[0],disabled:busy,placeholder:'选填；会纳入长期阅读偏好',onChange:function(e){pref[1](e.target.value);}})),

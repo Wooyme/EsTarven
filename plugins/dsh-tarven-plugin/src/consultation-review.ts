@@ -7,7 +7,7 @@ type Action = 'accept' | 'retry' | 'reject';
 interface Review {
   id: string; sessionId: string; callId: string; tool: string; gameId: string;
   version: number; status: string; output?: any; error?: string;
-  history: any[]; preference?: string; action?: Action; exposureId?: string;
+  request?: any; history: any[]; preference?: string; action?: Action; exposureId?: string;
   feedbackQueue?: any[];
 }
 /** Durable proposals; live waiters are deliberately never restored after a host restart. */
@@ -63,7 +63,7 @@ export class ConsultationReviews {
     if (input.action === 'accept' && !r.output) throw new Error('尚无有效构思');
     const runtime = this.service.runtime;
     if (input.action === 'accept') {
-      const args = { gameId: r.gameId };
+      const args = { ...r.request, gameId: r.gameId, expectedSceneRevision:r.output.expectedSceneRevision };
       if (r.tool === 'design_character') runtime.world.persistCharacterDesign(args as any, r.output);
       else if (r.tool === 'consult_scene') runtime.world.persistSceneConsultation(args as any, r.output);
       else {
@@ -93,7 +93,7 @@ export class ConsultationReviews {
   }
   async run(tool: string, input: any, generate: (a: any) => Promise<any>) {
     const r: Review = { id: crypto.randomUUID(), sessionId: input.parentSessionId, callId: input.nativeCallId, tool,
-      gameId: input.gameId, version: 1, status: 'generating', history: [] };
+      gameId: input.gameId, request: Object.fromEntries(Object.entries(input).filter(([k])=>k!=='signal')), version: 1, status: 'generating', history: [] };
     this.records.push(r); this.save();
     const signal = AbortSignal.any([input.signal, this.shutdown.signal]);
     const cancel = () => { if (['accepted', 'rejected'].includes(r.status)) return; r.status = 'cancelled'; this.save(); this.waiters.get(r.id)?.('reject'); this.waiters.delete(r.id); };

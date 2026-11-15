@@ -393,17 +393,6 @@ export function parseWorldConsultation(value: unknown): Omit<ConsultWorldOutput,
 }
 
 export function parseSceneConsultation(value: unknown): Omit<ConsultSceneOutput, 'toolCallId'> {
-  const data = readObject(value);
-  return {
-    sceneTemplate: {
-      suggestedLocation: readString(data, 'suggestedLocation'),
-      atmosphere: readString(data, 'atmosphere'),
-      sensoryDetails: readStrings(data, 'sensoryDetails'),
-      stagingDynamic: readString(data, 'stagingDynamic'),
-    },
-    candidateKeywords: readStrings(data, 'candidateKeywords'),
-    rationale: readString(data, 'rationale'),
-    hypothesisRefs: [],
-    freeformNotes: readString(data, 'freeformNotes', true),
-  };
+ const data=readObject(value);
+ return {sceneTemplate:{structure:readString(data,'structure'),atmosphere:readString(data,'atmosphere')}};
 }
