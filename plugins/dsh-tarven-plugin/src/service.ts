@@ -128,18 +128,20 @@ export class TarvenService extends TypertRemoteService {
     const files = this.runtime.world.readWorldFiles(
       game.gameId,
     );
+    const existingNames = this.runtime.world
+      .listEntityCards(game.gameId)
+      .filter((card) => card.type === 'character')
+      .map((card) => card.name);
     const out = await this.runtime.observers.designCharacter({
       ...input,
       playerId: game.playerId,
-      worldContext:
-        Object.values(files).join('\n\n') +
-        '\n## 当前设定集\n' +
-        this.runtime.world
-          .listEntityCards(game.gameId)
-          .map((card) => card.content)
-          .join('\n\n') +
-        '\n' +
+      worldContext: [
+        files['WORLD.md']?.trim(),
+        existingNames.length ? `已登场人物（避免重名）：${existingNames.join('、')}` : '',
         input.worldContext,
+      ]
+        .filter(Boolean)
+        .join('\n'),
     });
     return { ...out, characterId: input.entityId || out.toolCallId };
   }

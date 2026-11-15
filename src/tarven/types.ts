@@ -182,8 +182,6 @@ export interface DesignCharacterOutput {
     identity: string;
     appearance: string;
     personality: string;
-    relationshipDynamic: string;
-    narrativeHook: string;
   };
   candidateKeywords: string[];
   explorationKeywords: string[];

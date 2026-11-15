@@ -103,7 +103,15 @@ export class ConsultationReviews {
         signal.throwIfAborted();
         r.status = 'generating'; r.output = undefined; r.error = undefined; this.save();
         try {
-          r.output = await generate({ ...input, signal, deferPersistence: true, revisionContext: JSON.stringify(r.history) });
+          const revisionContext = r.history.length
+            ? JSON.stringify(r.history.map(h => ({
+                version: h.version,
+                action: h.action,
+                ...(h.output?.template?.suggestedName ? { suggestedName: h.output.template.suggestedName } : {}),
+                ...(h.preference ? { preference: h.preference } : {}),
+              })))
+            : undefined;
+          r.output = await generate({ ...input, signal, deferPersistence: true, revisionContext });
           signal.throwIfAborted();
           const domain = tool === 'design_character' ? 'character' : tool === 'consult_scene' ? 'scene' : 'world';
           r.exposureId = this.service.runtime.store.recordExposure({ playerId: this.service.runtime.world.getGame(r.gameId).playerId,

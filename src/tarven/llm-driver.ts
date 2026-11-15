@@ -355,8 +355,6 @@ export function parseCharacterDesign(value: unknown): Omit<DesignCharacterOutput
       identity: readString(template, 'identity'),
       appearance: readString(template, 'appearance'),
       personality: readString(template, 'personality'),
-      relationshipDynamic: readString(template, 'relationshipDynamic'),
-      narrativeHook: readString(template, 'narrativeHook'),
     },
     candidateKeywords: readStrings(data, 'candidateKeywords'),
     explorationKeywords: readStrings(data, 'explorationKeywords'),

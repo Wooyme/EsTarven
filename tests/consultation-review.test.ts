@@ -32,6 +32,7 @@ for(const tool of ['design_character','consult_scene','consult_world']) test(`${
   const pending=f.service.reviews.run(tool,f.input,async a=>{inputs.push(a);return f.service[method](a);});
   let settled=false;pending.then(()=>{settled=true;});
   await f.ready();assert.equal(settled,false);assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length,0);
+  assert.equal(inputs[0].revisionContext,undefined);
   f.decide('retry');await f.ready();assert.equal(f.state().version,2);assert.match(inputs[1].revisionContext,/retry/);
   assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length,0);
   f.decide('accept');f.decide('accept');

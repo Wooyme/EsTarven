@@ -40,8 +40,14 @@ test('character activation delegates to its native parent and returns structured
   assert.equal(spec.delivery, 'caller');
   assert.equal(spec.cwd, os.tmpdir());
   assert.match(spec.prompt[0].text, /夜晚渡口/);
+  assert.match(spec.prompt[0].text, /human > anonymized > Qwen/);
+  assert.doesNotMatch(spec.prompt[0].text, /^角色设计/m);
   assert.equal(spec.outputSchema.properties.template.properties.appearance.type, 'string');
+  assert.equal('narrativeHook' in spec.outputSchema.properties.template.properties, false);
+  assert.equal('relationshipDynamic' in spec.outputSchema.properties.template.properties, false);
   assert.equal(design.template.suggestedName, '值守员');
+  assert.equal('narrativeHook' in design.template, false);
+  assert.equal('relationshipDynamic' in design.template, false);
   assert.equal(f.disposals(), 1);
 });
 
@@ -84,10 +90,13 @@ test('parent cancellation and design timeout dispose the running child exactly o
 
 test('character preset keeps each child read-only and requires its own successful retrieval', async () => {
   let onCreated: any;
+  let sectionText = '';
   await applyCharacter({
-    plugin: async () => {}, systemPrompt: { section() {} },
+    plugin: async () => {}, systemPrompt: { section(spec: any) { sectionText = spec.text; } },
     on: (name: string, fn: any) => { if (name === 'agent/created') onCreated = fn; },
   });
+  assert.match(sectionText, /优先用 human，其次是 anonymized，最后才用 Qwen/);
+  assert.match(sectionText, /不要自己额外添加或扩写 appearance 和 personality/);
   function child() {
     let guard: any, onResult: any;
     const agent = { session: { append: (type: string, data: any) => {

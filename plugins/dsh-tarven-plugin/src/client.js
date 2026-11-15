@@ -676,13 +676,43 @@ window.__ModuleLoader__.load({
     }
 
     // Switch DSH WebUI to a fresh native chat session and optionally send an initial message
-    function openFreshNativeDshChatSession(promptTextToSend, bindGameId) {
-      return createAndOpenFreshDshSession(bindGameId).then(function (newSessionId) {
+    function openFreshNativeDshChatSession(promptTextToSend, bindGameId, chapterId, workspaceId) {
+      return createAndOpenFreshDshSession(bindGameId, chapterId, workspaceId).then(function (newSessionId) {
         if (newSessionId && bindGameId) {
           return sharedStore.refresh(bindGameId, newSessionId, false).then(function () { submitPromptInDshSession(newSessionId, promptTextToSend); return newSessionId; });
         }
         return newSessionId;
       });
+    }
+
+    // Both entry points read persisted chapters before deciding whether to create or navigate.
+    var mainlineLaunches = {};
+    function launchMainlineChapter(workspaceId, previousChapterId) {
+      if (mainlineLaunches[workspaceId]) return mainlineLaunches[workspaceId];
+      var pending = remoteCall('/workspace/state', { workspaceId: workspaceId }).then(function(state) {
+        if (!state || !state.game || !state.game.coCreation.confirmed) throw new Error('请先完成开篇共创');
+        var chapters = (state.chapters || []).filter(function(c) { return c.kind === 'mainline'; });
+        var next;
+        if (previousChapterId) {
+          var previous = chapters.find(function(c) { return c.id === previousChapterId; });
+          if (!previous || previous.status !== 'archived') throw new Error('请先确认归档当前章节');
+          next = chapters.find(function(c) { return c.number === previous.number + 1; });
+        } else {
+          // A failed session creation can leave a chapter without a session; retry that chapter.
+          next = chapters.find(function(c) { return c.status !== 'archived'; });
+          if (next && next.sessionId) throw new Error('请先结束并确认归档当前主线章节');
+        }
+        return (next ? Promise.resolve(next) : remoteCall('/chapters/create', { gameId: state.game.gameId, kind: 'mainline' }))
+          .then(function(chapter) {
+            if (chapter.sessionId) {
+              if (layoutRef) layoutRef.selectPanel(null);
+              return openStorySession({ dshSessionId: chapter.sessionId }, state.game.gameId);
+            }
+            return openFreshNativeDshChatSession('请开启本章第一幕。', state.game.gameId, chapter.id, workspaceId);
+          });
+      });
+      mainlineLaunches[workspaceId] = pending.finally(function() { delete mainlineLaunches[workspaceId]; });
+      return mainlineLaunches[workspaceId];
     }
 
     var sharedStore = {
@@ -1860,6 +1890,17 @@ window.__ModuleLoader__.load({
       }
 
       var chapter = state && state.chapter;
+      var nextMainChapter = chapter && state && (state.chapters || []).find(function(c) {
+        return c.kind === 'mainline' && c.number === chapter.number + 1;
+      });
+      function handleNextMainlineChapter() {
+        if (busy || !activeGame || !chapter) return;
+        setActionError('');
+        setBusy(true);
+        return launchMainlineChapter(activeGame.workspaceId, chapter.id).catch(function(e) {
+          setActionError(e.message || '未能开启下一主线章节，请重试。');
+        }).finally(function() { setBusy(false); });
+      }
       var isSummary = chapter && chapter.summarySessionId === currentSessionId;
       function chapterAction(route, body) {
         if (busy) return;
@@ -1919,6 +1960,9 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'tv-dock-actions' },
+            chapter && chapter.kind === 'mainline' && chapter.status === 'archived'
+              ? renderActionButton(busy ? '正在进入…' : nextMainChapter ? '进入下一个主线章节' : '开启新主线章节', handleNextMainlineChapter, 'primary', busy)
+              : null,
             chapter && chapter.status !== 'archived' ? (isSummary
               ? h('div',null,
                 renderActionButton('确认归档',function(){chapterAction('/chapters/confirm',{version:state.summary && state.summary.version});},'primary',busy || !state.summary || !state.summary.ready),
@@ -2100,7 +2144,7 @@ window.__ModuleLoader__.load({
     function reviewBody(tool, output) {
       if (!output) return null;
       var fields = tool === 'design_character' ? output.template : tool === 'consult_scene' ? output.sceneTemplate : output.proposals && output.proposals[0];
-      var names = { suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', relationshipDynamic:'人物关系', narrativeHook:'故事引子', suggestedLocation:'地点', atmosphere:'氛围', sensoryDetails:'感官细节', stagingDynamic:'人物与空间', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
+      var names = { suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', suggestedLocation:'地点', atmosphere:'氛围', sensoryDetails:'感官细节', stagingDynamic:'人物与空间', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
       return h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} }, Object.keys(names).filter(function(k) { return fields && fields[k]; }).map(function(k) {
         return h('section', {key:k}, h('strong',null,names[k]), h('p',null,Array.isArray(fields[k]) ? fields[k].join('\n') : fields[k]));
       }));
@@ -2363,17 +2407,17 @@ window.__ModuleLoader__.load({
         observe:function(){return [menuSource];},
         resolve:function(target){
           if (!workspaceGames.some(function(g){return g.workspaceId === target.workspaceId;})) return [];
-          return [{id:'mainline',label:'开启新主线章节',run:function(){launchChapter(target.workspaceId,'mainline');}},
-            {id:'episode',label:'开启新单元剧',run:function(){launchChapter(target.workspaceId,'episode');}}];
+          return [{id:'mainline',label:'开启新主线章节',failureLabel:'未能开启主线章节，请重试。',run:function(){return launchChapter(target.workspaceId,'mainline');}},
+            {id:'episode',label:'开启新单元剧',failureLabel:'未能开启单元剧，请重试。',run:function(){return launchChapter(target.workspaceId,'episode');}}];
         }});});
       function launchChapter(workspaceId,kind) {
-        remoteCall('/workspace/state',{workspaceId:workspaceId}).then(function(state){
+        var launch = kind === 'mainline' ? launchMainlineChapter(workspaceId) : remoteCall('/workspace/state',{workspaceId:workspaceId}).then(function(state){
           if (!state || !state.game.coCreation.confirmed) throw new Error('请先完成开篇共创');
           if(state.chapters.some(function(c){return c.kind===kind && c.status!=='archived';})) throw new Error('请先结束同类型的上一章');
           sharedStore.state=state;sharedStore.notify();
-          if(kind==='episode'){chapterSetupState=state;layoutRef.selectPanel('tarven-chapter-setup');return;}
-          return remoteCall('/chapters/create',{gameId:state.game.gameId,kind:kind}).then(function(c){return createAndOpenFreshDshSession(state.game.gameId,c.id,workspaceId);});
-        }).catch(function(e){showToast(e.message,'error');});
+          chapterSetupState=state;layoutRef.selectPanel('tarven-chapter-setup');
+        });
+        return launch.catch(function(e){ctx.contextMenus.notify(e.message || '开启章节失败，请重试。',false);});
       }
 
       // 1. Peer Conversation Tabs (`conversation.view`) alongside Chat (`对话`) & Trajectory (`轨迹`)

@@ -137,9 +137,7 @@ export function buildDesignCharacterPrompt(params: {
   input: DesignCharacterInput;
 }): string {
   return [
-    params.agentPrompt,
     params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
-    '---',
     '## 已知人物偏好摘要',
     params.summaryMd || '（尚未形成特定偏好，请保持自然多元）',
     '## 待验证人物假设',
@@ -151,8 +149,8 @@ export function buildDesignCharacterPrompt(params: {
     `- 已确认姓名：${params.input.confirmedName || '未指定'}；已确认事实：${params.input.knownFacts || '未指定'}，必须遵循。`,
     params.input.constraints ? `- 额外创作要求：${params.input.constraints}` : '',
     '---',
-    '输出 JSON 对象：template 内含 suggestedName、gender、identity、appearance、personality、relationshipDynamic、narrativeHook（非空字符串，gender 可为未设定或不适用）；另含 rationale、freeformNotes（字符串）、candidateKeywords、explorationKeywords、hypothesisRefs（字符串数组，引用真实假设 ID，无则空）。',
-    '请构思一位贴合当前故事背景的人物原型，包含约 70% 契合玩家已知偏好的特征（candidateKeywords）与约 30% 具有新鲜感的探索特征（explorationKeywords），并以 JSON 格式返回。',
+    '输出 JSON 对象：template 内含 suggestedName、gender、identity、appearance、personality（非空字符串，gender 可为未设定或不适用）；另含 rationale、freeformNotes（字符串）、candidateKeywords、explorationKeywords、hypothesisRefs（字符串数组，引用真实假设 ID，无则空）。',
+    '请从 Caps 选定 1 个角色文档：appearance 与 personality 必须来自同一角色，各自按 human > anonymized > Qwen 总结 的优先级取用，翻译为中文时只去除源数据中不符合当前故事世界观的部分与原名，不要自己额外添加外貌和性格描写，保持源条目的简短篇幅。',
   ]
     .filter(Boolean)
     .join('\n');

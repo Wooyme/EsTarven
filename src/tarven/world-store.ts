@@ -100,7 +100,7 @@ export class WorldStore {
     const game = this.getGame(input.gameId);
     const id = input.entityId || output.toolCallId;
     const t = { ...output.template, suggestedName: input.confirmedName || output.template.suggestedName };
-    const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n## 关系\n${t.relationshipDynamic}\n\n${t.narrativeHook}\n\n${input.knownFacts || ''}\n`;
+    const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n${input.knownFacts || ''}\n`;
     const filePath = `characters/${id}.md`;
     if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效角色 ID');
     fs.writeFileSync(path.join(this.getWorldDir(game.gameId), filePath), content);

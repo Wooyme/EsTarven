@@ -12,6 +12,9 @@ import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 // Execute the client and its effects through loading, polling and session changes.
 async function client(service: TarvenService) {
   const slots = new Map<string, any>();
+  const menus = new Map<string, any>();
+  const notifications: Array<{ message: string; success: boolean }> = [];
+  const createdIn: string[] = [];
   const hooks: any[] = [];
   const intervals = new Set<() => void>();
   const timers: Array<() => void> = [];
@@ -60,11 +63,14 @@ async function client(service: TarvenService) {
       catch (error) { return { ok: false, error: { message: (error as Error).message } }; }
     } }) },
     effect: (fn: any) => fn(),
-    contextMenus: { register: () => () => {} },
+    contextMenus: {
+      register: (spec: any) => { menus.set(spec.id, spec); return () => {}; },
+      notify: (message: string, success: boolean) => notifications.push({ message, success }),
+    },
     slots: { inject: (_name: string, fn: any) => fn(), register: (spec: any, component: any) => slots.set(spec.id, component) },
     uiConversation: { events: { register() {} } },
     layout: { selectPanel() {} },
-    sessions: { create: async () => { const id = `story-${created.length + 1}`; created.push(id); return id; } },
+    sessions: { create: async ({ workspaceId }: any) => { const id = `story-${created.length + 1}`; created.push(id); createdIn.push(workspaceId); return id; } },
     workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'workspace' }] }) } },
     uiWorkspace: { openSession: (id: string) => opened.push(id) },
   };
@@ -86,7 +92,9 @@ async function client(service: TarvenService) {
     return tree;
   }
   return {
-    requests, created, opened, submissions, render, flush,
+    requests, created, createdIn, opened, submissions, notifications, render, flush,
+    sessions: ctx.sessions,
+    menu: (workspaceId: string, id = 'mainline') => menus.get('tarven.chapters').resolve({ workspaceId }).find((item: any) => item.id === id),
     poll: async () => { intervals.forEach(fn => fn()); await flush(); },
     runTimers: () => { while (timers.length) timers.shift()!(); },
   };
@@ -182,5 +190,124 @@ test('ending a chapter displays failures in the toolbar without depending on Toa
     assert.match(JSON.stringify(tree), /未能开启章节整理/);
     assert.ok(page.requests.includes('chaptersEnd'));
     assert.deepEqual(page.opened, []);
+  } finally { f.cleanup(); }
+});
+
+async function archivedMainline(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.service.gamesConfirmCoCreation({ gameId: f.game.gameId });
+  await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'chapter-one' });
+  const chapter = f.service.chapters.list(f.game.gameId)[0];
+  return f.service.chapters.publish(f.game.gameId, chapter.id, chapter.revision, '第一章总结');
+}
+
+test('workspace menu creates, binds and opens a chapter in the clicked workspace, then sends its opening', async () => {
+  const f = await fixture();
+  try {
+    await archivedMainline(f);
+    const page = await client(f.service);
+    await page.render('unbound');
+    const workspaceId = f.runtime.world.getGame(f.game.gameId).workspaceId!;
+    await page.menu(workspaceId).run();
+    assert.deepEqual(page.createdIn, [workspaceId]);
+    assert.deepEqual(page.opened, ['story-1']);
+    const chapter = f.service.chapters.list(f.game.gameId)[1];
+    assert.equal(chapter.number, 2);
+    assert.equal(chapter.sessionId, 'story-1');
+    assert.equal(f.service.resolve('story-1').chapterId, chapter.id);
+    await page.render('story-1');
+    page.runTimers();
+    assert.deepEqual(page.submissions, [{ sessionId: 'story-1', text: '请开启本章第一幕。' }]);
+  } finally { f.cleanup(); }
+});
+
+test('workspace menu reports unfinished co-creation and unarchived chapters through native notifications', async () => {
+  const f = await fixture();
+  try {
+    const page = await client(f.service);
+    await page.render('guide');
+    const workspaceId = f.runtime.world.getGame(f.game.gameId).workspaceId!;
+    await page.menu(workspaceId).run();
+    assert.match(page.notifications[0].message, /完成开篇共创/);
+    await f.service.gamesConfirmCoCreation({ gameId: f.game.gameId });
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'chapter-one' });
+    await page.menu(workspaceId).run();
+    assert.match(page.notifications[1].message, /确认归档/);
+    assert.ok(page.notifications.every(item => !item.success));
+    assert.deepEqual(page.created, []);
+  } finally { f.cleanup(); }
+});
+
+test('archived mainline toolbar starts N+1 once even when clicked again or concurrently from the sidebar', async () => {
+  const f = await fixture();
+  try {
+    await archivedMainline(f);
+    const page = await client(f.service);
+    const next = button(await page.render('chapter-one'));
+    assert.match(JSON.stringify(next), /开启新主线章节/);
+    const workspaceId = f.runtime.world.getGame(f.game.gameId).workspaceId!;
+    await Promise.all([next.props.onClick(), next.props.onClick(), page.menu(workspaceId).run()]);
+    assert.deepEqual(page.created, ['story-1']);
+    assert.deepEqual(page.opened, ['story-1']);
+    assert.equal(f.service.chapters.list(f.game.gameId).length, 2);
+    await page.render('story-1');
+    page.runTimers();
+    assert.equal(page.submissions.length, 1);
+    const revisit = button(await page.render('chapter-one'));
+    assert.match(JSON.stringify(revisit), /进入下一个主线章节/);
+    await revisit.props.onClick();
+    assert.deepEqual(page.opened, ['story-1', 'story-1']);
+    assert.deepEqual(page.created, ['story-1']);
+    page.runTimers();
+    assert.equal(page.submissions.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('toolbar re-reads persisted N+1 and enters that exact chapter even when later mainlines and episodes exist', async () => {
+  const f = await fixture();
+  try {
+    await archivedMainline(f);
+    const page = await client(f.service);
+    const staleButton = button(await page.render('chapter-one'));
+    const second = f.service.chaptersCreate({ gameId: f.game.gameId, kind: 'mainline' });
+    await f.service.bind({ gameId: f.game.gameId, chapterId: second.id, dshSessionId: 'chapter-two' });
+    const bound = f.service.chapters.get(f.game.gameId, second.id);
+    f.service.chapters.publish(f.game.gameId, second.id, bound.revision, '第二章总结');
+    f.service.chaptersCreate({ gameId: f.game.gameId, kind: 'mainline' });
+    const episode = f.service.chapters.create(f.game.gameId, { kind: 'episode', characterIds: ['person'], locationId: 'place' }, [
+      { id: 'person', type: 'character' }, { id: 'place', type: 'location' },
+    ]);
+    await f.service.bind({ gameId: f.game.gameId, chapterId: episode.id, dshSessionId: 'episode-one' });
+    const boundEpisode = f.service.chapters.get(f.game.gameId, episode.id);
+    f.service.chapters.publish(f.game.gameId, episode.id, boundEpisode.revision, '单元剧总结');
+    await staleButton.props.onClick();
+    assert.deepEqual(page.opened, ['chapter-two']);
+    assert.deepEqual(page.created, []);
+    assert.equal(f.service.chapters.list(f.game.gameId).length, 4);
+    page.runTimers();
+    assert.deepEqual(page.submissions, []);
+    assert.equal(button(await page.render('episode-one')), undefined);
+  } finally { f.cleanup(); }
+});
+
+test('failed session creation is visible and retry attaches to the already-created N+1 chapter', async () => {
+  const f = await fixture();
+  try {
+    await archivedMainline(f);
+    const page = await client(f.service);
+    const create = page.sessions.create;
+    page.sessions.create = async () => { throw new Error('创建会话失败，请重试'); };
+    await button(await page.render('chapter-one')).props.onClick();
+    assert.match(JSON.stringify(await page.render('chapter-one')), /创建会话失败，请重试/);
+    const chapters = f.service.chapters.list(f.game.gameId);
+    assert.equal(chapters.length, 2);
+    assert.equal(chapters[1].sessionId, undefined);
+    page.sessions.create = create;
+    // The sidebar also recovers a chapter left without a session by the toolbar.
+    await page.menu(f.runtime.world.getGame(f.game.gameId).workspaceId!).run();
+    assert.equal(f.service.chapters.list(f.game.gameId).length, 2);
+    assert.equal(f.service.resolve('story-1').chapterId, chapters[1].id);
+    await page.render('story-1');
+    page.runTimers();
+    assert.equal(page.submissions.length, 1);
   } finally { f.cleanup(); }
 });

@@ -14,9 +14,9 @@ export const CHARACTER_DESIGN_SCHEMA = {
       type: 'object',
       properties: {
         suggestedName: text, gender: text, identity: text, appearance: text,
-        personality: text, relationshipDynamic: text, narrativeHook: text,
+        personality: text,
       },
-      required: ['suggestedName', 'gender', 'identity', 'appearance', 'personality', 'relationshipDynamic', 'narrativeHook'],
+      required: ['suggestedName', 'gender', 'identity', 'appearance', 'personality'],
       additionalProperties: false,
     },
     candidateKeywords: strings, explorationKeywords: strings, hypothesisRefs: strings,

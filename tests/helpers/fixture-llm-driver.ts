@@ -28,8 +28,6 @@ export class FixtureLlmDriver implements LlmDriver {
         identity: params.input.roleInStory,
         appearance: '测试人物外貌',
         personality: '测试人物性格',
-        relationshipDynamic: '测试人物关系',
-        narrativeHook: '测试人物线索',
       },
       candidateKeywords: [params.input.roleInStory],
       explorationKeywords: ['测试探索特征'],
