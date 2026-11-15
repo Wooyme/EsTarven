@@ -205,12 +205,13 @@ async function callDeepSeekCompletion(params: {
   }
 }
 
-async function callDeepSeekJson(prompt: string, timeoutMs: number): Promise<Record<string, unknown>> {
-  const raw = await callDeepSeekCompletion({ prompt, jsonMode: true, timeoutMs });
-  return readObject(JSON.parse(raw));
-}
+export type CompletionRunner = (params: { prompt: string; jsonMode?: boolean; timeoutMs?: number }, role: string) => Promise<string>;
 
 export class PromptDrivenLlmDriver implements LlmDriver {
+  constructor(private readonly complete: CompletionRunner = callDeepSeekCompletion) {}
+  private async json(prompt: string, timeoutMs: number, role: string) {
+    return readObject(JSON.parse(await this.complete({ prompt, jsonMode: true, timeoutMs }, role)));
+  }
   async analyzeFeedback(params: {
     domain: ObserverDomain;
     agentPrompt: string;
@@ -224,7 +225,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     plannedKeywords?: string[];
   }): Promise<FeedbackAnalysisResult> {
     const prompt = buildFeedbackAnalysisPrompt(params);
-    const data = await callDeepSeekJson(prompt, 12000);
+    const data = await this.json(prompt, 12000, `${params.domain}Observer`);
     return {
       actualKeywords: readStrings(data, 'actualKeywords'),
       judgment: readEnum(data, 'judgment', [
@@ -259,12 +260,12 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     input: ConsultWorldInput;
   }): Promise<Omit<ConsultWorldOutput, 'toolCallId'>> {
     const prompt = buildConsultWorldPrompt(params);
-    const data = await callDeepSeekJson(prompt, 12000);
+    const data = await this.json(prompt, 12000, 'world');
     return parseWorldConsultation(data);
   }
 
   async consultScene(params: Parameters<LlmDriver['consultScene']>[0]): Promise<Omit<ConsultSceneOutput, 'toolCallId'>> {
-    return parseSceneConsultation(await callDeepSeekJson(buildConsultScenePrompt(params), 12000));
+    return parseSceneConsultation(await this.json(buildConsultScenePrompt(params), 12000, 'scene'));
   }
 
   async runCoCreationTurn(params: {
@@ -284,7 +285,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     playerMessage?: string;
   }): Promise<CoCreationTurnResult> {
     const prompt = buildCoCreationTurnPrompt(params);
-    const data = await callDeepSeekJson(prompt, 18000);
+    const data = await this.json(prompt, 18000, 'coCreation');
     if (typeof data.readyToStart !== 'boolean') {
       throw new Error('DeepSeek 返回了无效的共创完成状态');
     }
@@ -311,7 +312,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     trailingPreferenceContext: string;
   }): Promise<string> {
     const prompt = buildActOneOpeningPrompt(params);
-    return callDeepSeekCompletion({ prompt, timeoutMs: 22000 });
+    return this.complete({ prompt, timeoutMs: 22000 }, 'story');
   }
 
   async generateNarrativeTurn(params: {
@@ -325,7 +326,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     toolOutputs: string[];
   }): Promise<string> {
     const prompt = buildStoryTurnPrompt(params);
-    return callDeepSeekCompletion({ prompt, timeoutMs: 22000 });
+    return this.complete({ prompt, timeoutMs: 22000 }, 'story');
   }
 }
 

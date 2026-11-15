@@ -2180,11 +2180,144 @@ window.__ModuleLoader__.load({
       }
     } catch (e) {}
 
+    var modelRoles = [
+      ['coCreation', '开篇共创 Agent'], ['story', '故事正文 Agent'],
+      ['archive', '章节整理 SubAgent'], ['character', '人物设计 SubAgent'],
+      ['world', '世界构思 SubAgent'], ['scene', '场景构思 SubAgent'],
+      ['characterObserver', '人物偏好分析 Agent'], ['plotObserver', '情节偏好分析 Agent'],
+      ['worldObserver', '世界偏好分析 Agent'], ['sceneObserver', '场景偏好分析 Agent'],
+      ['writingObserver', '文笔偏好分析 Agent']
+    ];
+
+    function ModelSettings(props) {
+      var scope = props.scope;
+      var snapshotState = useState(scope.getSnapshot()), snapshot = snapshotState[0];
+      var draftState = useState({}), draft = draftState[0];
+      var savingState = useState(false), saving = savingState[0];
+      var failedState = useState(false), failed = failedState[0];
+      var savedState = useState(false), saved = savedState[0];
+      var revision = useRef(undefined);
+      var catalogState = useState({ status: 'loading', value: null }), catalog = catalogState[0];
+      var openState = useState(null), openRole = openState[0];
+      var requestGeneration = useRef(0);
+      async function loadCatalog() {
+        var generation = ++requestGeneration.current;
+        catalogState[1](function (previous) { return { status: 'loading', value: previous.value }; });
+        try {
+          var response = await props.loadCatalog();
+          if (generation !== requestGeneration.current) return;
+          if (!response.ok) throw new Error('模型列表读取失败');
+          catalogState[1]({ status: 'ready', value: response.value });
+        } catch (error) {
+          if (generation === requestGeneration.current) catalogState[1](function (previous) { return { status: 'error', value: previous.value }; });
+        }
+      }
+      useEffect(function () { void loadCatalog(); return function () { requestGeneration.current++; }; }, [props.loadCatalog]);
+      useEffect(function () { return scope.subscribe(function () { snapshotState[1](scope.getSnapshot()); }); }, [scope]);
+      function choose(role, selection) {
+        if (revision.current === undefined) revision.current = snapshot.revision;
+        draftState[1](function (previous) { return Object.assign({}, previous, {
+          [role + '.provider']: selection ? selection.provider : '',
+          [role + '.model']: selection ? selection.model : ''
+        }); });
+        failedState[1](false); savedState[1](false); openState[1](null);
+      }
+      async function save() {
+        if (saving || !snapshot.writable || !Object.keys(draft).length) return;
+        savingState[1](true); failedState[1](false); savedState[1](false);
+        try {
+          var ops = Object.keys(draft).map(function (key) {
+            var parts = key.split('.'), value = draft[key].trim();
+            return value ? { op: 'set', path: ['models'].concat(parts), value: value }
+              : { op: 'unset', path: ['models'].concat(parts) };
+          });
+          var accepted = await scope.mutate(ops, revision.current);
+          if (accepted) { draftState[1]({}); revision.current = undefined; savedState[1](true); }
+          else failedState[1](true);
+        } catch (error) { failedState[1](true); }
+        finally { savingState[1](false); }
+      }
+      var models = snapshot.value && snapshot.value.models || {};
+      return h(Primitives.SettingsForm, {
+        labels: { unavailable: snapshot.status === 'loading' ? '正在加载模型配置…' : '模型配置暂不可用，请确认 Tarven 插件已启用。',
+          readOnly: '当前配置只读。', saveFailed: '保存失败，配置可能已被其他页面修改。请重新打开本页后重试。', save: '保存模型配置', saving: '正在保存…' },
+        state: { available: snapshot.status === 'ready', writable: snapshot.writable,
+          dirty: Object.keys(draft).length > 0, invalid: !snapshot.writable, saving: saving, failed: failed },
+        onSave: save, onDiscard: function () {}
+      }, h('p', { style: { color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.65 } },
+        '从已配置供应商的模型列表中，为每个角色选择模型。沿用默认时，共创与正文使用当前会话模型，SubAgent 使用父会话模型，偏好分析使用 DSH 默认模型。保存后从下一轮对话或下次调用生效。'),
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+        h(Primitives.Button, { variant: 'outline', size: 'sm', disabled: catalog.status === 'loading', onClick: loadCatalog }, catalog.status === 'loading' ? '正在读取模型…' : '刷新模型列表'),
+        catalog.status === 'error' ? h('span', { role: 'alert' }, '模型列表加载失败，请重试。') : null,
+        catalog.status === 'ready' && !catalog.value.groups.length ? h('span', { role: 'status' }, '暂无可用模型，请先在 DSH 中配置供应商。') : null),
+      catalog.value && catalog.value.failures && catalog.value.failures.length ? h('p', { role: 'status' },
+        '以下供应商的模型暂时无法读取：' + catalog.value.failures.map(function (failure) { return failure.name; }).join('、') + '。其他供应商仍可选择。') : null,
+      modelRoles.map(function (role) {
+        var stored = models[role[0]] || {};
+        var pending = Object.prototype.hasOwnProperty.call(draft, role[0] + '.provider');
+        var route = pending ? { provider: draft[role[0] + '.provider'], model: draft[role[0] + '.model'] } : stored;
+        var inherited = !route.provider && !route.model;
+        var defaults = catalog.value && catalog.value.default || {};
+        var provider = route.provider || defaults.provider, model = route.model || defaults.model;
+        var groups = catalog.value && catalog.value.groups || [];
+        var group = groups.find(function (entry) { return entry.id === provider; });
+        var available = group && group.models.find(function (entry) { return entry.id === model; });
+        var caption = inherited ? '沿用默认' : available ? group.name + ' / ' + available.name
+          : (route.provider ? route.provider + ' / ' : '') + (route.model || '沿用模型') + (catalog.status === 'ready' ? '（当前不可用）' : '');
+        var items = [{ id: 'inherit', label: '沿用默认' }];
+        groups.forEach(function (entry) {
+          items.push({ type: 'label', id: 'provider-' + entry.id, text: entry.name });
+          entry.models.forEach(function (candidate) {
+            items.push({ id: JSON.stringify([entry.id, candidate.id]), label: candidate.name });
+          });
+        });
+        return h('section', { key: role[0], style: { display: 'grid', gap: 10, padding: '16px 0', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+          h('h3', { id: 'tarven-model-label-' + role[0], style: { margin: 0, fontSize: 'var(--dsw-font-size-title-sm, 15px)' } }, role[1]),
+          h(Primitives.Menu, {
+            open: openRole === role[0], portal: true, minWidthFromAnchor: true,
+            items: items, selectedId: inherited ? 'inherit' : JSON.stringify([provider, model]),
+            onClose: function () { openState[1](null); },
+            onSelect: function (id) {
+              if (id === 'inherit') { choose(role[0], null); return; }
+              groups.some(function (entry) { return entry.models.some(function (candidate) {
+                if (id !== JSON.stringify([entry.id, candidate.id])) return false;
+                choose(role[0], { provider: entry.id, model: candidate.id }); return true;
+              }); });
+            },
+            anchor: h(Primitives.Button, {
+              id: 'tarven-model-' + role[0], variant: 'outline',
+              'aria-labelledby': 'tarven-model-label-' + role[0] + ' tarven-model-' + role[0],
+              'aria-haspopup': 'menu', 'aria-expanded': openRole === role[0],
+              disabled: !snapshot.writable || saving,
+              onClick: function () { openState[1](openRole === role[0] ? null : role[0]); },
+              style: { maxWidth: '100%', justifyContent: 'space-between' }
+            }, caption, h(Primitives.IconChevronDownOutlineRegular, { size: 16 }))
+          }));
+      }), saved ? h('p', { role: 'status' }, '模型配置已保存。') : null);
+    }
+
+    function installModelSettings(ctx) {
+      if (!ctx.configForms) return;
+      var scope = ctx.configForms.get('dsh-tarven-plugin');
+      var loadCatalog = function () { return ctx.remote.session.modelCatalog(); };
+      var component = function (props) {
+        if (props.view === 'summary') return '分别配置共创、故事、构思、整理与偏好分析使用的模型。';
+        return h(ModelSettings, { scope: scope, loadCatalog: loadCatalog });
+      };
+      registerSlotCompat(ctx, 'plugins.bundle.config', {
+        name: 'plugins.bundle.config', key: 'dsh-tarven-plugin'
+      }, component);
+      registerSlotCompat(ctx, 'plugins.row.config', {
+        name: 'plugins.row.config', key: 'dsh-tarven-plugin#dsh-tarven-plugin'
+      }, component);
+    }
+
     async function apply(ctx) {
       await ctx.remote.$mount(require('dsh-tarven-plugin/remote').default);
       // A mounted Remote namespace is a separate Cordis dependency.
       // Capturing ctx.remote from the outer scope does not grant access to it.
       await ctx.inject(['remote.tarven'], applyUi);
+      await ctx.inject(['configForms', 'remote.session'], installModelSettings);
     }
 
     function applyUi(ctx) {

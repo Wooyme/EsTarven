@@ -27,8 +27,8 @@ export const CHARACTER_DESIGN_SCHEMA = {
 } satisfies ObjectJsonSchema;
 
 /** Character-specific retrieval context; lifecycle is shared with other consultations. */
-export function createCharacterDesignRunner(ctx: any, directory: string, timeoutMs = 180000): CharacterDesignRunner {
-  const run = createManagedTaskRunner(ctx, timeoutMs);
+export function createCharacterDesignRunner(ctx: any, directory: string, timeoutMs = 180000, config?: any): CharacterDesignRunner {
+  const run = createManagedTaskRunner(ctx, timeoutMs, config);
   return async params => {
     fs.accessSync(directory, fs.constants.R_OK);
     if (!fs.statSync(directory).isDirectory()) throw new Error('人物资料库路径必须是目录');

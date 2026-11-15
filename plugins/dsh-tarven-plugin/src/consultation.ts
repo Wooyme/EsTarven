@@ -30,8 +30,8 @@ export const SCENE_SCHEMA = {
   additionalProperties: false,
 } satisfies ObjectJsonSchema;
 
-export function createConsultationRunners(ctx: any, timeoutMs = 180000): ConsultationRunners {
-  const run = createManagedTaskRunner(ctx, timeoutMs);
+export function createConsultationRunners(ctx: any, timeoutMs = 180000, config?: any): ConsultationRunners {
+  const run = createManagedTaskRunner(ctx, timeoutMs, config);
   return {
     async consultWorld(params) {
       return parseWorldConsultation(await run({

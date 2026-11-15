@@ -236,6 +236,9 @@ importers:
       '@deepseek-ai/dsh-typert-registry':
         specifier: link:../../../deepseek-harness/packages/typert/registry
         version: link:../../../deepseek-harness/packages/typert/registry
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../deepseek-harness/vendor/schemastery
+        version: link:../../../deepseek-harness/vendor/schemastery
       zod:
         specifier: 4.6.6
         version: 4.6.6

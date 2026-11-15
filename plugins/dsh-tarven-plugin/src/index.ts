@@ -1,3 +1,6 @@
+import { Config, installAgentModels, createDshCompletion } from './models';
+export { Config };
+import { PromptDrivenLlmDriver } from '../../../src/tarven/llm-driver.ts';
 import { installChapterSessions, chapterMessageSource } from './chapter-session';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
@@ -15,19 +18,23 @@ export const inject = [
   'subagents',
   'sessionPersistence',
   'sessions',
+  'llm',
+  'agentDefaultModel',
 ];
 export async function apply(ctx: any, config: any) {
   await ctx.workspaceRegistry.initializeDefault(
     async () => config.workspaceDirectory,
   );
   const runtime = new TarvenRuntime(config.workspaceDirectory, {
-    characterDesignRunner: createCharacterDesignRunner(ctx, config.personaCapsDirectory),
-    consultationRunners: createConsultationRunners(ctx),
+    llmDriver: new PromptDrivenLlmDriver(createDshCompletion(ctx, config)),
+    characterDesignRunner: createCharacterDesignRunner(ctx, config.personaCapsDirectory, 180000, config),
+    consultationRunners: createConsultationRunners(ctx, 180000, config),
   });
   await runtime.ensureDefaultDemoGameSeeded();
   const service = new TarvenService(ctx, runtime);
   ctx.on('dispose', () => service.reviews.dispose());
-  installChapterSessions(ctx, service);
+  installChapterSessions(ctx, service, config);
+  installAgentModels(ctx, service, config);
   ctx.typert.register({
     package: 'dsh-tarven-plugin',
     face: 'host',

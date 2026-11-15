@@ -1,3 +1,4 @@
+import { modelRoute } from './models';
 import crypto from 'node:crypto';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 
@@ -17,7 +18,7 @@ export function effectiveDialogue(session: any) {
     ((e.type === 'user/message' && e.data.source.kind === 'user') || e.type === 'assistant/message'));
 }
 const textOf = (content: any[]) => (content || []).filter(c => c.type === 'text').map(c => c.text).join('\n');
-export function installChapterSessions(ctx: any, service: TarvenService) {
+export function installChapterSessions(ctx: any, service: TarvenService, config?: any) {
   const events = async (id: string) => {
     const live = ctx.agents.get(id)?.session;
     if (live) return live.snapshotEvents();
@@ -121,7 +122,7 @@ export function installChapterSessions(ctx: any, service: TarvenService) {
       let child;
       try { child = await ctx.subagents.startActivation({ provider: 'spawn', parent: agent, childId,
         name: 'summary-' + crypto.randomUUID().slice(0, 8), label: '整理章节：' + chapter.title,
-        agentPreset: 'tarven-archive', delivery: 'caller', signal,
+        agentPreset: 'tarven-archive', agentOptions: config ? modelRoute(config, 'archive', agent.model.current()) : undefined, delivery: 'caller', signal,
         prompt: [{ type: 'text', text: '请分页读取本章全部有效记录，整理章节总结，并与玩家对话调整。只有玩家点击确认归档才发布。' }] });
       } catch (error) { service.chapters.update(binding.gameId, chapter.id, c => { delete c.summarySessionId; }); throw error; }
       if (chapter.draft) {

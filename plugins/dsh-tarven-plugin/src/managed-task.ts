@@ -1,3 +1,4 @@
+import { modelRoute, type ModelRole } from './models';
 import crypto from 'node:crypto';
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools';
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent';
@@ -14,7 +15,7 @@ interface ManagedTask {
 }
 
 /** One lifecycle for native Story consultations; all children retain durable history. */
-export function createManagedTaskRunner(ctx: any, timeoutMs = 180000) {
+export function createManagedTaskRunner(ctx: any, timeoutMs = 180000, config?: any) {
   const active = new Set<SubagentActivation>();
   ctx.on('dispose', async () => { await Promise.all([...active].map(child => child.dispose())); });
   return async (task: ManagedTask): Promise<unknown> => {
@@ -40,6 +41,7 @@ export function createManagedTaskRunner(ctx: any, timeoutMs = 180000) {
         label: task.label,
         cwd: task.cwd,
         agentPreset: task.preset,
+        agentOptions: config ? modelRoute(config, task.namePrefix as ModelRole, parent.model.current()) : undefined,
         prompt: [{ type: 'text', text: task.prompt }],
         outputSchema: task.schema,
         delivery: 'caller',
