@@ -1,0 +1,85 @@
+- insert:
+    - id: tarven-archive-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-archive
+        name: 整理章节
+        plugins:
+          - id: tarven-archive-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: archive
+    - id: tarven-character-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-character
+        name: 角色设计
+        description: 根据故事情境与阅读偏好检索灵感并设计原创人物
+        plugins:
+          - id: tarven-character-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: character
+    - id: tarven-scene-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-scene
+        name: 场景构思
+        description: 依据空间状态与场景偏好构思空间结构、氛围与归属
+        plugins:
+          - id: tarven-scene-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: scene
+    - id: tarven-character-observer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-character-observer
+        name: 阅读偏好分析
+        plugins:
+          - id: tarven-character-observer-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: characterObserver
+    - id: tarven-plot-observer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-plot-observer
+        name: 阅读偏好分析
+        plugins:
+          - id: tarven-plot-observer-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: plotObserver
+    - id: tarven-world-observer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-world-observer
+        name: 阅读偏好分析
+        plugins:
+          - id: tarven-world-observer-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: worldObserver
+    - id: tarven-scene-observer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-scene-observer
+        name: 阅读偏好分析
+        plugins:
+          - id: tarven-scene-observer-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: sceneObserver
+    - id: tarven-writing-observer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-writing-observer
+        name: 阅读偏好分析
+        plugins:
+          - id: tarven-writing-observer-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: writingObserver
+    - id: dsh-tarven-plugin
+      name: dsh-tarven-plugin

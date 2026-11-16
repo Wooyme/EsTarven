@@ -1,0 +1,843 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import {
+  BUILTIN_WORKSPACE_TOOL_NAMES,
+  type ConsultationReviewGatePort,
+  type ObserverCoordinatorPort,
+  type SessionBinding,
+  type TarvenHostRuntime,
+} from '../src/agents/base.ts';
+import {
+  ArchiveAgent,
+  CoCreationAgent,
+  StoryAgent,
+  effectiveAssistantMessageIds,
+  effectiveDialogueEvents,
+  extractChapterTranscript,
+} from '../src/agents/story/index.ts';
+import { GameWorkspace, writeFileAtomic, type ObservationEnvelope } from '../src/agents/workspace.ts';
+import type { ConsultationReviewRow } from '../src/ui/remote.ts';
+
+interface MockAgentRecord {
+  id: string;
+  status: 'idle' | 'running';
+  cwd?: string;
+  deniedTools: string[];
+  guards: ((exec: any) => string | undefined)[];
+  preStepListeners: ((payload: any, next: () => Promise<any>) => Promise<any>)[];
+  turnStoppingListeners: ((payload: any) => Promise<void> | void)[];
+  steeredMessages: any[];
+  sentMessages: { message: any; target: string; wakeup: boolean }[];
+  events: any[];
+  surfaceNodes: number[];
+  session: any;
+  ctx: any;
+  model: { current: () => { provider: string; model: string } };
+  runMaintenance: <T>(fn: (signal: AbortSignal) => Promise<T>) => Promise<T>;
+  steer: (msg: any) => void;
+  send: (msg: any, target: string, wakeup: boolean) => void;
+  followup: (msg: any) => void;
+  cancel: () => void;
+}
+
+function createMockHarness(rootDir: string) {
+  const workspace = new GameWorkspace(rootDir);
+  const globalTools = new Map<string, ToolDefinition>();
+  for (const name of [...BUILTIN_WORKSPACE_TOOL_NAMES, 'glob', 'grep', 'web_search', 'todo_write']) {
+    globalTools.set(name, {
+      name,
+      description: `builtin ${name}`,
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_a: unknown, v: string) => [{ type: 'text', text: v }] },
+      execute: async () => 'ok',
+    } as ToolDefinition);
+  }
+
+  const agentsMap = new Map<string, MockAgentRecord>();
+  const sessionEventListeners: ((session: any, event: any) => void)[] = [];
+  const interruptedSubagents: string[] = [];
+  const subagentStarts: any[] = [];
+  const processedFeedbacks: ObservationEnvelope[] = [];
+  const characterReviewCalls: any[] = [];
+  const sceneReviewCalls: any[] = [];
+
+  function makeAgent(sessionId: string, initialCwd?: string): MockAgentRecord {
+    const record: MockAgentRecord = {
+      id: sessionId,
+      status: 'idle',
+      cwd: initialCwd,
+      deniedTools: [],
+      guards: [],
+      preStepListeners: [],
+      turnStoppingListeners: [],
+      steeredMessages: [],
+      sentMessages: [],
+      events: [],
+      surfaceNodes: [],
+      model: { current: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }) },
+      session: null as any,
+      ctx: null as any,
+      async runMaintenance<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+        return fn(new AbortController().signal);
+      },
+      steer(msg: any) {
+        record.steeredMessages.push(msg);
+      },
+      send(message: any, target: string, wakeup: boolean) {
+        record.sentMessages.push({ message, target, wakeup });
+        record.session.append('user/message', message, { surfaceOp: 'append' });
+      },
+      followup(message: any) {
+        record.sentMessages.push({ message, target: 'next-turn', wakeup: true });
+        record.session.append('user/message', message, { surfaceOp: 'append' });
+      },
+      cancel() {
+        record.status = 'idle';
+      },
+    };
+
+    record.session = {
+      id: sessionId,
+      header: { cwd: initialCwd },
+      surface: {
+        get nodes() {
+          return record.surfaceNodes;
+        },
+      },
+      snapshotEvents: () => [...record.events],
+      append(type: string, data: any, meta: any = {}) {
+        const seq = record.events.length;
+        const evt = {
+          seq,
+          type,
+          data,
+          surfaceOp: meta.surfaceOp,
+          sourceEventSeqs: meta.sourceEventSeqs,
+        };
+        record.events.push(evt);
+        if (meta.surfaceOp === 'append') {
+          record.surfaceNodes.push(seq);
+        } else if (meta.surfaceOp?.op === 'replace') {
+          const sIdx = record.surfaceNodes.indexOf(meta.surfaceOp.startSeq);
+          const eIdx = record.surfaceNodes.indexOf(meta.surfaceOp.endSeq);
+          if (sIdx >= 0 && eIdx >= sIdx) {
+            record.surfaceNodes.splice(sIdx, eIdx - sIdx + 1, seq);
+          }
+        }
+        for (const listener of sessionEventListeners) {
+          listener(record.session, evt);
+        }
+        return evt;
+      },
+    };
+
+    record.ctx = {
+      tools: {
+        restrict(filter: { deny?: string[]; allow?: string[] }) {
+          const denied = filter.deny ?? [];
+          record.deniedTools.push(...denied);
+          return () => {
+            record.deniedTools = record.deniedTools.filter((n) => !denied.includes(n));
+          };
+        },
+        guard(fn: (exec: any) => string | undefined) {
+          record.guards.push(fn);
+          return () => {};
+        },
+      },
+      on(event: string, fn: any) {
+        if (event === 'agent/pre-step') record.preStepListeners.push(fn);
+        if (event === 'agent/turn-stopping') record.turnStoppingListeners.push(fn);
+        return () => {};
+      },
+    };
+
+    agentsMap.set(sessionId, record);
+    return record;
+  }
+
+  const ctx: any = {
+    tools: {
+      definitions(agent?: MockAgentRecord) {
+        const denied = new Set(agent?.deniedTools ?? []);
+        return [...globalTools.values()].filter((d) => !denied.has(d.name));
+      },
+      register(def: ToolDefinition) {
+        globalTools.set(def.name, def);
+        return () => globalTools.delete(def.name);
+      },
+    },
+    workingDirectory: {
+      async set(agent: MockAgentRecord, cwd: string) {
+        agent.cwd = cwd;
+      },
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+    },
+    agents: {
+      get: (id: string) => agentsMap.get(id),
+      async create(opts: { sessionId: string; meta?: { cwd?: string } }) {
+        const agent = makeAgent(opts.sessionId, opts.meta?.cwd);
+        return {
+          agent,
+          dispose: async () => {
+            agentsMap.delete(opts.sessionId);
+          },
+        };
+      },
+    },
+    subagents: {
+      async startActivation(spec: any) {
+        subagentStarts.push(spec);
+        const child = makeAgent(spec.childId ?? `sub-${subagentStarts.length}`, spec.cwd);
+        return {
+          childId: child.id,
+          result: Promise.resolve({ stopReason: 'completed' }),
+          dispose: async () => {},
+        };
+      },
+      interrupt(targetId: string) {
+        interruptedSubagents.push(targetId);
+      },
+    },
+    on(event: string, fn: any) {
+      if (event === 'session/event') sessionEventListeners.push(fn);
+      return () => {};
+    },
+    async parallel() {},
+  };
+
+  const observers: ObserverCoordinatorPort = {
+    async processFeedback(feedback) {
+      processedFeedbacks.push(feedback);
+      if (feedback.domain !== 'shared') {
+        writeFileAtomic(
+          path.join(workspace.observerDir(feedback.gameId, feedback.domain), 'SUMMARY.md'),
+          `# 当前偏好摘要\n\n- 已结合反馈（${String(feedback.payload.freeText ?? '')}）更新${feedback.domain}偏好\n`,
+        );
+      }
+      return { updatedSummary: true, nativeSessionId: 'obs-1' };
+    },
+    enqueueFeedback(feedback) {
+      processedFeedbacks.push(feedback);
+      return { accepted: true, feedbackEventId: feedback.eventId };
+    },
+    async withStablePlayer(_gameId, fn) {
+      return await fn();
+    },
+    buildTrailingPreferenceContext(gameId) {
+      const plotSummary = workspace.readObserverDocs(gameId, 'plot').summaryMd.trim();
+      const writingSummary = workspace.readObserverDocs(gameId, 'writing').summaryMd.trim();
+      return `近期阅读偏好提示：\n${plotSummary}\n${writingSummary}`;
+    },
+    getFailures() {
+      return [];
+    },
+    dispose() {},
+  };
+
+  const reviews: ConsultationReviewGatePort = {
+    async runCharacterReview(params) {
+      characterReviewCalls.push(params);
+      return { reviewStatus: 'accepted', characterId: 'char-mock', name: '新角色' };
+    },
+    async runSceneReview(params) {
+      sceneReviewCalls.push(params);
+      return { reviewStatus: 'accepted', sceneId: 'scene-mock', name: params.name };
+    },
+    state(): ConsultationReviewRow[] {
+      return [];
+    },
+    async decide(): Promise<ConsultationReviewRow> {
+      throw new Error('not called');
+    },
+    dispose() {},
+  };
+
+  let hostRuntime!: TarvenHostRuntime;
+  const coCreationAgent = new CoCreationAgent(() => hostRuntime);
+  const storyAgent = new StoryAgent(() => hostRuntime);
+  const archiveAgent = new ArchiveAgent(() => hostRuntime);
+
+  for (const def of [...coCreationAgent.extraTools(ctx), ...storyAgent.extraTools(ctx)]) {
+    globalTools.set(def.name, def);
+  }
+
+  function tryResolveSession(sessionId: string): SessionBinding | undefined {
+    for (const summary of workspace.listGames()) {
+      const game = workspace.getGame(summary.gameId);
+      if (game.coCreationSessionId === sessionId) {
+        return { gameId: game.gameId, phase: 'co_creation' };
+      }
+      for (const ch of workspace.listChapters(game.gameId)) {
+        if (ch.summarySessionId === sessionId) {
+          return { gameId: game.gameId, chapterId: ch.id, phase: 'playing', isSummarySession: true };
+        }
+        if (ch.sessionId === sessionId) {
+          return { gameId: game.gameId, chapterId: ch.id, phase: 'playing' };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  hostRuntime = {
+    ctx,
+    config: {
+      observerTimeoutMs: 600_000,
+      workspaceDirectory: rootDir,
+      personaCapsDirectory: path.join(rootDir, 'caps'),
+      models: { get: () => ({}) },
+    },
+    workspace,
+    observers,
+    reviews,
+    tryResolveSession,
+    resolveSession(sessionId: string) {
+      const found = tryResolveSession(sessionId);
+      if (!found) throw new Error(`会话未绑定篇章：${sessionId}`);
+      return found;
+    },
+    getAgentByRole(role) {
+      if (role === 'coCreation') return coCreationAgent;
+      if (role === 'story') return storyAgent;
+      if (role === 'archive') return archiveAgent;
+      throw new Error(`Unexpected role in story test: ${role}`);
+    },
+  };
+
+  return {
+    workspace,
+    ctx,
+    globalTools,
+    agentsMap,
+    makeAgent,
+    processedFeedbacks,
+    characterReviewCalls,
+    sceneReviewCalls,
+    subagentStarts,
+    interruptedSubagents,
+    coCreationAgent,
+    storyAgent,
+    archiveAgent,
+  };
+}
+
+test('CoCreationAgent uses world/ cwd with built-in file tools and exposes ONLY complete_co_creation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g-co', title: '未命名篇章' });
+
+    assert.equal(h.coCreationAgent.role, 'coCreation');
+    assert.equal(h.coCreationAgent.useBuiltinWorkspaceTools, true);
+    assert.equal(h.coCreationAgent.sandboxMode, 'workspace-write');
+
+    const extraTools = h.coCreationAgent.extraTools(h.ctx);
+    assert.deepEqual(extraTools.map((t) => t.name), ['complete_co_creation']);
+
+    const prompt = h.coCreationAgent.buildSystemPrompt();
+    assert.doesNotMatch(prompt, /save_co_creation_draft/);
+    assert.match(prompt, /WORLD\.md/);
+    assert.match(prompt, /PROTAGONIST\.md/);
+    assert.match(prompt, /不做长线规划与伏笔/);
+
+    const { sessionId } = await h.coCreationAgent.createCoCreationSession({ gameId: 'g-co' });
+    const reused = await h.coCreationAgent.createCoCreationSession({ gameId: 'g-co' });
+    assert.equal(reused.sessionId, sessionId);
+
+    const agent = h.agentsMap.get(sessionId)!;
+    assert.equal(agent.cwd, h.workspace.worldDir('g-co'));
+    const visibleToolNames = h.ctx.tools.definitions(agent).map((d: ToolDefinition) => d.name);
+    for (const builtin of BUILTIN_WORKSPACE_TOOL_NAMES) {
+      assert.equal(visibleToolNames.includes(builtin), true, `expected ${builtin} visible`);
+    }
+    assert.equal(visibleToolNames.includes('complete_co_creation'), true);
+    assert.equal(visibleToolNames.includes('design_character'), false);
+    assert.equal(visibleToolNames.includes('web_search'), false);
+
+    // Rejects complete_co_creation before player name & world are written
+    const completeTool = extraTools[0];
+    await assert.rejects(
+      () => completeTool.execute({} as never, { agent } as any),
+      /确认世界背景、玩家姓名/,
+    );
+
+    // Agent writes Markdown files directly in world/ cwd
+    writeFileAtomic(path.join(h.workspace.worldDir('g-co'), 'WORLD.md'), '# 海角书屋\n\n临海小镇的慢节奏日常。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-co'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 苏砚\n---\n\n# 苏砚\n\n经营旧书屋的青年。\n',
+    );
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-co'), 'OPENING.md'),
+      '# 开篇情境\n\n雨后初晴，苏砚正在擦拭橱窗。\n',
+    );
+
+    const rawOut = await completeTool.execute({} as never, { agent } as any);
+    const parsedOut = JSON.parse(String(rawOut));
+    assert.equal(parsedOut.ok, true);
+    assert.equal(parsedOut.phase, 'playing');
+    assert.equal(h.workspace.getGame('g-co').coCreationConfirmed, true);
+    assert.equal(h.workspace.listChapters('g-co').length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('StoryAgent denies bash/file tools, omits Root/Owner & foreshadowing framing, and enforces mainline vs episode tool rules', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g1' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'WORLD.md'), '# 晴川镇\n\n河谷集镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g1'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 沈舟\n---\n\n渡口摆渡人。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n清晨薄雾笼罩渡口。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g1');
+
+    // Seed a character and two scenes
+    h.workspace.writeCharacterProposal('g1', 'rev-c1', {
+      name: '温宁',
+      gender: '女',
+      identity: '渡口茶摊摊主',
+      appearance: '青布围裙，束发利落',
+      personality: '爽朗健谈',
+      affiliations: [],
+      content: '',
+      candidateKeywords: [],
+      explorationKeywords: [],
+      rationale: '日常人物',
+    });
+    const charCard = h.workspace.promoteCharacterProposal('g1', 'rev-c1', { charId: 'char-wen' });
+
+    h.workspace.writeSceneProposal('g1', 'rev-s1', {
+      name: '渡口茶摊',
+      spaceType: '摊铺',
+      parentSceneId: null,
+      structure: '竹棚支起的临河茶摊。',
+      atmosphere: '茶香与河风交织。',
+      ownerId: charCard.id,
+    });
+    h.workspace.promoteSceneProposal('g1', 'rev-s1', {
+      chapterId: chapter.id,
+      sceneId: 'scene-tea',
+      operationSeq: 0,
+    });
+
+    h.workspace.writeSceneProposal('g1', 'rev-s2', {
+      name: '河岸石阶',
+      spaceType: '户外',
+      parentSceneId: null,
+      structure: '通往渡船的青石台阶。',
+      atmosphere: '水声潺潺。',
+      ownerId: 'protagonist',
+    });
+    h.workspace.promoteSceneProposal('g1', 'rev-s2', {
+      chapterId: chapter.id,
+      sceneId: 'scene-steps',
+      operationSeq: 0,
+    });
+
+    // Verify StoryAgent tool boundary (Decision A2)
+    assert.equal(h.storyAgent.useBuiltinWorkspaceTools, false);
+    assert.equal(h.storyAgent.sandboxMode, 'read-only');
+
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g1',
+      chapterId: chapter.id,
+    });
+    const agent = h.agentsMap.get(sessionId)!;
+    const visibleNames = h.ctx.tools.definitions(agent).map((d: ToolDefinition) => d.name);
+    for (const forbidden of [...BUILTIN_WORKSPACE_TOOL_NAMES, 'glob', 'grep', 'web_search', 'complete_co_creation']) {
+      assert.equal(visibleNames.includes(forbidden), false, `StoryAgent must NOT see ${forbidden}`);
+    }
+    assert.deepEqual(visibleNames.sort(), [
+      'consult_scene',
+      'design_character',
+      'enter_scene',
+      'list_chapter_archives',
+      'read_chapter_archive',
+      'read_chapter_source',
+      'read_entity',
+      'read_event_logs',
+      'read_subject',
+    ]);
+
+    // Verify Board #9 & REIMPLEMENT #3: zero Root/Owner/群体意志/神秘意志 ontology in prompt, context, and tool descriptions
+    const sysPrompt = h.storyAgent.buildSystemPrompt();
+    const runtimeCtx = h.storyAgent.buildRuntimeContext({ gameId: 'g1', chapterId: chapter.id });
+    const toolDescs = h.storyAgent
+      .extraTools(h.ctx)
+      .map((t) => `${t.name}: ${t.description} ${JSON.stringify(t.parameters)}`)
+      .join('\n');
+
+    for (const text of [sysPrompt, runtimeCtx, toolDescs]) {
+      assert.doesNotMatch(text, /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体/i);
+    }
+
+    // Verify pre-step injects chapter opening on first step and clears `chapter.opening` once committed
+    assert.equal(agent.preStepListeners.length, 1);
+    const userFirst = createUserMessage({
+      content: [{ type: 'text', text: '请开启第一幕。' }],
+      source: { kind: 'user' } as any,
+    });
+    const preStepDecision = await agent.preStepListeners[0](
+      { agent, messages: [userFirst], turn: 1, step: 1 },
+      async () => ({ kind: 'enter', messages: [userFirst] }),
+    );
+    assert.equal(preStepDecision.kind, 'enter');
+    assert.equal(preStepDecision.messages.length, 2);
+    assert.match(preStepDecision.messages[0].content[0].text, /清晨薄雾笼罩渡口/);
+    agent.session.append('user/message', preStepDecision.messages[0], { surfaceOp: 'append' });
+    assert.equal(h.workspace.readChapter('g1', chapter.id).opening, undefined);
+
+    // Verify mainline tools work (`design_character`, `consult_scene`, `enter_scene`, `read_entity`, `read_subject`)
+    const storyTools = new Map(h.storyAgent.extraTools(h.ctx).map((t) => [t.name, t]));
+    await storyTools.get('design_character')!.execute(
+      { worldContext: '渡口来客', roleInStory: '旅人' } as any,
+      { agent, callId: 'c-1', signal: new AbortController().signal } as any,
+    );
+    assert.equal(h.characterReviewCalls.length, 1);
+
+    await storyTools.get('consult_scene')!.execute(
+      { name: '渡船船舱', spaceType: '船只' } as any,
+      { agent, callId: 'c-2', signal: new AbortController().signal } as any,
+    );
+    assert.equal(h.sceneReviewCalls.length, 1);
+
+    const entityJson = String(
+      await storyTools.get('read_entity')!.execute({ entityId: 'scene-tea' } as any, { agent } as any),
+    );
+    assert.doesNotMatch(entityJson, /ownerId/);
+
+    // Verify parallel Episode (`单元剧`) strict boundaries
+    const ep = h.workspace.createChapter('g1', {
+      kind: 'episode',
+      characterIds: ['char-wen'],
+      locationId: 'scene-tea',
+      opening: '午后茶歇。',
+    });
+    const { sessionId: epSessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g1',
+      chapterId: ep.id,
+    });
+    const epAgent = h.agentsMap.get(epSessionId)!;
+
+    await assert.rejects(
+      () =>
+        storyTools.get('design_character')!.execute(
+          { worldContext: '茶摊', roleInStory: '新客' } as any,
+          { agent: epAgent } as any,
+        ),
+      /单元剧仅限开章所选人物登场/,
+    );
+    await assert.rejects(
+      () =>
+        storyTools.get('consult_scene')!.execute(
+          { name: '后院', spaceType: '庭院' } as any,
+          { agent: epAgent } as any,
+        ),
+      /单元剧固定在开章所选场所进行/,
+    );
+    await assert.rejects(
+      () => storyTools.get('enter_scene')!.execute({ sceneId: 'scene-steps' } as any, { agent: epAgent } as any),
+      /单元剧只能在所选固定地点内进行/,
+    );
+    await assert.rejects(
+      () => storyTools.get('read_entity')!.execute({ entityId: 'scene-steps' } as any, { agent: epAgent } as any),
+      /不在当前单元剧参与范围内/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('StoryAgent records turn exposures/checkpoints and supports instant Undo vs Observer-driven Regenerate', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g1' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'WORLD.md'), '# 晴川镇\n\n河谷集镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g1'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 沈舟\n---\n\n渡口摆渡人。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n清晨。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g1');
+
+    h.workspace.writeSceneProposal('g1', 's1', {
+      name: '渡口码头',
+      spaceType: '户外',
+      parentSceneId: null,
+      structure: '木栈码头',
+      atmosphere: '晨雾微凉',
+      ownerId: 'protagonist',
+    });
+    h.workspace.promoteSceneProposal('g1', 's1', {
+      chapterId: chapter.id,
+      sceneId: 'scene-dock',
+      operationSeq: 0,
+    });
+    h.workspace.writeSceneProposal('g1', 's2', {
+      name: '船夫小屋',
+      spaceType: '室内',
+      parentSceneId: null,
+      structure: '岸边木屋',
+      atmosphere: '炉火温暖',
+      ownerId: 'protagonist',
+    });
+    h.workspace.promoteSceneProposal('g1', 's2', {
+      chapterId: chapter.id,
+      sceneId: 'scene-hut',
+      operationSeq: 0,
+    });
+    // Start at dock
+    h.workspace.enterScene('g1', chapter.id, 'scene-dock', 0);
+
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g1',
+      chapterId: chapter.id,
+    });
+    const agent = h.agentsMap.get(sessionId)!;
+
+    // Simulate Turn 1
+    agent.session.append('turn/start', { turn: 1 });
+    agent.session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '查看系船缆绳' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    agent.session.append(
+      'assistant/message',
+      {
+        turn: 1,
+        message: { id: 'asst-1', role: 'assistant', content: [{ type: 'text', text: '麻绳浸了夜露，依然结实。' }] },
+      },
+      { surfaceOp: 'append' },
+    );
+    agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    // Check snapshot, checkpoint & Exposure recorded
+    assert.equal(h.workspace.readTextSnapshot('g1', 'asst-1'), '麻绳浸了夜露，依然结实。');
+    assert.equal(h.workspace.listTurnCheckpoints('g1', chapter.id).length, 1);
+    assert.equal(h.workspace.listObservationEvents('g1').some((e) => e.kind === 'Exposure'), true);
+
+    // Simulate Turn 2 (moves to `scene-hut`, then player calls Undo)
+    agent.session.append('turn/start', { turn: 2 });
+    const u2 = agent.session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '走进船夫小屋生火' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    h.workspace.enterScene('g1', chapter.id, 'scene-hut', u2.seq);
+    agent.session.append(
+      'assistant/message',
+      {
+        turn: 2,
+        message: { id: 'asst-2', role: 'assistant', content: [{ type: 'text', text: '你推开木门生起炉火。' }] },
+      },
+      { surfaceOp: 'append' },
+    );
+    agent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+
+    assert.equal(h.workspace.getScenePosition('g1', chapter.id).currentSceneId, 'scene-hut');
+
+    const undoResult = await h.storyAgent.undoLastTurn({
+      gameId: 'g1',
+      chapterId: chapter.id,
+      sessionId,
+    });
+    assert.equal(undoResult.restoredInput, '走进船夫小屋生火');
+    assert.equal(undoResult.currentSceneId, 'scene-dock');
+    assert.equal(h.processedFeedbacks.length, 0, 'Undo must NOT invoke Observer');
+    assert.deepEqual([...effectiveAssistantMessageIds(agent.session.snapshotEvents())], ['asst-1']);
+
+    // Simulate Turn 3, then Regenerate with domain='writing'
+    agent.session.append('turn/start', { turn: 3 });
+    const u3 = agent.session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '向河面望去' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    h.workspace.enterScene('g1', chapter.id, 'scene-hut', u3.seq);
+    agent.session.append(
+      'assistant/message',
+      {
+        turn: 3,
+        message: { id: 'asst-3', role: 'assistant', content: [{ type: 'text', text: '过于华丽空洞的辞藻堆砌。' }] },
+      },
+      { surfaceOp: 'append' },
+    );
+    agent.session.append('turn/end', { turn: 3, reason: { kind: 'completed' } });
+
+    const regenResult = await h.storyAgent.regenerateLastTurn({
+      gameId: 'g1',
+      chapterId: chapter.id,
+      sessionId,
+      domain: 'writing',
+      reason: '希望描写更克制朴实',
+    });
+    assert.equal(regenResult.accepted, true);
+    assert.equal(h.processedFeedbacks.length, 1);
+    assert.equal(h.processedFeedbacks[0].domain, 'writing');
+    assert.equal(h.workspace.getScenePosition('g1', chapter.id).currentSceneId, 'scene-dock');
+    assert.equal(agent.sentMessages.length, 1);
+    assert.equal(agent.sentMessages[0].message.content[0].text, '向河面望去');
+    assert.equal(effectiveDialogueEvents(agent.session.snapshotEvents()).some((e) => e.data?.message?.id === 'asst-3'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ArchiveAgent snapshots effective dialogue, validates ARCHIVE_DRAFT.md on turn-stop, and publishes cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g1' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'WORLD.md'), '# 晴川镇\n\n河谷集镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g1'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 沈舟\n---\n\n渡口摆渡人。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n清晨。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g1');
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g1',
+      chapterId: chapter.id,
+    });
+    const storySession = h.agentsMap.get(sessionId)!.session;
+
+    storySession.append('turn/start', { turn: 1 });
+    storySession.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '把竹篙递给岸边的老渔夫' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    storySession.append(
+      'assistant/message',
+      {
+        turn: 1,
+        message: { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: '老渔夫笑着接过竹篙，顺手抛来一篓河虾。' }] },
+      },
+      { surfaceOp: 'append' },
+    );
+    storySession.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    const extracted = extractChapterTranscript(storySession.snapshotEvents());
+    assert.equal(extracted.length, 2);
+
+    const opened = await h.archiveAgent.openOrResumeArchiveSession({
+      gameId: 'g1',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+    });
+    assert.ok(opened.summarySessionId);
+    assert.equal(opened.draft?.ready, false);
+
+    // Story session pre-step is blocked while archive summarySessionId is open
+    const storyLiveAgent = h.agentsMap.get(sessionId)!;
+    const blockedDecision = await storyLiveAgent.preStepListeners[0](
+      { agent: storyLiveAgent, messages: [], turn: 2, step: 1 },
+      async () => ({ kind: 'enter', messages: [] }),
+    );
+    assert.equal(blockedDecision.kind, 'reject');
+
+    // Read chapter source via ArchiveAgent's extra tool
+    const archiveLiveAgent = h.agentsMap.get(opened.summarySessionId)!;
+    const readSourceTool = h.archiveAgent.extraTools(h.ctx)[0];
+    const sourcePayload = JSON.parse(
+      String(await readSourceTool.execute({ offset: 1 } as any, { agent: archiveLiveAgent } as any)),
+    );
+    assert.equal(sourcePayload.chapterId, chapter.id);
+    assert.ok(sourcePayload.sourceId);
+    assert.ok(sourcePayload.lineCount >= 4);
+
+    // Turn-stop validation catches missing ARCHIVE_DRAFT.md first
+    assert.match(h.archiveAgent.validateTurnStop(archiveLiveAgent as any) ?? '', /ARCHIVE_DRAFT\.md/);
+
+    // Turn-stop validation catches out-of-range line numbers
+    const draftDir = h.workspace.chapterDraftDir('g1', chapter.id);
+    writeFileAtomic(
+      path.join(draftDir, 'ARCHIVE_DRAFT.md'),
+      `---
+sourceId: "${sourcePayload.sourceId}"
+subjects: []
+eventTransfers: []
+---
+
+# 章节归档草稿
+
+## 事件记录
+
+### [evt-1] owners: protagonist | lines: 1:999
+
+越界行号测试。
+
+## 接续状态
+
+渡口清晨。
+`,
+    );
+    assert.match(h.archiveAgent.validateTurnStop(archiveLiveAgent as any) ?? '', /超出有效范围/);
+
+    // Valid ARCHIVE_DRAFT.md registering simple subject `subj-fisher`
+    writeFileAtomic(
+      path.join(draftDir, 'ARCHIVE_DRAFT.md'),
+      `---
+sourceId: "${sourcePayload.sourceId}"
+subjects: [{"id":"subj-fisher","name":"岸边老渔夫","kind":"individual","knownFacts":"常在晴川渡口打鱼的老人"}]
+eventTransfers: []
+---
+
+# 章节归档草稿
+
+## 事件记录
+
+### [evt-1] owners: protagonist, subj-fisher | lines: 1:${sourcePayload.lineCount}
+
+沈舟递竹篙给岸边老渔夫，获赠一篓河虾。
+
+## 接续状态
+
+沈舟在渡口收下河虾，准备出船。
+`,
+    );
+    assert.equal(h.archiveAgent.validateTurnStop(archiveLiveAgent as any), undefined);
+
+    const readyView = h.archiveAgent.getDraftView('g1', chapter.id);
+    assert.equal(readyView?.ready, true);
+    assert.ok((readyView?.version ?? 0) > 0);
+
+    // Rejects mismatched version
+    await assert.rejects(
+      () =>
+        h.archiveAgent.confirmArchive({
+          gameId: 'g1',
+          chapterId: chapter.id,
+          version: readyView!.version + 1,
+        }),
+      /发生变化/,
+    );
+
+    const archivedChapter = await h.archiveAgent.confirmArchive({
+      gameId: 'g1',
+      chapterId: chapter.id,
+      version: readyView!.version,
+    });
+    assert.equal(archivedChapter.status, 'archived');
+    assert.equal(archivedChapter.events.length, 1);
+    assert.equal(h.workspace.getSubject('g1', 'subj-fisher').name, '岸边老渔夫');
+    assert.equal(h.interruptedSubagents.includes(opened.summarySessionId), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

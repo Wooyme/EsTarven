@@ -1,0 +1,216 @@
+import { useEffect, useState } from 'react';
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { type TarvenUiController, useTarvenStore } from './store.ts';
+
+export interface DockBarProps {
+  sessionId: string;
+  controller: TarvenUiController;
+}
+
+export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
+  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
+  const dismissedFailures = useTarvenStore(controller, (s) => s.dismissedFailures);
+  const toastError = useTarvenStore(controller, (s) => s.toastError);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void controller.refreshSessionState(sessionId);
+    void controller.refreshConsultations(sessionId);
+    const stateTimer = setInterval(() => {
+      void controller.refreshSessionState(sessionId);
+    }, 2000);
+    const consultTimer = setInterval(() => {
+      void controller.refreshConsultations(sessionId);
+    }, 1000);
+    return () => {
+      clearInterval(stateTimer);
+      clearInterval(consultTimer);
+    };
+  }, [controller, sessionId]);
+
+  const game = dashboard?.game;
+  if (!game) {
+    return null;
+  }
+
+  const chapter = dashboard?.chapter;
+  const isSummarySession = Boolean(chapter?.summarySessionId && chapter.summarySessionId === sessionId);
+  const isCoCreationSession =
+    game.coCreationSessionId === sessionId || (!chapter && game.phase === 'co_creation');
+  const activeFailures = (dashboard?.feedbackFailures ?? []).filter(
+    (f) => !dismissedFailures.has(f.feedbackEventId),
+  );
+
+  const runAction = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    controller.setToastError(null);
+    try {
+      await fn();
+    } catch (err) {
+      controller.setToastError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+      {toastError && (
+        <div className="tv-dock-banner-error" role="alert">
+          <span>{toastError}</span>
+          <Button variant="ghost" size="sm" onClick={() => controller.setToastError(null)}>
+            知道了
+          </Button>
+        </div>
+      )}
+
+      {activeFailures.map((failure) => (
+        <div key={failure.feedbackEventId} className="tv-dock-banner-error" role="alert">
+          <span>{failure.message}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => controller.dismissFailure(failure.feedbackEventId)}
+          >
+            关闭
+          </Button>
+        </div>
+      ))}
+
+      {isCoCreationSession && (
+        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+          <span>
+            《{game.title}》 · 共创引导会话
+          </span>
+          {(game.coCreationConfirmed || game.readyToStart) && (() => {
+            const firstMainline = (dashboard?.chapters ?? []).find((c) => c.kind === 'mainline');
+            const hasStorySession = Boolean(firstMainline?.sessionId);
+            return (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(async () => {
+                    await controller.enterOrStartActOne(game.gameId, game.workspaceId);
+                  })
+                }
+              >
+                {hasStorySession ? '进入故事' : '开启第一幕'}
+              </Button>
+            );
+          })()}
+        </div>
+      )}
+
+      {!isCoCreationSession && isSummarySession && chapter && (
+        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+          <span>《{chapter.title}》 · 章节整理确认</span>
+          <div className="tv-chip-row">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runAction(async () => {
+                  const res = await controller.call('chaptersCancel', { dshSessionId: sessionId });
+                  const targetSessionId = res.sessionId ?? chapter.sessionId;
+                  if (targetSessionId) {
+                    controller.openSessionInMain(targetSessionId);
+                    await controller.refreshSessionState(targetSessionId);
+                  }
+                })
+              }
+            >
+              返回正文
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy || !dashboard?.summary?.ready}
+              onClick={() =>
+                void runAction(async () => {
+                  const version = dashboard?.summary?.version ?? 0;
+                  await controller.call('chaptersConfirm', { dshSessionId: sessionId, version });
+                  if (chapter.sessionId) {
+                    controller.openSessionInMain(chapter.sessionId);
+                    await controller.refreshSessionState(chapter.sessionId);
+                  } else {
+                    await controller.refreshSessionState(sessionId);
+                  }
+                })
+              }
+            >
+              确认归档
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!isCoCreationSession && !isSummarySession && chapter && chapter.status === 'playing' && (
+        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+          <span>
+            《{chapter.title}》 · 第 {Math.max(1, (dashboard?.checkpoints ?? []).length)} 幕
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              void runAction(async () => {
+                if (chapter.summarySessionId) {
+                  controller.openSessionInMain(chapter.summarySessionId);
+                  return;
+                }
+                const ended = await controller.call('chaptersEnd', {
+                  dshSessionId: sessionId,
+                  chapterId: chapter.id,
+                });
+                controller.openSessionInMain(ended.childSessionId);
+                await controller.refreshSessionState(ended.childSessionId);
+              })
+            }
+          >
+            {chapter.summarySessionId ? '继续整理章节' : '结束章节'}
+          </Button>
+        </div>
+      )}
+
+      {!isCoCreationSession &&
+        !isSummarySession &&
+        chapter &&
+        chapter.status === 'archived' &&
+        chapter.kind === 'mainline' && (() => {
+          const nextMainline = (dashboard?.chapters ?? []).find(
+            (c) => c.kind === 'mainline' && c.number > chapter.number,
+          );
+          return (
+            <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+              <span>《{chapter.title}》 · 已归档</span>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(async () => {
+                    if (nextMainline?.sessionId) {
+                      controller.openSessionInMain(nextMainline.sessionId);
+                      await controller.refreshSessionState(nextMainline.sessionId);
+                      return;
+                    }
+                    await controller.launchOrEnterNextMainlineChapter(
+                      game.gameId,
+                      game.workspaceId,
+                    );
+                  })
+                }
+              >
+                {nextMainline ? '进入下一个主线章节' : '开启新主线章节'}
+              </Button>
+            </div>
+          );
+        })()}
+    </div>
+  );
+}

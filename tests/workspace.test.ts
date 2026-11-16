@@ -1,0 +1,379 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { resolveModelRoute } from '../src/agents/base.ts';
+import { resolveDshProfile, setupDshProfile } from '../src/agents/profile.ts';
+import {
+  GameWorkspace,
+  parseMarkdownDocument,
+  serializeMarkdownDocument,
+  writeFileAtomic,
+} from '../src/agents/workspace.ts';
+import { OBSERVER_DOMAINS, TARVEN_RPC_METHODS } from '../src/ui/remote.ts';
+
+function withTempWorkspace(fn: (ws: GameWorkspace, root: string) => void | Promise<void>) {
+  return async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-ws-test-'));
+    try {
+      const ws = new GameWorkspace(dir);
+      await fn(ws, dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+test('Markdown frontmatter and section parser handles both JSON-inline and hand-written YAML blocks', () => {
+  const handWritten = `---
+name: 河畔磨坊
+spaceType: 建筑
+parentSceneId: null
+newSubject:
+  name: 磨坊老匠人
+  kind: individual
+  knownFacts: 守着旧水车磨面粉的老人
+---
+
+# 河畔磨坊
+
+## 空间结构
+
+木梁石砌的双层水磨坊。
+
+## 氛围与细节
+
+空气里浮着麦粉香气与水车吱呀声。
+`;
+  const parsed = parseMarkdownDocument(handWritten);
+  assert.equal(parsed.title, '河畔磨坊');
+  assert.equal(parsed.frontmatter.spaceType, '建筑');
+  assert.equal(parsed.frontmatter.parentSceneId, null);
+  assert.deepEqual(parsed.frontmatter.newSubject, {
+    name: '磨坊老匠人',
+    kind: 'individual',
+    knownFacts: '守着旧水车磨面粉的老人',
+  });
+  assert.equal(parsed.sections.get('空间结构'), '木梁石砌的双层水磨坊。');
+
+  const roundTrip = parseMarkdownDocument(
+    serializeMarkdownDocument({
+      frontmatter: { id: 's1', tags: ['清晨', '河岸'] },
+      title: '测试标题',
+      preamble: '导言段落',
+      sections: [['第一节', '内容 A']],
+    }),
+  );
+  assert.equal(roundTrip.title, '测试标题');
+  assert.equal(roundTrip.preamble, '导言段落');
+  assert.deepEqual(roundTrip.frontmatter.tags, ['清晨', '河岸']);
+  assert.equal(roundTrip.sections.get('第一节'), '内容 A');
+});
+
+test(
+  'Co-creation direct Markdown persistence validates required files and initializes protagonist & Chapter 1',
+  withTempWorkspace((ws) => {
+    const game = ws.createGame({ gameId: 'g1', title: '未命名篇章' });
+    assert.equal(game.phase, 'co_creation');
+    assert.equal(game.readyToStart, false);
+
+    assert.throws(() => ws.confirmCoCreation('g1'), /确认世界背景、玩家姓名/);
+
+    // Simulate CoCreationAgent editing files in `games/g1/world/` directly
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'WORLD.md'), '# 雾港日常\n\n一座终年多雾的海边小城。\n');
+    writeFileAtomic(
+      path.join(ws.worldDir('g1'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 林深\n---\n\n# 林深\n\n刚搬来海边开旧书店的外乡人。\n',
+    );
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n梅雨初歇的清晨，书店门铃第一次响起。\n');
+    ws.upsertSubject('g1', {
+      id: 'harbor-assoc',
+      name: '码头商行',
+      kind: 'collective',
+      knownFacts: '管理旧港区仓库租赁的本地商行',
+    });
+
+    const ready = ws.getGame('g1');
+    assert.equal(ready.title, '雾港日常');
+    assert.equal(ready.readyToStart, true);
+
+    const confirmed = ws.confirmCoCreation('g1');
+    assert.equal(confirmed.game.phase, 'playing');
+    assert.equal(confirmed.game.coCreationConfirmed, true);
+    assert.equal(confirmed.chapter.kind, 'mainline');
+    assert.equal(confirmed.chapter.number, 1);
+    assert.match(confirmed.chapter.opening ?? '', /书店门铃/);
+
+    const protagonistSubj = ws.getSubject('g1', 'protagonist');
+    assert.equal(protagonistSubj.name, '林深');
+    assert.equal(ws.listSubjects('g1').length, 2);
+  }),
+);
+
+test(
+  'Scene staging proposal enforces Subject ownership, rejects invalid newSubject fields, and supports scene trail rewind',
+  withTempWorkspace((ws) => {
+    ws.createGame({ gameId: 'g1' });
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'WORLD.md'), '# 雾港\n\n海港小镇。\n');
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'PROTAGONIST.md'), '---\nrevision: 1\nname: 林深\n---\n\n书店店主。\n');
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n清晨。\n');
+    const { chapter } = ws.confirmCoCreation('g1');
+
+    // Reject missing owner
+    writeFileAtomic(
+      path.join(ws.stagingDir('g1', 'rev-bad-1'), 'PROPOSAL.md'),
+      '---\nname: 旧栈桥\nspaceType: 户外\n---\n\n# 旧栈桥\n\n## 空间结构\n\n木栈道\n\n## 氛围与细节\n\n潮湿海风\n',
+    );
+    assert.throws(() => ws.parseSceneProposal('g1', 'rev-bad-1'), /ownerId.*newSubject/);
+
+    // Reject character sheet fields smuggled into newSubject
+    writeFileAtomic(
+      path.join(ws.stagingDir('g1', 'rev-bad-2'), 'PROPOSAL.md'),
+      `---
+name: 灯塔值班室
+spaceType: 室内
+newSubject:
+  name: 守塔人
+  kind: individual
+  knownFacts: 夜间值守灯塔
+  appearance: 高瘦白发
+---
+
+# 灯塔值班室
+
+## 空间结构
+
+圆形石屋
+
+## 氛围与细节
+
+煤油灯微光
+`,
+    );
+    assert.throws(() => ws.parseSceneProposal('g1', 'rev-bad-2'), /不允许的字段 appearance/);
+
+    // Valid proposal with newSubject
+    ws.writeSceneProposal('g1', 'rev-ok-1', {
+      name: '街角面包房',
+      spaceType: '店铺',
+      parentSceneId: null,
+      structure: '前店后炉的临街小铺。',
+      atmosphere: '刚出炉的麦香混着雨气。',
+      newSubject: {
+        name: '面包房老板娘',
+        kind: 'individual',
+        knownFacts: '每天五点起床烤面包的本地妇人',
+      },
+    });
+    const bakery = ws.promoteSceneProposal('g1', 'rev-ok-1', {
+      chapterId: chapter.id,
+      sceneId: 'scene-bakery',
+      operationSeq: 5,
+    });
+    assert.equal(bakery.ownerName, '面包房老板娘');
+    assert.equal(fs.existsSync(ws.stagingDir('g1', 'rev-ok-1')), false);
+
+    // Second child scene owned by protagonist
+    ws.writeSceneProposal('g1', 'rev-ok-2', {
+      name: '旧书店阁楼',
+      spaceType: '室内',
+      parentSceneId: null,
+      structure: '堆满木箱与旧刊物的斜顶阁楼。',
+      atmosphere: '安静微尘。',
+      ownerId: 'protagonist',
+    });
+    ws.promoteSceneProposal('g1', 'rev-ok-2', {
+      chapterId: chapter.id,
+      sceneId: 'scene-attic',
+      operationSeq: 12,
+    });
+    assert.equal(ws.getScenePosition('g1', chapter.id).currentSceneId, 'scene-attic');
+
+    // Rewind turn at seq 10 -> reverts chapter position back to bakery!
+    const rewound = ws.rewindScenePosition('g1', chapter.id, 10);
+    assert.equal(rewound.currentSceneId, 'scene-bakery');
+  }),
+);
+
+test(
+  'Character staging promotion upgrades simple Subject, transfers EventLog/Scene/Setting ownership, and archives chapters cleanly',
+  withTempWorkspace((ws) => {
+    ws.createGame({ gameId: 'g1' });
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'WORLD.md'), '# 雾港\n\n海港小镇。\n');
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'PROTAGONIST.md'), '---\nrevision: 1\nname: 林深\n---\n\n书店店主。\n');
+    writeFileAtomic(path.join(ws.worldDir('g1'), 'OPENING.md'), '# 开篇情境\n\n清晨。\n');
+    const { chapter } = ws.confirmCoCreation('g1');
+
+    // Simple subject created via scene
+    ws.writeSceneProposal('g1', 'rev-scene', {
+      name: '钟表铺',
+      spaceType: '店铺',
+      parentSceneId: null,
+      structure: '挂满摆钟的狭长铺面。',
+      atmosphere: '滴答声此起彼伏。',
+      newSubject: {
+        name: '修表学徒',
+        kind: 'individual',
+        knownFacts: '戴单片眼镜的年轻修表匠',
+      },
+    });
+    const clockShop = ws.promoteSceneProposal('g1', 'rev-scene', {
+      chapterId: chapter.id,
+      sceneId: 'scene-clock',
+      operationSeq: 2,
+    });
+    const simpleSubjId = clockShop.ownerId;
+    ws.upsertWorldSetting('g1', {
+      id: 'set-bell',
+      title: '正午报时惯例',
+      ownerIds: [simpleSubjId],
+      content: '钟表铺每天正午校准街区挂钟。',
+    });
+
+    // Snapshot & archive Chapter 1 with an event owned by simpleSubjId
+    const snap = ws.snapshotChapterTranscript('g1', chapter.id, [
+      { role: 'user', text: '我推门走进钟表铺询问旧怀表。', seq: 1 },
+      { role: 'assistant', text: '年轻学徒抬起头，接过怀表仔细端详齿轮。', messageId: 'm-1', seq: 2 },
+    ]);
+    ws.updateChapter('g1', chapter.id, (c) => {
+      c.sourceId = snap.id;
+    });
+    ws.writeArchiveDraft('g1', chapter.id, {
+      sourceId: snap.id,
+      continuation: '林深把怀表留在钟表铺检修。',
+      events: [
+        {
+          id: 'evt-1',
+          chapterId: chapter.id,
+          text: '林深将旧怀表交给修表学徒检查。',
+          ownerIds: ['protagonist', simpleSubjId],
+          sourceRanges: [{ startLine: 1, endLine: snap.lineCount }],
+        },
+      ],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+    });
+    const archivedCh1 = ws.publishChapterArchive('g1', chapter.id, 1);
+    assert.equal(archivedCh1.status, 'archived');
+
+    // Start Chapter 2 and upgrade simpleSubjId -> full Character `char-arthur`
+    const ch2 = ws.createChapter('g1', { kind: 'mainline', opening: '次日午后取表。' });
+    const snapshotBefore = ws.getSubject('g1', simpleSubjId);
+    ws.writeCharacterProposal('g1', 'rev-char', {
+      name: '阿瑟',
+      gender: '男',
+      identity: '钟表铺学徒，擅长修复古董怀表。',
+      appearance: '棕发微卷，右眼常戴黄铜放大镜，手指沾有钟表油。',
+      personality: '专注寡言，聊起齿轮机械会滔滔不绝。',
+      heldItemsAndInfo: '正在检修林深留下的银壳怀表',
+      affiliations: [],
+      content: '',
+      candidateKeywords: ['匠人', '沉静'],
+      explorationKeywords: ['细节控'],
+      rationale: '契合安静日常氛围',
+    });
+
+    const card = ws.promoteCharacterProposal('g1', 'rev-char', {
+      charId: 'char-arthur',
+      fromSubjectId: simpleSubjId,
+      expectedSubjectSnapshot: snapshotBefore,
+    });
+    assert.equal(card.id, 'char-arthur');
+    assert.equal(ws.hasSubject('g1', simpleSubjId), false);
+    assert.equal(ws.hasSubject('g1', 'char-arthur'), true);
+    assert.equal(ws.getScene('g1', 'scene-clock').ownerId, 'char-arthur');
+    assert.deepEqual(ws.listWorldSettings('g1')[0].ownerIds, ['char-arthur']);
+    assert.deepEqual(ws.readChapter('g1', chapter.id).events[0].ownerIds, ['protagonist', 'char-arthur']);
+
+    // Verify parallel episode (`单元剧`) works alongside mainline ch2 and forbids subject/setting changes
+    const ep1 = ws.createChapter('g1', {
+      kind: 'episode',
+      characterIds: ['char-arthur'],
+      locationId: 'scene-clock',
+      opening: '雨夜修表闲谈。',
+    });
+    assert.equal(ep1.kind, 'episode');
+    const epSnap = ws.snapshotChapterTranscript('g1', ep1.id, [
+      { role: 'user', text: '递上一杯热茶。' },
+      { role: 'assistant', text: '阿瑟道谢后放下镊子。' },
+    ]);
+    ws.updateChapter('g1', ep1.id, (c) => {
+      c.sourceId = epSnap.id;
+    });
+    ws.writeArchiveDraft('g1', ep1.id, {
+      sourceId: epSnap.id,
+      continuation: '茶尽夜深。',
+      events: [
+        {
+          id: 'ep-evt-1',
+          chapterId: ep1.id,
+          text: '雨夜递茶闲谈。',
+          ownerIds: ['protagonist', 'char-arthur'],
+          sourceRanges: [{ startLine: 1, endLine: epSnap.lineCount }],
+        },
+      ],
+      subjects: [{ id: 'illegal-subj', name: '路人', kind: 'individual', knownFacts: '不应允许' }],
+      eventTransfers: [],
+      changes: [],
+    });
+    assert.throws(() => ws.parseArchiveDraft('g1', ep1.id), /单元剧不能新增或修改主体/);
+    assert.ok(ch2.id);
+  }),
+);
+
+test(
+  'New-story preference inheritance copies strictly the 16 Markdown files and isolates event logs',
+  withTempWorkspace((ws, root) => {
+    ws.createGame({ gameId: 'source-game', title: '旧篇章' });
+    for (const domain of OBSERVER_DOMAINS) {
+      const dir = ws.observerDir('source-game', domain);
+      writeFileAtomic(path.join(dir, 'MEMORY.md'), `# 长期偏好记忆\n\n${domain}-memory\n`);
+      writeFileAtomic(path.join(dir, 'HYPOTHESES.md'), `# 待验证偏好假设\n\n${domain}-hyp\n`);
+      writeFileAtomic(path.join(dir, 'SUMMARY.md'), `# 当前偏好摘要\n\n- 偏爱细腻的${domain}描写\n`);
+    }
+    const profileMd = ws.rebuildProfileMd('source-game');
+    assert.match(profileMd, /人物偏好/);
+    ws.recordFeedback({
+      gameId: 'source-game',
+      uiEntry: 'message_plot',
+      target: { type: 'story_message', id: 'msg-1' },
+      domain: 'plot',
+      polarity: 'like',
+      freeText: '节奏自然',
+    });
+    ws.saveTextSnapshot('source-game', { messageId: 'msg-1', text: '正文快照' });
+
+    ws.createGame({ gameId: 'new-game', title: '新篇章', inheritFromGameId: 'source-game' });
+    assert.equal(ws.readProfileMd('new-game'), profileMd);
+    for (const domain of OBSERVER_DOMAINS) {
+      const docs = ws.readObserverDocs('new-game', domain);
+      assert.match(docs.memoryMd, new RegExp(`${domain}-memory`));
+      assert.match(docs.hypothesesMd, new RegExp(`${domain}-hyp`));
+      assert.match(docs.summaryMd, new RegExp(`偏爱细腻的${domain}描写`));
+    }
+    assert.equal(ws.listObservationEvents('new-game').length, 0);
+    assert.equal(ws.readTextSnapshot('new-game', 'msg-1'), undefined);
+
+    // Also verify DshProfile & ModelRoute & RPC descriptor count
+    const profilePaths = resolveDshProfile(root, { DSH_HOME: path.join(root, '.dsh-test'), TARVEN_PROFILE: 'EsTarven' });
+    setupDshProfile(profilePaths);
+    assert.equal(fs.existsSync(path.join(profilePaths.profileDir, 'package.json')), true);
+    assert.equal(
+      fs.realpathSync(path.join(profilePaths.profileDir, 'node_modules', 'dsh-tarven-plugin')),
+      fs.realpathSync(root),
+    );
+    assert.deepEqual(
+      resolveModelRoute(
+        { models: { get: () => ({ story: { provider: 'deepseek-official', model: 'deepseek-chat' } }) } },
+        'story',
+        { provider: 'fallback', model: 'fallback-m' },
+      ),
+      { provider: 'deepseek-official', model: 'deepseek-chat' },
+    );
+    assert.equal(TARVEN_RPC_METHODS.includes('entitiesUpsert' as any), false);
+    assert.equal(TARVEN_RPC_METHODS.includes('gamesCoCreateDraft' as any), false);
+    assert.equal(TARVEN_RPC_METHODS.length, 19);
+  }),
+);

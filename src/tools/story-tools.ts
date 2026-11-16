@@ -1,0 +1,369 @@
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import type { TarvenHostRuntime } from '../agents/base.ts';
+
+function strParam(description: string, required = false) {
+  return {
+    type: 'string' as const,
+    description,
+    ...(required ? { required: true as const } : {}),
+  };
+}
+
+function numParam(description: string) {
+  return {
+    type: 'number' as const,
+    description,
+  };
+}
+
+function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: any) {
+  const sessionId: string | undefined = exec?.agent?.session?.id ?? exec?.agent?.id;
+  if (!sessionId) {
+    throw new Error('缺少当前故事会话标识');
+  }
+  const binding = host.resolveSession(sessionId);
+  if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
+    throw new Error('该工具仅适用于进行中的故事章节会话');
+  }
+  const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
+  if (chapter.status !== 'playing' || chapter.summarySessionId) {
+    throw new Error('当前章节正在整理归档或已结束，暂停正文中工具操作');
+  }
+  const events: any[] = exec?.agent?.session?.snapshotEvents?.() ?? [];
+  const lastUserSeq: number =
+    events.filter((e: any) => e?.type === 'user/message' && e?.data?.source?.kind === 'user').at(-1)?.seq ?? 0;
+
+  return {
+    sessionId,
+    gameId: binding.gameId,
+    chapter,
+    operationSeq: lastUserSeq,
+  };
+}
+
+/**
+ * Cross-agent query & delegation tools for `StoryAgent`.
+ *
+ * Intentionally contains ZERO shell/file-mutation capabilities and ZERO Root/Owner or
+ * macro-narrative ontology in descriptions or returned payloads.
+ */
+export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefinition[] {
+  const renderText = {
+    schema: { type: 'string' as const },
+    render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }],
+  };
+
+  const designCharacter = defineTool({
+    name: 'design_character',
+    description:
+      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人或仅以职业称呼的简短互动无需调用），或需要正式命名、展开独立性格背景的已有简单人物记录生成人物提案。等待玩家在界面确认接受后保存；若玩家拒绝，不得采用该提案或自动重新调用。',
+    parameters: {
+      worldContext: strParam('当前故事情境与人物出场契机', true),
+      roleInStory: strParam('该人物在当下情境中的定位与互动关系', true),
+      subjectId: strParam('若基于已有简单记录深化，填写对应记录编号；全新人物省略'),
+      constraints: strParam('正文中已提及的称呼、外貌细节或其他已知事实约束'),
+    },
+    output: renderText,
+    async execute(
+      args: { worldContext: string; roleInStory: string; subjectId?: string; constraints?: string },
+      exec: any,
+    ) {
+      const host = runtime();
+      const { sessionId, gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      if (chapter.kind === 'episode') {
+        throw new Error('单元剧仅限开章所选人物登场，不能设计或新增其他人物');
+      }
+      const result = await host.reviews.runCharacterReview({
+        gameId,
+        chapterId: chapter.id,
+        parentSessionId: sessionId,
+        callId: String(exec?.callId ?? `call-${Date.now()}`),
+        worldContext: args.worldContext,
+        roleInStory: args.roleInStory,
+        ...(args.subjectId?.trim() ? { subjectId: args.subjectId.trim() } : {}),
+        ...(args.constraints?.trim() ? { constraints: args.constraints.trim() } : {}),
+        operationSeq,
+        signal: exec?.signal ?? new AbortController().signal,
+      });
+      return JSON.stringify(result);
+    },
+  });
+
+  const consultScene = defineTool({
+    name: 'consult_scene',
+    description:
+      '在首次进入尚未建档的重要新场所时提交空间需求，生成场所结构与氛围提案。等待玩家在界面确认接受后保存；若玩家拒绝，不得采用该提案或自动重新调用。',
+    parameters: {
+      name: strParam('场所名称', true),
+      spaceType: strParam('场所类型（如房间、店铺、街巷、庭院等）', true),
+      parentSceneId: strParam('所属上层场所编号；顶层场所可省略'),
+      spatialConstraints: strParam('正文中已确定的方位、陈设或环境细节约束'),
+    },
+    output: renderText,
+    async execute(
+      args: { name: string; spaceType: string; parentSceneId?: string; spatialConstraints?: string },
+      exec: any,
+    ) {
+      const host = runtime();
+      const { sessionId, gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      if (chapter.kind === 'episode') {
+        throw new Error('单元剧固定在开章所选场所进行，不能构思或新增其他场所');
+      }
+      const result = await host.reviews.runSceneReview({
+        gameId,
+        chapterId: chapter.id,
+        parentSessionId: sessionId,
+        callId: String(exec?.callId ?? `call-${Date.now()}`),
+        name: args.name,
+        spaceType: args.spaceType,
+        parentSceneId: args.parentSceneId?.trim() || null,
+        ...(args.spatialConstraints?.trim() ? { spatialConstraints: args.spatialConstraints.trim() } : {}),
+        operationSeq,
+        signal: exec?.signal ?? new AbortController().signal,
+      });
+      return JSON.stringify(result);
+    },
+  });
+
+  const enterScene = defineTool({
+    name: 'enter_scene',
+    description: '进入已建档的既有场所，更新当前所在位置并读取场所环境，不重新构思。',
+    parameters: {
+      sceneId: strParam('已有场所编号', true),
+    },
+    output: renderText,
+    async execute(args: { sceneId: string }, exec: any) {
+      const host = runtime();
+      const { gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      const pos = host.workspace.enterScene(gameId, chapter.id, args.sceneId.trim(), operationSeq);
+      return JSON.stringify({
+        currentScene: pos.currentScene
+          ? {
+              id: pos.currentScene.id,
+              name: pos.currentScene.name,
+              spaceType: pos.currentScene.spaceType,
+              structure: pos.currentScene.structure,
+              atmosphere: pos.currentScene.atmosphere,
+            }
+          : null,
+        path: pos.path.map((s) => ({ id: s.id, name: s.name })),
+        children: pos.children.map((s) => ({ id: s.id, name: s.name, spaceType: s.spaceType })),
+        siblings: pos.siblings.map((s) => ({ id: s.id, name: s.name, spaceType: s.spaceType })),
+      });
+    },
+  });
+
+  const readEntity = defineTool({
+    name: 'read_entity',
+    description: '按编号读取已建档的人物、场所或设定全文。',
+    parameters: {
+      entityId: strParam('档案编号', true),
+    },
+    output: renderText,
+    async execute(args: { entityId: string }, exec: any) {
+      const host = runtime();
+      const { gameId, chapter } = resolvePlayingChapterContext(host, exec);
+      const entityId = args.entityId.trim();
+      if (
+        chapter.kind === 'episode' &&
+        !chapter.characterIds.includes(entityId) &&
+        chapter.locationId !== entityId
+      ) {
+        throw new Error('该档案不在当前单元剧参与范围内');
+      }
+      const card = host.workspace.listEntityCards(gameId).find((c) => c.id === entityId);
+      if (!card) {
+        throw new Error(`档案不存在：${entityId}`);
+      }
+      if (card.type === 'character') {
+        return JSON.stringify({
+          id: card.id,
+          type: card.type,
+          name: card.name,
+          gender: card.gender,
+          content: card.content,
+        });
+      }
+      if (card.type === 'location') {
+        return JSON.stringify({
+          id: card.id,
+          type: card.type,
+          name: card.name,
+          spaceType: card.spaceType,
+          parentSceneId: card.parentSceneId,
+          structure: card.structure,
+          atmosphere: card.atmosphere,
+          content: card.content,
+        });
+      }
+      return JSON.stringify({
+        id: card.id,
+        type: card.type,
+        title: card.title,
+        content: card.content,
+      });
+    },
+  });
+
+  const readSubject = defineTool({
+    name: 'read_subject',
+    description: '读取已登记人物或相关对象的已知信息与相关线索物品。',
+    parameters: {
+      subjectId: strParam('记录编号', true),
+    },
+    output: renderText,
+    async execute(args: { subjectId: string }, exec: any) {
+      const host = runtime();
+      const { gameId, chapter } = resolvePlayingChapterContext(host, exec);
+      const subjectId = args.subjectId.trim();
+      if (chapter.kind === 'episode') {
+        const sceneOwnerId = chapter.locationId ? host.workspace.getScene(gameId, chapter.locationId).ownerId : null;
+        if (
+          subjectId !== 'protagonist' &&
+          !chapter.characterIds.includes(subjectId) &&
+          subjectId !== sceneOwnerId
+        ) {
+          throw new Error('该记录不在当前单元剧参与范围内');
+        }
+      }
+      const subj = host.workspace.getSubject(gameId, subjectId);
+      return JSON.stringify({
+        id: subj.id,
+        name: subj.name,
+        knownFacts: subj.knownFacts,
+        ...(subj.heldItemsAndInfo ? { heldItemsAndInfo: subj.heldItemsAndInfo } : {}),
+      });
+    },
+  });
+
+  const readEventLogs = defineTool({
+    name: 'read_event_logs',
+    description: '分页读取已归档章节的事件记录（每页 20 条）。',
+    parameters: {
+      subjectId: strParam('按相关人物或对象编号筛选（可选）'),
+      archiveId: strParam('按已归档章节编号筛选（可选）'),
+      offset: numParam('起始偏移，默认 0'),
+    },
+    output: renderText,
+    async execute(args: { subjectId?: string; archiveId?: string; offset?: number }, exec: any) {
+      const host = runtime();
+      const { gameId } = resolvePlayingChapterContext(host, exec);
+      const all = host.workspace.listArchivedEvents(gameId, {
+        ...(args.subjectId?.trim() ? { subjectId: args.subjectId.trim() } : {}),
+        ...(args.archiveId?.trim() ? { chapterId: args.archiveId.trim() } : {}),
+      });
+      const start = Math.max(0, Math.floor(args.offset ?? 0));
+      const page = all.slice(start, start + 20).map((evt) => ({
+        id: evt.id,
+        archiveId: evt.chapterId,
+        text: evt.text,
+        relatedIds: [...new Set([...evt.ownerIds, ...(evt.participantIds ?? [])])],
+        sourceRanges: evt.sourceRanges,
+      }));
+      return JSON.stringify({
+        items: page,
+        next: start + 20 < all.length ? start + 20 : null,
+      });
+    },
+  });
+
+  const readChapterSource = defineTool({
+    name: 'read_chapter_source',
+    description: '按行分页读取已归档章节的对话原文（每次 200 行，行号从 1 开始）。',
+    parameters: {
+      archiveId: strParam('已归档章节编号', true),
+      startLine: numParam('起始行号，默认 1'),
+    },
+    output: renderText,
+    async execute(args: { archiveId: string; startLine?: number }, exec: any) {
+      const host = runtime();
+      const { gameId } = resolvePlayingChapterContext(host, exec);
+      const archiveId = args.archiveId.trim();
+      const targetChapter = host.workspace.readChapter(gameId, archiveId);
+      if (targetChapter.status !== 'archived') {
+        throw new Error('只能按此工具读取已确认归档的历史章节原文');
+      }
+      const source = host.workspace.readChapterSource(gameId, archiveId);
+      const start = Math.max(1, Math.floor(args.startLine ?? 1));
+      const allLines = source.text.split('\n');
+      const slice = allLines.slice(start - 1, start + 199).map((text, idx) => ({
+        line: start + idx,
+        text,
+      }));
+      return JSON.stringify({
+        archiveId,
+        lineCount: source.lineCount,
+        lines: slice,
+        next: start + 200 <= source.lineCount ? start + 200 : null,
+      });
+    },
+  });
+
+  const listChapterArchives = defineTool({
+    name: 'list_chapter_archives',
+    description: '分页查看已确认归档的历史章节目录（每页 20 章）。',
+    parameters: {
+      offset: numParam('起始偏移，默认 0'),
+    },
+    output: renderText,
+    async execute(args: { offset?: number }, exec: any) {
+      const host = runtime();
+      const { gameId } = resolvePlayingChapterContext(host, exec);
+      const archived = host.workspace.listChapters(gameId).filter((c) => c.status === 'archived');
+      const start = Math.max(0, Math.floor(args.offset ?? 0));
+      const items = archived.slice(start, start + 20).map((c) => ({
+        id: c.id,
+        number: c.number,
+        kind: c.kind,
+        title: c.title,
+        eventCount: c.events.length,
+        continuation: c.continuation,
+      }));
+      return JSON.stringify({
+        items,
+        next: start + 20 < archived.length ? start + 20 : null,
+      });
+    },
+  });
+
+  const readChapterArchive = defineTool({
+    name: 'read_chapter_archive',
+    description: '读取指定已归档章节的事件纪要与收束状态。',
+    parameters: {
+      archiveId: strParam('已归档章节编号', true),
+    },
+    output: renderText,
+    async execute(args: { archiveId: string }, exec: any) {
+      const host = runtime();
+      const { gameId } = resolvePlayingChapterContext(host, exec);
+      const chapter = host.workspace.readChapter(gameId, args.archiveId.trim());
+      if (chapter.status !== 'archived') {
+        throw new Error('该章节尚未归档');
+      }
+      return JSON.stringify({
+        id: chapter.id,
+        title: chapter.title,
+        kind: chapter.kind,
+        continuation: chapter.continuation,
+        events: chapter.events.map((evt) => ({
+          id: evt.id,
+          text: evt.text,
+          relatedIds: [...new Set([...evt.ownerIds, ...(evt.participantIds ?? [])])],
+          sourceRanges: evt.sourceRanges,
+        })),
+      });
+    },
+  });
+
+  return [
+    designCharacter,
+    consultScene,
+    enterScene,
+    readEntity,
+    readSubject,
+    readEventLogs,
+    readChapterSource,
+    listChapterArchives,
+    readChapterArchive,
+  ];
+}

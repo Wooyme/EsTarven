@@ -1,0 +1,494 @@
+import { useEffect, useState } from 'react';
+import type {
+  ConsultationReviewRow,
+  DashboardState,
+  GameSummary,
+  TarvenRemoteClient,
+  TarvenRpcMap,
+  TarvenRpcMethod,
+} from './remote.ts';
+
+export type CodexSubTab = 'player' | 'character' | 'location' | 'world';
+
+export interface CodexFocusRequest {
+  subTab: CodexSubTab;
+  entityId?: string;
+}
+
+export interface PendingReviewInteraction {
+  readonly key: string;
+  readonly kind: 'tarven-review';
+  readonly sessionId: any;
+  readonly review: ConsultationReviewRow;
+}
+
+export interface DshClientBridge {
+  remoteTarven: TarvenRemoteClient;
+  sessions?: any;
+  workspaces?: any;
+  uiWorkspace?: any;
+  uiConversation?: any;
+  conversation?: any;
+  layout?: any;
+  publishPendingReview?: (
+    interaction: PendingReviewInteraction,
+    delegate: () => Promise<void>,
+  ) => () => void;
+}
+
+export interface TarvenStoreSnapshot {
+  revision: number;
+  dashboards: ReadonlyMap<string, DashboardState>;
+  workspaceGames: ReadonlyMap<string, string>;
+  consultations: ReadonlyMap<string, readonly ConsultationReviewRow[]>;
+  dismissedFailures: ReadonlySet<string>;
+  codexFocus: CodexFocusRequest | null;
+  chapterSetupTarget: { gameId: string; workspaceId: string } | null;
+  newStoryModal: {
+    open: boolean;
+    games: readonly GameSummary[];
+    busy: boolean;
+    error: string | null;
+  };
+  toastError: string | null;
+}
+
+export class TarvenUiController {
+  private readonly listeners = new Set<() => void>();
+  private dashboards = new Map<string, DashboardState>();
+  private workspaceGames = new Map<string, string>();
+  private consultations = new Map<string, readonly ConsultationReviewRow[]>();
+  private dismissedFailures = new Set<string>();
+  private activatedSessions = new Set<string>();
+  private mainlineLaunches = new Map<string, Promise<void>>();
+  private pendingDisposers = new Map<string, { key: string; dispose: () => void }>();
+  private codexFocus: CodexFocusRequest | null = null;
+  private chapterSetupTarget: { gameId: string; workspaceId: string } | null = null;
+  private newStoryModal: TarvenStoreSnapshot['newStoryModal'] = {
+    open: false,
+    games: [],
+    busy: false,
+    error: null,
+  };
+  private toastError: string | null = null;
+  private revision = 0;
+  private snapshotCache: TarvenStoreSnapshot;
+  private disposed = false;
+
+  constructor(public readonly bridge: DshClientBridge) {
+    this.snapshotCache = this.buildSnapshot();
+  }
+
+  private buildSnapshot(): TarvenStoreSnapshot {
+    return {
+      revision: this.revision,
+      dashboards: this.dashboards,
+      workspaceGames: this.workspaceGames,
+      consultations: this.consultations,
+      dismissedFailures: this.dismissedFailures,
+      codexFocus: this.codexFocus,
+      chapterSetupTarget: this.chapterSetupTarget,
+      newStoryModal: this.newStoryModal,
+      toastError: this.toastError,
+    };
+  }
+
+  private emit(): void {
+    if (this.disposed) return;
+    this.revision += 1;
+    this.snapshotCache = this.buildSnapshot();
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  getSnapshot(): TarvenStoreSnapshot {
+    return this.snapshotCache;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const entry of this.pendingDisposers.values()) {
+      entry.dispose();
+    }
+    this.pendingDisposers.clear();
+    this.listeners.clear();
+  }
+
+  setToastError(message: string | null): void {
+    this.toastError = message;
+    this.emit();
+  }
+
+  dismissFailure(feedbackEventId: string): void {
+    this.dismissedFailures = new Set(this.dismissedFailures);
+    this.dismissedFailures.add(feedbackEventId);
+    this.emit();
+  }
+
+  async call<K extends TarvenRpcMethod>(
+    method: K,
+    input: TarvenRpcMap[K]['input'],
+  ): Promise<TarvenRpcMap[K]['output']> {
+    const fn = this.bridge.remoteTarven[method];
+    if (typeof fn !== 'function') {
+      throw new Error(`远端接口未就绪：${method}`);
+    }
+    const result = await fn(input);
+    if (!result.ok) {
+      throw new Error(result.error?.message || '操作失败');
+    }
+    return result.value;
+  }
+
+  activatePeerViews(sessionId: string | undefined): void {
+    if (!sessionId || this.activatedSessions.has(sessionId)) return;
+    try {
+      this.bridge.uiConversation?.binding?.(sessionId)?.activate?.('tarven-shell-active');
+      this.activatedSessions.add(sessionId);
+    } catch {
+      // Binding may not be mounted yet; retried on next render/poll.
+    }
+  }
+
+  async refreshWorkspaceGames(): Promise<void> {
+    try {
+      const rows = await this.call('workspaceGames', {});
+      const next = new Map<string, string>();
+      for (const row of rows) {
+        if (row.workspaceId && row.gameId) {
+          next.set(row.workspaceId, row.gameId);
+        }
+      }
+      this.workspaceGames = next;
+      this.emit();
+    } catch {
+      // Keep previous workspace mapping on transient poll errors.
+    }
+  }
+
+  async refreshSessionState(sessionId: string): Promise<DashboardState | null> {
+    if (!sessionId) return null;
+    try {
+      const state = await this.call('state', { dshSessionId: sessionId });
+      this.dashboards = new Map(this.dashboards);
+      this.dashboards.set(sessionId, state);
+      if (state.game) {
+        this.activatePeerViews(sessionId);
+      }
+      this.emit();
+      return state;
+    } catch {
+      // Unbound sessions throw "会话尚未绑定篇章"; leave dashboard absent without auto-binding.
+      return null;
+    }
+  }
+
+  async refreshConsultations(sessionId: string): Promise<readonly ConsultationReviewRow[]> {
+    if (!sessionId) return [];
+    try {
+      const rows = await this.call('consultationsState', { dshSessionId: sessionId });
+      this.consultations = new Map(this.consultations);
+      this.consultations.set(sessionId, rows);
+      this.syncPendingReviewInteraction(sessionId, rows);
+      this.emit();
+      return rows;
+    } catch {
+      return [];
+    }
+  }
+
+  private syncPendingReviewInteraction(
+    sessionId: string,
+    rows: readonly ConsultationReviewRow[],
+  ): void {
+    const active = rows.find((r) => r.status === 'pending' || r.status === 'failed');
+    const existing = this.pendingDisposers.get(sessionId);
+    if (!active) {
+      if (existing) {
+        existing.dispose();
+        this.pendingDisposers.delete(sessionId);
+      }
+      return;
+    }
+    const nextKey = `tarven-review:${active.id}:${active.version}:${active.status}:${active.processingPreference ? '1' : '0'}`;
+    if (existing?.key === nextKey) return;
+    if (existing) {
+      existing.dispose();
+      this.pendingDisposers.delete(sessionId);
+    }
+    if (this.bridge.publishPendingReview) {
+      const dispose = this.bridge.publishPendingReview(
+        {
+          key: nextKey,
+          kind: 'tarven-review',
+          sessionId,
+          review: active,
+        },
+        async () => {},
+      );
+      this.pendingDisposers.set(sessionId, { key: nextKey, dispose });
+    }
+  }
+
+  requestCodexJump(
+    target: CodexFocusRequest,
+    openView?: (view: string, focus: string) => void,
+  ): void {
+    this.codexFocus = target;
+    this.emit();
+    const focusToken = `${target.subTab}:${target.entityId ?? ''}`;
+    openView?.('tarven-codex', focusToken);
+  }
+
+  consumeCodexFocus(): CodexFocusRequest | null {
+    const current = this.codexFocus;
+    if (current) {
+      this.codexFocus = null;
+      this.snapshotCache = this.buildSnapshot();
+    }
+    return current;
+  }
+
+  openChapterSetup(gameId: string, workspaceId: string): void {
+    this.chapterSetupTarget = { gameId, workspaceId };
+    this.emit();
+    this.bridge.layout?.selectPanel?.('tarven-chapter-setup');
+  }
+
+  closeChapterSetup(): void {
+    this.chapterSetupTarget = null;
+    this.emit();
+    this.bridge.layout?.selectPanel?.(null);
+  }
+
+  private async sendInitialPromptToSession(sessionId: string, prompt: string): Promise<void> {
+    const binding = this.bridge.sessions?.binding?.(sessionId);
+    if (binding?.session?.prompt) {
+      const res = await binding.session.prompt([{ type: 'text', text: prompt }], 'queue');
+      if (res && !res.ok) {
+        throw new Error(res.error?.message || '发送开篇消息失败');
+      }
+      return;
+    }
+    if (this.bridge.sessions?.using) {
+      await this.bridge.sessions.using(
+        sessionId,
+        { source: 'tarvenInit' },
+        (ref: any) => ref.binding.session.prompt([{ type: 'text', text: prompt }], 'queue'),
+      );
+      return;
+    }
+    await this.bridge.conversation?.send?.(prompt);
+  }
+
+  private async createSessionInWorkspace(workspaceId?: string): Promise<string> {
+    if (workspaceId && this.bridge.sessions?.create) {
+      return await this.bridge.sessions.create({ workspaceId });
+    }
+    if (workspaceId && this.bridge.uiWorkspace?.connectWorkspace) {
+      return await this.bridge.uiWorkspace.connectWorkspace(workspaceId);
+    }
+    if (this.bridge.sessions?.create) {
+      return await this.bridge.sessions.create({});
+    }
+    throw new Error('会话创建服务不可用');
+  }
+
+  openSessionInMain(sessionId: string): void {
+    this.activatePeerViews(sessionId);
+    this.bridge.uiWorkspace?.openSession?.(sessionId);
+    this.bridge.layout?.selectPanel?.(null);
+  }
+
+  /**
+   * Triggered when user clicks `开启新篇` in the left sidebar (`AGENTS.md` #2):
+   * - 0 existing games -> immediately creates co-creation game & opens chat without any Modal.
+   * - >=1 existing games -> opens lightweight inheritance `<select>` Modal.
+   */
+  async triggerNewStoryFromSidebar(): Promise<void> {
+    if (this.newStoryModal.busy) return;
+    this.newStoryModal = { ...this.newStoryModal, busy: true, error: null };
+    this.emit();
+    try {
+      const games = await this.call('gamesList', {});
+      if (games.length === 0) {
+        await this.launchNewCoCreationStory();
+        return;
+      }
+      this.newStoryModal = { open: true, games, busy: false, error: null };
+      this.emit();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.newStoryModal = { open: false, games: [], busy: false, error: msg };
+      this.toastError = msg;
+      this.emit();
+      this.bridge.layout?.selectPanel?.(null);
+    }
+  }
+
+  closeNewStoryModal(): void {
+    this.newStoryModal = { open: false, games: [], busy: false, error: null };
+    this.emit();
+    this.bridge.layout?.selectPanel?.(null);
+  }
+
+  async launchNewCoCreationStory(inheritFromGameId?: string): Promise<string> {
+    this.newStoryModal = { ...this.newStoryModal, busy: true, error: null };
+    this.emit();
+    try {
+      const started = await this.call('gamesCoCreateStart', {
+        ...(inheritFromGameId ? { inheritFromGameId } : {}),
+      });
+      const game = started.game;
+      let sessionId = game.coCreationSessionId;
+      if (!sessionId) {
+        sessionId = await this.createSessionInWorkspace(game.workspaceId);
+        await this.call('bind', { dshSessionId: sessionId, gameId: game.gameId });
+      }
+      this.newStoryModal = { open: false, games: [], busy: false, error: null };
+      this.openSessionInMain(sessionId);
+      await this.refreshWorkspaceGames();
+      await this.refreshSessionState(sessionId);
+      await this.sendInitialPromptToSession(sessionId, '开启新篇');
+      return sessionId;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.newStoryModal = { ...this.newStoryModal, busy: false, error: msg };
+      this.toastError = msg;
+      this.emit();
+      throw error;
+    }
+  }
+
+  /**
+   * Confirm co-creation and either reuse existing Chapter 1 session (`进入故事`)
+   * or create & bind a fresh Story session and send `'请开启第一幕。'` (`开启第一幕`).
+   */
+  async enterOrStartActOne(gameId: string, workspaceId?: string): Promise<string> {
+    const confirmed = await this.call('gamesConfirmCoCreation', { gameId });
+    const chapter = confirmed.chapter;
+    if (chapter.sessionId) {
+      this.openSessionInMain(chapter.sessionId);
+      await this.refreshSessionState(chapter.sessionId);
+      return chapter.sessionId;
+    }
+    const targetWorkspaceId = workspaceId ?? confirmed.game.workspaceId;
+    const storySessionId = await this.createSessionInWorkspace(targetWorkspaceId);
+    await this.call('bind', {
+      dshSessionId: storySessionId,
+      gameId,
+      chapterId: chapter.id,
+    });
+    this.openSessionInMain(storySessionId);
+    await this.refreshSessionState(storySessionId);
+    await this.sendInitialPromptToSession(storySessionId, '请开启第一幕。');
+    return storySessionId;
+  }
+
+  /**
+   * Deduplicated mainline chapter creation / reuse (`开启新主线章节` / `进入下一个主线章节`).
+   */
+  async launchOrEnterNextMainlineChapter(
+    gameId: string,
+    workspaceId?: string,
+    opening?: string,
+  ): Promise<void> {
+    const lockKey = workspaceId || gameId;
+    const inflight = this.mainlineLaunches.get(lockKey);
+    if (inflight) return inflight;
+
+    const run = (async () => {
+      const latest = await this.call('state', { gameId });
+      let activeMainline = latest.chapters.find(
+        (c) => c.kind === 'mainline' && c.status !== 'archived',
+      );
+      if (!activeMainline) {
+        const created = await this.call('chaptersCreate', {
+          gameId,
+          kind: 'mainline',
+          ...(opening?.trim() ? { opening: opening.trim() } : {}),
+        });
+        activeMainline = created.chapter;
+      }
+      if (activeMainline.sessionId) {
+        this.openSessionInMain(activeMainline.sessionId);
+        await this.refreshSessionState(activeMainline.sessionId);
+        return;
+      }
+      const nextSessionId = await this.createSessionInWorkspace(
+        workspaceId ?? latest.game?.workspaceId,
+      );
+      await this.call('bind', {
+        dshSessionId: nextSessionId,
+        gameId,
+        chapterId: activeMainline.id,
+      });
+      this.openSessionInMain(nextSessionId);
+      await this.refreshSessionState(nextSessionId);
+      await this.sendInitialPromptToSession(nextSessionId, '请开启本章第一幕。');
+    })().finally(() => {
+      this.mainlineLaunches.delete(lockKey);
+    });
+
+    this.mainlineLaunches.set(lockKey, run);
+    return run;
+  }
+
+  /**
+   * Create and open an `episode` (`单元剧`) chapter session from `ChapterSetupView`.
+   */
+  async launchEpisodeChapter(params: {
+    gameId: string;
+    workspaceId?: string;
+    characterIds: string[];
+    locationId: string;
+    opening?: string;
+  }): Promise<string> {
+    const created = await this.call('chaptersCreate', {
+      gameId: params.gameId,
+      kind: 'episode',
+      characterIds: params.characterIds,
+      locationId: params.locationId,
+      ...(params.opening?.trim() ? { opening: params.opening.trim() } : {}),
+    });
+    const chapter = created.chapter;
+    if (chapter.sessionId) {
+      this.closeChapterSetup();
+      this.openSessionInMain(chapter.sessionId);
+      return chapter.sessionId;
+    }
+    const sessionId = await this.createSessionInWorkspace(params.workspaceId);
+    await this.call('bind', {
+      dshSessionId: sessionId,
+      gameId: params.gameId,
+      chapterId: chapter.id,
+    });
+    this.closeChapterSetup();
+    this.openSessionInMain(sessionId);
+    await this.refreshSessionState(sessionId);
+    await this.sendInitialPromptToSession(sessionId, '请开启本单元剧第一幕。');
+    return sessionId;
+  }
+}
+
+export function useTarvenStore<Selected>(
+  controller: TarvenUiController,
+  selector: (snapshot: TarvenStoreSnapshot) => Selected,
+): Selected {
+  const [selected, setSelected] = useState<Selected>(() => selector(controller.getSnapshot()));
+  useEffect(() => {
+    setSelected(selector(controller.getSnapshot()));
+    return controller.subscribe(() => {
+      setSelected(selector(controller.getSnapshot()));
+    });
+  }, [controller]);
+  return selected;
+}
