@@ -63,7 +63,7 @@ test('regeneration awaits the selected observer and feeds its result to the new 
  session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'同一个动作'}]}),{surfaceOp:'append'});
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'不满意的回复'}]})},{surfaceOp:'append'});
  const calls:string[]=[];
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{calls.push('feedback');return f;}},observers:{processFeedback:async(f:any,execution:any)=>{assert.equal(execution.parentSessionId,'s');assert.ok(execution.signal instanceof AbortSignal);assert.equal(f.explicitDomain,'writing');calls.push('observed');return {result:'updated'};},readObserverFiles:()=>({summaryMd:'更简洁的文笔'})}}};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({gameId:'p'})},store:{recordFeedback:(f:any)=>{calls.push('feedback');return f;}},observers:{processFeedback:async(f:any,execution:any)=>{assert.equal(execution.parentSessionId,'s');assert.ok(execution.signal instanceof AbortSignal);assert.equal(f.explicitDomain,'writing');calls.push('observed');return {result:'updated'};},readObserverFiles:()=>({summaryMd:'更简洁的文笔'})}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal),send:(message:any)=>{assert.equal(calls.at(-1),'observed');assert.match(JSON.stringify(session.deriveMessages()),/更简洁的文笔/);assert.equal(message.content[0].text,'同一个动作');calls.push('send');}};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  await service.sessionEdit({dshSessionId:'s',action:'regenerate',domain:'writing',reason:'简练一些'});
@@ -78,7 +78,7 @@ test('failed observer leaves effective narrative intact and retry reuses feedbac
  session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'动作'}]}),{surfaceOp:'append'});
  session.append('assistant/message',{turn:1,step:1,stream:[],message:createAssistantMessage({source:{provider:'test',model:'test'},content:[{type:'text',text:'保留原回复'}]})},{surfaceOp:'append'});
  let recorded=0;
- const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({playerId:'p'})},store:{recordFeedback:(f:any)=>{recorded++;return f;}},observers:{processFeedback:async()=>({result:'failed'})}}};
+ const service:any={chapters:store,resolve:()=>({gameId:'g',chapterId:c.id}),runtime:{world:{scenes:new SceneStore(root),getGame:()=>({gameId:'p'})},store:{recordFeedback:(f:any)=>{recorded++;return f;}},observers:{processFeedback:async()=>({result:'failed'})}}};
  const agent={session,id:'s',runMaintenance:async(fn:any)=>fn(new AbortController().signal),send:()=>assert.fail('must not generate')};
  installChapterSessions({on:()=>{},agents:{get:()=>agent},parallel:async()=>{}},service);
  for(let i=0;i<2;i++) await assert.rejects(service.sessionEdit({dshSessionId:'s',action:'regenerate',domain:'plot'}),/分析失败/);

@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
 
     var remoteRef = null;
     var requestedCharacterId = null;
-    var routeMethods = {"/feedback": "feedback", "/entities/upsert": "entitiesUpsert", "/preference-correction": "preferenceCorrection", "/games/co-create/start": "gamesCoCreateStart", "/games/co-create/draft": "gamesCoCreateDraft", "/state": "state", "/bind": "bind", "/games/confirm-co-creation": "gamesConfirmCoCreation", "/chapters/create": "chaptersCreate", "/chapters/confirm": "chaptersConfirm", "/chapters/cancel": "chaptersCancel", "/session/edit": "sessionEdit", "/chapters/end": "chaptersEnd", "/archives/edit": "archivesEdit", "/workspace/state": "workspaceState", "/workspace/games": "workspaceGames", "/consultations/state": "consultationsState", "/consultations/decide": "consultationsDecide", "/player-character/update": "playerCharacterUpdate"};
+    var routeMethods = {"/games/list": "gamesList","/feedback": "feedback", "/entities/upsert": "entitiesUpsert", "/preference-correction": "preferenceCorrection", "/games/co-create/start": "gamesCoCreateStart", "/games/co-create/draft": "gamesCoCreateDraft", "/state": "state", "/bind": "bind", "/games/confirm-co-creation": "gamesConfirmCoCreation", "/chapters/create": "chaptersCreate", "/chapters/confirm": "chaptersConfirm", "/chapters/cancel": "chaptersCancel", "/session/edit": "sessionEdit", "/chapters/end": "chaptersEnd", "/archives/edit": "archivesEdit", "/workspace/state": "workspaceState", "/workspace/games": "workspaceGames", "/consultations/state": "consultationsState", "/consultations/decide": "consultationsDecide", "/player-character/update": "playerCharacterUpdate"};
     function remoteCall(endpoint, body) {
       return Promise.resolve().then(function () {
         return remoteRef.tarven[routeMethods[endpoint]](JSON.parse(JSON.stringify(body || {})));
@@ -781,11 +781,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function triggerStartNewStorySession() {
+    function triggerStartNewStorySession(inheritFromGameId) {
       if (isStartingNewStory) return Promise.resolve();
       isStartingNewStory = true;
       return postTarven('/games/co-create/start', {
         skipInitialLlmGreeting: true,
+        inheritFromGameId: inheritFromGameId,
       })
         .then(function (res) {
           var createdGame = res && res.game;
@@ -803,6 +804,7 @@ window.__ModuleLoader__.load({
         .catch(function (error) {
           console.error('Tarven 开启新篇失败', error);
           showToast('开启新篇遇到问题，请重试', 'error');
+          throw error;
         })
         .finally(function () {
           setTimeout(function () {
@@ -1509,7 +1511,7 @@ window.__ModuleLoader__.load({
         })
           .then(function () {
             setLongTermNote('');
-            showToast('已更新跨局阅读偏好', 'success');
+            showToast('已更新阅读偏好', 'success');
             return sharedStore.refresh(activeGame.gameId);
           })
           .finally(function () {
@@ -1540,7 +1542,7 @@ window.__ModuleLoader__.load({
             h(
               'span',
               { className: 'tv-peer-sub' },
-              '查看与调整本篇专属叙事方向，或管理在多篇故事中沉淀下来的跨局阅读审美'
+              '查看与调整本篇专属叙事方向，或管理在多篇故事中沉淀下来的阅读审美'
             )
           ),
           h(
@@ -1548,7 +1550,7 @@ window.__ModuleLoader__.load({
             { className: 'tv-tab-group' },
             [
               { id: 'direction', label: '本篇故事基调' },
-              { id: 'longterm', label: '跨局阅读喜好' },
+              { id: 'longterm', label: '阅读偏好' },
             ].map(function (t) {
               return h(
                 'button',
@@ -1581,7 +1583,7 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'tv-field-label' },
-                      '调整本篇故事的节奏或文风要求（仅对当前故事生效，不影响跨局喜好）'
+                      '调整本篇故事的节奏或文风要求（仅对当前故事生效，不影响阅读偏好）'
                     ),
                     h('textarea', {
                       className: 'tv-textarea',
@@ -1615,11 +1617,11 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'tv-field-label' },
-                      '补充或修正跨局长期阅读偏好（可选）'
+                      '补充或修正长期阅读偏好（可选）'
                     ),
                     h('textarea', {
                       className: 'tv-textarea',
-                      placeholder: '选填：明确提出你在所有故事中长期偏好的文笔风格、人物塑造或叙事习惯……',
+                      placeholder: '选填：明确提出你希望在本篇积累、以后可继承的偏好的文笔风格、人物塑造或叙事习惯……',
                       value: longTermNote,
                       onChange: function (e) {
                         setLongTermNote(e.target.value);
@@ -1629,7 +1631,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { style: { display: 'flex', justifyContent: 'flex-end' } },
                       renderActionButton(
-                        busy ? '保存中…' : '更新跨局阅读喜好',
+                        busy ? '保存中…' : '更新阅读偏好',
                         handleAddLongTermNote,
                         'primary',
                         busy || !longTermNote.trim()
@@ -1647,24 +1649,31 @@ window.__ModuleLoader__.load({
     // in DSH native Chat and returns focus to the conversation view.
     // ============================================================================
     function TarvenNewStoryLauncherPanel() {
-      var launchedRef = useRef ? useRef(false) : { current: false };
-
-      useEffect(function () {
-        if (launchedRef.current) return;
-        launchedRef.current = true;
-        if (layoutRef && typeof layoutRef.selectPanel === 'function') {
-          try {
-            layoutRef.selectPanel(null);
-          } catch (e) {}
-        }
-        triggerStartNewStorySession();
+      var launched = useRef(false);
+      var games = useState(null), selected = useState(''), busy = useState(false), error = useState('');
+      function close() { if (layoutRef) layoutRef.selectPanel(null); }
+      function start(source) {
+        busy[1](true); error[1]('');
+        return triggerStartNewStorySession(source || undefined).then(close).catch(function(e) {
+          error[1](e.message || '创建失败，请重试');
+        }).finally(function() { busy[1](false); });
+      }
+      useEffect(function() {
+        if (launched.current) return;
+        launched.current = true;
+        remoteCall('/games/list', {}).then(function(items) {
+          games[1](items);
+          if (!items.length) start();
+        }).catch(function(e) { error[1](e.message); });
       }, []);
-
-      return h(
-        'div',
-        { className: 'tv-peer-tab-view' },
-        h('div', { className: 'tv-empty' }, '正在开启新篇共创会话……')
-      );
+      var body = h('div', {className:'tv-peer-tab-view'},
+        h('p', null, '可继承一个故事的阅读偏好，之后各篇独立积累。'),
+        h('select', {className:'tv-input', value:selected[0], disabled:busy[0], onChange:function(e){selected[1](e.target.value);}},
+          h('option',{value:''},'不继承'), (games[0] || []).map(function(g){return h('option',{key:g.gameId,value:g.gameId},g.title + ' · ' + new Date(g.createdAt).toLocaleString());})),
+        error[0] ? h('p',{role:'alert'},error[0]) : null,
+        renderActionButton('取消',close,'ghost',busy[0]),
+        renderActionButton(busy[0] ? '正在创建…' : '开启新篇',function(){start(selected[0]);},'primary',busy[0] || !games[0]));
+      return Modal && games[0] && games[0].length ? h(Modal,{open:true,title:'开启新篇',onClose:function(){if(!busy[0])close();}},body) : body;
     }
 
     // ============================================================================

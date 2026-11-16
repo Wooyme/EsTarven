@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { resolveDshProfile, setupDshProfile } from '../src/tarven/dsh-profile.ts';
 import {
   checkFilePermission,
@@ -136,11 +136,10 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const ws = createTempWorkspace('tarven-perm-');
     const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
-    const playerId = rt.defaultPlayerId;
+    const gameId = rt.getActiveGameId();
 
     const storyActor = {
       kind: 'story_agent' as const,
-      playerId,
       gameId: 'game-1',
     };
 
@@ -149,7 +148,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       checkFilePermission(
         ws,
         storyActor,
-        `players/${playerId}/observers/character/SUMMARY.md`,
+        `games/${gameId}/player/observers/character/SUMMARY.md`,
         'write',
       ).allowed,
       false,
@@ -158,7 +157,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       checkFilePermission(
         ws,
         storyActor,
-        `players/${playerId}/observer-events/events.jsonl`,
+        `games/${gameId}/player/observer-events/events.jsonl`,
         'write',
       ).allowed,
       false,
@@ -169,7 +168,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       checkFilePermission(
         ws,
         storyActor,
-        `players/${playerId}/observers/character/MEMORY.md`,
+        `games/${gameId}/player/observers/character/MEMORY.md`,
         'read',
       ).allowed,
       false,
@@ -178,7 +177,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       checkFilePermission(
         ws,
         storyActor,
-        `players/${playerId}/observers/plot/HYPOTHESES.md`,
+        `games/${gameId}/player/observers/plot/HYPOTHESES.md`,
         'read',
       ).allowed,
       false,
@@ -186,14 +185,14 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
     // Story Agent CAN read PROFILE.md and observers/<domain>/SUMMARY.md
     assert.equal(
-      checkFilePermission(ws, storyActor, `players/${playerId}/PROFILE.md`, 'read').allowed,
+      checkFilePermission(ws, storyActor, `games/${gameId}/player/PROFILE.md`, 'read').allowed,
       true,
     );
     assert.equal(
       checkFilePermission(
         ws,
         storyActor,
-        `players/${playerId}/observers/character/SUMMARY.md`,
+        `games/${gameId}/player/observers/character/SUMMARY.md`,
         'read',
       ).allowed,
       true,
@@ -208,14 +207,14 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     // Observer isolation: CharacterObserver can write to its own directory, but NOT games/ or other observers
     const charObsActor = {
       kind: 'observer' as const,
-      playerId,
+      gameId,
       domain: 'character' as const,
     };
     assert.equal(
       checkFilePermission(
         ws,
         charObsActor,
-        `players/${playerId}/observers/character/MEMORY.md`,
+        `games/${gameId}/player/observers/character/MEMORY.md`,
         'write',
       ).allowed,
       true,
@@ -224,7 +223,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       checkFilePermission(
         ws,
         charObsActor,
-        `players/${playerId}/observers/plot/MEMORY.md`,
+        `games/${gameId}/player/observers/plot/MEMORY.md`,
         'write',
       ).allowed,
       false,
@@ -283,13 +282,13 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
-    const allEvents = rt.store.readAllRaw(rt.defaultPlayerId);
+    const allEvents = rt.store.readAllRaw(rt.getActiveGameId());
     assert.ok(allEvents.length > 0);
 
     for (const ev of allEvents) {
       assert.equal(ev.schemaVersion, 1);
       assert.ok(ev.eventId);
-      assert.ok(ev.playerId);
+      assert.ok(ev.gameId);
       assert.ok(ev.createdAt);
       assert.ok(ev.domain);
       assert.ok(['Hypothesis', 'Exposure', 'Feedback', 'Inference'].includes(ev.kind));
@@ -300,7 +299,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const sampleEvent = allEvents[0];
     const countBefore = allEvents.length;
     rt.store.append(sampleEvent);
-    assert.equal(rt.store.readAllRaw(rt.defaultPlayerId).length, countBefore);
+    assert.equal(rt.store.readAllRaw(rt.getActiveGameId()).length, countBefore);
   });
 
   it('4. 多域独立性与错误容忍测试 (Direct UI Routing & Fault Containment)', async () => {
@@ -352,7 +351,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const rt = new TarvenRuntime(ws, { maxTurnsPerSession: 5, llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
-    const initialState = rt.observers.getSessionState(rt.defaultPlayerId, 'plot');
+    const initialState = rt.observers.getSessionState(rt.getActiveGameId(), 'plot');
     const initialSessionId = initialState.sessionId;
 
     // Trigger 6 explicit plot feedback events (> 5 threshold)
@@ -366,21 +365,21 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       });
     }
 
-    const rotatedState = rt.observers.getSessionState(rt.defaultPlayerId, 'plot');
+    const rotatedState = rt.observers.getSessionState(rt.getActiveGameId(), 'plot');
     assert.notEqual(rotatedState.sessionId, initialSessionId);
     assert.ok(rotatedState.generation > initialState.generation);
     assert.ok(rotatedState.rotationHistory.length >= 1);
 
-    // Check compaction archive in observations/ and bounded MEMORY.md
-    const obsDir = path.join(ws, 'players', rt.defaultPlayerId, 'observers', 'plot', 'observations');
+    // Rotation must not truncate the Agent-maintained memory.
+    const obsDir = path.join(ws, 'games', rt.getActiveGameId(), 'player', 'observers', 'plot', 'observations');
     const archiveFiles = fs.readdirSync(obsDir).filter((f) => f.startsWith('compaction-gen-'));
-    assert.ok(archiveFiles.length >= 1);
+    assert.equal(archiveFiles.length, 0);
 
     const memoryMd = fs.readFileSync(
-      path.join(ws, 'players', rt.defaultPlayerId, 'observers', 'plot', 'MEMORY.md'),
+      path.join(ws, 'games', rt.getActiveGameId(), 'player', 'observers', 'plot', 'MEMORY.md'),
       'utf-8',
     );
-    assert.ok(memoryMd.includes('长期精炼结论'));
+    assert.ok(memoryMd.trim().length > 0);
   });
 
   it('6. 偏好归因测试 (Nuanced Attribution: Hate Person vs Love Tension, Uninterested, Conditional Style)', async () => {
@@ -400,7 +399,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
 
     assert.ok(resA.observerResult);
     assert.equal(resA.observerResult.result, 'updated');
-    const charInferences = rt.store.listEvents(rt.defaultPlayerId, {
+    const charInferences = rt.store.listEvents(rt.getActiveGameId(), {
       kind: 'Inference',
       domain: 'character',
     }) as ObservationEnvelope<InferencePayload>[];
@@ -416,7 +415,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       freeText: '非常喜欢雨夜对峙时的动作留白与光影细节',
     });
     assert.ok(resB.observerResult);
-    const writingInferences = rt.store.listEvents(rt.defaultPlayerId, {
+    const writingInferences = rt.store.listEvents(rt.getActiveGameId(), {
       kind: 'Inference',
       domain: 'writing',
     }) as ObservationEnvelope<InferencePayload>[];
@@ -454,7 +453,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       freeText: '喜欢女王殿下在谈判中表现出的筹码博弈感',
     });
 
-    const exposures = rt.store.listEvents(rt.defaultPlayerId, {
+    const exposures = rt.store.listEvents(rt.getActiveGameId(), {
       kind: 'Exposure',
       domain: 'character',
       targetId: 'isabella',
@@ -472,13 +471,13 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     await seedTestStoryGame(rt, 'game-1');
 
     const profileBeforeGame2 = fs.readFileSync(
-      path.join(ws, 'players', rt.defaultPlayerId, 'PROFILE.md'),
+      path.join(ws, 'games', rt.getActiveGameId(), 'player', 'PROFILE.md'),
       'utf-8',
     );
 
     // Start Game 2 in Co-Creation mode with a temporary taste override
     const game2Init = await rt.world.createGameInCoCreation({
-      playerId: rt.defaultPlayerId,
+
       gameId: 'game-2',
       title: '星海孤航：静默黎明',
       themeOverride: '轻松太空日常与冷幽默单元剧',
@@ -497,7 +496,7 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     assert.ok(negRes.directionContent.includes('慢节奏太空日常与轻松冷幽默'));
     // Long-term PROFILE.md must NOT be overwritten by current-game co-creation override
     const profileAfterNeg = fs.readFileSync(
-      path.join(ws, 'players', rt.defaultPlayerId, 'PROFILE.md'),
+      path.join(ws, 'games', rt.getActiveGameId(), 'player', 'PROFILE.md'),
       'utf-8',
     );
     assert.equal(profileAfterNeg, profileBeforeGame2);
@@ -517,8 +516,8 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     const rt = new TarvenRuntime(ws, { llmDriver: new FixtureLlmDriver() });
     await seedTestStoryGame(rt, 'game-1');
 
-    const charTurnBefore = rt.observers.getSessionState(rt.defaultPlayerId, 'character').turnCount;
-    const plotTurnBefore = rt.observers.getSessionState(rt.defaultPlayerId, 'plot').turnCount;
+    const charTurnBefore = rt.observers.getSessionState(rt.getActiveGameId(), 'character').turnCount;
+    const plotTurnBefore = rt.observers.getSessionState(rt.getActiveGameId(), 'plot').turnCount;
 
     // Pure dialogue turn without new characters, world consults, or UI feedback -> 0 Observer runs
     const t3 = await rt.executeStoryTurn({
@@ -527,11 +526,11 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
     });
     assert.equal(t3.invokedObserverTools.length, 0);
     assert.equal(
-      rt.observers.getSessionState(rt.defaultPlayerId, 'character').turnCount,
+      rt.observers.getSessionState(rt.getActiveGameId(), 'character').turnCount,
       charTurnBefore,
     );
     assert.equal(
-      rt.observers.getSessionState(rt.defaultPlayerId, 'plot').turnCount,
+      rt.observers.getSessionState(rt.getActiveGameId(), 'plot').turnCount,
       plotTurnBefore,
     );
 

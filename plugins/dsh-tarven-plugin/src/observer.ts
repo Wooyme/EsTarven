@@ -22,7 +22,7 @@ export function feedbackSchema(domain: ObserverDomain): ObjectJsonSchema {
   return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } as ObjectJsonSchema;
 }
 
-export function createFeedbackAnalysisRunner(ctx: any, config?: any, timeoutMs = 180000): FeedbackAnalysisRunner {
+export function createFeedbackAnalysisRunner(ctx: any, config?: any, timeoutMs = config?.observerTimeoutMs ?? 600000): FeedbackAnalysisRunner {
   const run = createManagedTaskRunner(ctx, timeoutMs, config);
   const shutdown = new AbortController();
   ctx.on('dispose', () => shutdown.abort(new Error('偏好分析已停止')));
@@ -32,7 +32,7 @@ export function createFeedbackAnalysisRunner(ctx: any, config?: any, timeoutMs =
       input: { parentSessionId: context.parentSessionId,
         signal: context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal },
       namePrefix: `${params.domain}-observer`, modelRole: `${params.domain}Observer`,
-      taskName: '偏好分析', label: '阅读偏好分析', preset: `tarven-${params.domain}-observer`,
+      cwd: params.directory, taskName: '偏好分析', label: '阅读偏好分析', preset: `tarven-${params.domain}-observer`,
       prompt: buildFeedbackAnalysisPrompt(params) + '\n请调用 structured_output 提交结果。',
       schema: feedbackSchema(params.domain), onStarted: id => { nativeSessionId = id; },
     });

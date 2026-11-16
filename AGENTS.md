@@ -20,7 +20,7 @@
   - **禁止使用 Modal 的场景**：凡涉及长文本阅读、复杂目录浏览、多层级设定管理或章节回顾的功能，一律不得放进 Modal。
 - **同级 Tab 与左侧菜单栏布局**：
   - **同级视图 Tab（`conversation.view`）**：「设定集 (`tarven-codex`)」「故事脉络 (`tarven-timeline`)」「阅读偏好 (`tarven-preferences`)」必须注册在与「对话 (`chat`)」「轨迹 (`trajectory`)」同级的顶部视图 Tab 中，使用完整会话工作区宽度展示长文本与详情。
-  - **左侧菜单栏（`sidebar.panellist`）**：「开启新篇 (`tarven-new-story`)」放置在 DSH 左侧菜单栏中，点击后直接开启新的共创会话。
+  - **左侧菜单栏（`sidebar.panellist`）**：「开启新篇 (`tarven-new-story`)」放置在 DSH 左侧菜单栏中，有旧游戏时点击后通过简单选择弹窗选择是否继承阅读偏好，无旧游戏时直接开启新的共创会话。
 
 ## 3. 感受与偏好反馈的可选输入框规范
 - 在「情节感受」「文笔感受」以及「设定集的偏好」（人物偏好、场景偏好、世界设定偏好）中，除了提供轻量的态度/登场频率选项外，**必须包含一个清晰可用的可选输入框（Optional Input）**，以便用户在必要时明确提出自己的具体感受或改进要求。
@@ -28,3 +28,9 @@
 ## 4. 纯 Prompt 驱动与双阶段会话隔离
 - **开篇共创与故事正文隔离**：开篇共创引导（Co-Creation Guide Agent）与正式故事推进（Story Agent）拥有各自独立的上下文与会话，但两者统一沿用 DSH WebUI 原生 Chat 视图进行对话，不单独弹出共创 Modal。
 - **零预设与零引导污染**：系统内保持干净，不包含任何写死的正则匹配、关键词触发器或预设世界模板；不对玩家展示“待聊”检查项，也不提供任何快捷回复按钮，由 Agent 通过自然对话完成引导与叙事。
+
+## 5. Observer 文件维护与继承
+- Observer 的 cwd 为 `games/<gameId>/player/observers/<domain>/`，通过 DSH 原生 shell 和文件工具直接维护 MEMORY.md、HYPOTHESES.md、SUMMARY.md；prompt 由代码提供，不使用 AGENT.md。
+- 宿主负责调度、事件日志和画像汇总，不通过结构化输出生成或重写偏好文档。Markdown 不包含事件编号、假设编号或机器引用。
+- 新篇可选择复制来源游戏的 PROFILE.md 和五个领域的三份偏好文件，其他状态初始化为空。每局固定一个 player，不使用 playerId。
+- 默认 Observer 超时为 10 分钟，可通过 observerTimeoutMs 配置；失败保留已完成的文件修改，重试从当前状态继续。

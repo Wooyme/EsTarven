@@ -37,7 +37,6 @@ export interface StoryTurnExecutionResult {
 
 export class TarvenRuntime {
   public readonly workspaceRoot: string;
-  public readonly defaultPlayerId: string;
   public readonly store: ProtocolEventStore;
   public readonly observers: ObserverManager;
   public readonly world: WorldStore;
@@ -50,7 +49,6 @@ export class TarvenRuntime {
   constructor(
     workspaceRoot: string,
     options?: {
-      playerId?: string;
       maxTurnsPerSession?: number;
       maxContextBytes?: number;
       llmDriver?: LlmDriver;
@@ -60,7 +58,6 @@ export class TarvenRuntime {
     },
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
-    this.defaultPlayerId = options?.playerId ?? 'default-player';
     this.llmDriver = options?.llmDriver ?? new PromptDrivenLlmDriver();
     this.store = new ProtocolEventStore(this.workspaceRoot);
     this.observers = new ObserverManager(this.workspaceRoot, this.store, {
@@ -74,16 +71,15 @@ export class TarvenRuntime {
       onSceneConsulted: (input, output) => this.world.persistSceneConsultation(input, output),
     });
     this.world = new WorldStore(this.workspaceRoot, this.store, this.observers, this.llmDriver);
+    for (const game of this.world.listGames()) this.observers.ensurePlayerInitialized(game.gameId);
     this.turns = this.world.turns;
     this.promptContext = new PromptContextAssembler(this.observers, this.world);
-    this.observers.ensurePlayerInitialized(this.defaultPlayerId);
   }
 
   /**
    * Ensures player directories exist and loads any existing game on disk without seeding hardcoded demo stories.
    */
   public async ensureDefaultDemoGameSeeded(): Promise<void> {
-    this.observers.ensurePlayerInitialized(this.defaultPlayerId);
     const existing = this.world.listGames();
     if (existing.length > 0) {
       this.activeGameId = existing[0].gameId;
@@ -120,11 +116,12 @@ export class TarvenRuntime {
 
   public async startCoCreationSession(input?: {
     gameId?: string;
+    inheritFromGameId?: string;
     skipInitialLlmGreeting?: boolean;
   }) {
     const out = await this.world.startCoCreationSession({
-      playerId: this.defaultPlayerId,
       gameId: input?.gameId,
+      inheritFromGameId: input?.inheritFromGameId,
       skipInitialLlmGreeting: input?.skipInitialLlmGreeting,
     });
     this.activeGameId = out.game.gameId;
@@ -343,7 +340,7 @@ export class TarvenRuntime {
     const worldDir = this.world.getWorldDir(gameId);
     const storyActor: ActorRole = {
       kind: 'story_agent',
-      playerId: game.playerId,
+
       gameId,
     };
 
@@ -387,7 +384,6 @@ export class TarvenRuntime {
 
     if (input.consultWorldTopic) {
       const worldRes = await this.observers.consultWorld({
-        playerId: game.playerId,
         gameId,
         context: input.consultWorldTopic.context,
         themeOverride: input.consultWorldTopic.themeOverride,
@@ -419,9 +415,8 @@ export class TarvenRuntime {
 
     if (input.consultSceneAtmosphere) {
       const sceneRes = await this.observers.consultScene({
-        playerId: game.playerId,
-        gameId,
         ...input.consultSceneAtmosphere,
+        gameId,
         sceneState:this.world.scenes.context(gameId,'standalone',input.consultSceneAtmosphere.parentSceneId),
       });
       invokedTools.push('consult_scene');
@@ -433,7 +428,6 @@ export class TarvenRuntime {
     if (input.introduceCharacter) {
       const charSpec = input.introduceCharacter;
       const designRes = await this.observers.designCharacter({
-        playerId: game.playerId,
         gameId,
         turnId,
         worldContext: game.title,
@@ -457,7 +451,6 @@ export class TarvenRuntime {
 
       const snapshotId = `ver-${charSpec.id}-t${nextTurnNumber}`;
       this.store.saveTextSnapshot({
-        playerId: game.playerId,
         snapshotId,
         gameId,
         turnId,
@@ -465,7 +458,6 @@ export class TarvenRuntime {
         text: storyParagraph,
       });
       this.store.recordExposure({
-        playerId: game.playerId,
         domain: 'character',
         gameId,
         turnId,
@@ -549,7 +541,7 @@ export class TarvenRuntime {
         `TOOL_GUARD_VIOLATION: Story Agent must invoke 'design_character' before creating formal character file characters/${input.characterId}.md`,
       );
     }
-    const exposures = this.store.listEvents(game.playerId, {
+    const exposures = this.store.listEvents(game.gameId, {
       kind: 'Exposure',
       domain: 'character',
       gameId: input.gameId,
@@ -568,7 +560,7 @@ export class TarvenRuntime {
       this.workspaceRoot,
       {
         kind: 'story_agent',
-        playerId: game.playerId,
+
         gameId: input.gameId,
       },
       targetPath,
@@ -594,11 +586,10 @@ export class TarvenRuntime {
     observerResult: ObserverRunResult | null;
   }> {
     const gameId = input.gameId || this.getActiveGameId();
-    const playerId = gameId ? this.world.getGame(gameId).playerId : this.defaultPlayerId;
+    this.world.getGame(gameId);
 
     const fbEnv = this.store.recordFeedback({
-      playerId,
-      gameId: gameId || 'cross-game',
+      gameId,
       turnId: input.turnId ?? 'turn-latest',
       target: input.target,
       uiEntry: input.uiEntry,
@@ -614,28 +605,28 @@ export class TarvenRuntime {
     return { feedbackEnvelope: fbEnv, observerResult };
   }
 
-  public getDashboardState(gameId?: string) {
+  public getDashboardState(requestedGameId?: string) {
     const games = this.world.listGames();
-    const targetGameId = gameId || this.getActiveGameId();
-    const playerId = this.defaultPlayerId;
-    const profilePath = path.join(this.workspaceRoot, 'players', playerId, 'PROFILE.md');
-    const profileMd = fs.existsSync(profilePath)
+    const targetGameId = requestedGameId || this.getActiveGameId();
+    const gameId = games.some(g => g.gameId === targetGameId) ? targetGameId : '';
+    const profilePath = path.join(this.workspaceRoot, 'games', gameId, 'player', 'PROFILE.md');
+    const profileMd = !gameId ? '' : fs.existsSync(profilePath)
       ? fs.readFileSync(profilePath, 'utf-8')
-      : this.observers.rebuildProfileIndex(playerId);
+      : this.observers.rebuildProfileIndex(gameId);
 
     const summaries: Record<ObserverDomain, string> = {
-      character: this.observers.readObserverFiles(playerId, 'character').summaryMd,
-      plot: this.observers.readObserverFiles(playerId, 'plot').summaryMd,
-      world: this.observers.readObserverFiles(playerId, 'world').summaryMd,
-      scene: this.observers.readObserverFiles(playerId, 'scene').summaryMd,
-      writing: this.observers.readObserverFiles(playerId, 'writing').summaryMd,
+      character: (gameId ? this.observers.readObserverFiles(gameId, 'character').summaryMd : ''),
+      plot: (gameId ? this.observers.readObserverFiles(gameId, 'plot').summaryMd : ''),
+      world: (gameId ? this.observers.readObserverFiles(gameId, 'world').summaryMd : ''),
+      scene: (gameId ? this.observers.readObserverFiles(gameId, 'scene').summaryMd : ''),
+      writing: (gameId ? this.observers.readObserverFiles(gameId, 'writing').summaryMd : ''),
     };
 
     if (!targetGameId || !games.some((g) => g.gameId === targetGameId)) {
       return {
         hasActiveGame: false,
         activeGameId: '',
-        playerId,
+        gameId,
         debugMode: this.debugMode,
         games,
         game: null,
@@ -661,7 +652,7 @@ export class TarvenRuntime {
     const worldFiles = this.world.readWorldFiles(targetGameId);
 
     const observerDetails = OBSERVER_DOMAINS.map((domain) => {
-      const files = this.observers.readObserverFiles(playerId, domain);
+      const files = this.observers.readObserverFiles(gameId, domain);
       return {
         domain,
         ...files,
@@ -672,8 +663,8 @@ export class TarvenRuntime {
       targetGameId,
     );
     const cacheMetrics: PromptCacheMetrics = this.promptContext.getMetrics();
-    const recentEvents = this.store.listEvents(playerId).slice(-40).reverse();
-    const effectiveExposures = this.store.listEvents(playerId, {
+    const recentEvents = this.store.listEvents(gameId).slice(-40).reverse();
+    const effectiveExposures = this.store.listEvents(gameId, {
       kind: 'Exposure',
       gameId: targetGameId,
     });
@@ -682,7 +673,7 @@ export class TarvenRuntime {
       playerCharacter: this.world.getPlayerCharacter(targetGameId),
       hasActiveGame: true,
       activeGameId: targetGameId,
-      playerId,
+      gameId,
       debugMode: this.debugMode,
       games,
       game,

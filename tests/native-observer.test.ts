@@ -5,13 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFeedbackAnalysisRunner, feedbackSchema } from '../plugins/dsh-tarven-plugin/src/observer.ts';
 import { apply } from '../plugins/dsh-tarven-plugin/src/observer-agent.ts';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { OBSERVER_DOMAINS } from '../src/tarven/types.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 import { createRequire } from 'node:module';
 const { assertObjectJsonSchema } = createRequire(new URL('../plugins/dsh-tarven-plugin/src/observer.ts', import.meta.url))('@deepseek-ai/dsh-tools');
 
-const params = (domain: any) => ({ domain, agentPrompt: '', currentMemory: '', currentHypotheses: '', currentSummary: '',
+const params = (domain: any) => ({ domain, directory: os.tmpdir(), agentPrompt: '', currentMemory: '', currentHypotheses: '', currentSummary: '',
   target: { type: 'story_message' as const, id: 'message' }, feedback: { polarity: 'like', freeText: '更细腻的描写' } as any, feedbackEventId: 'feedback' });
 function fixture(timeout = 1000) {
   const specs: any[] = [], listeners: any[] = [];
@@ -37,6 +37,7 @@ test('all observers create distinct native children, inherit models and validate
     assert.notEqual(a.nativeSessionId, b.nativeSessionId);
     const spec = f.specs.at(-1);
     assert.equal(spec.parent, f.parent);
+    assert.equal(spec.cwd, os.tmpdir());
     assert.equal(spec.provider, 'spawn'); assert.equal(spec.delivery, 'caller');
     assert.equal(spec.agentPreset, `tarven-${domain}-observer`);
     assert.match(spec.name, /^[a-z][a-z0-9-]{0,31}$/);
@@ -85,7 +86,7 @@ test('native analysis commits only validated results and deduplicates durable ev
   const f = fixture(), driver = new FixtureLlmDriver();
   driver.analyzeFeedback = async () => { throw new Error('direct completion forbidden'); };
   const runtime = new TarvenRuntime(root, { llmDriver: driver, feedbackAnalysisRunner: f.run });
-  const envelope = (id: string) => runtime.store.recordFeedback({ playerId: runtime.defaultPlayerId, gameId: 'game',
+  const envelope = (id: string) => runtime.store.recordFeedback({  gameId: 'game',
     target: { type: 'story_message', id }, uiEntry: 'message_plot', polarity: 'like', freeText: '更细腻的描写' });
   const execution = { parentSessionId: 'parent' };
   try {
@@ -95,26 +96,26 @@ test('native analysis commits only validated results and deduplicates durable ev
     assert.notEqual(result?.sessionId, result?.nativeSessionId);
     await runtime.observers.processFeedback(event, execution);
     assert.equal(f.specs.length, 1);
-    const before = runtime.observers.readObserverFiles(runtime.defaultPlayerId, 'plot');
+    const before = runtime.observers.readObserverFiles('game', 'plot');
     const second = envelope('two');
     f.result({ stopReason: 'completed', structured: {} });
     await assert.rejects(runtime.observers.processFeedback(second, execution));
-    assert.deepEqual(runtime.observers.readObserverFiles(runtime.defaultPlayerId, 'plot'), before);
+    assert.deepEqual(runtime.observers.readObserverFiles('game', 'plot'), before);
     f.result(undefined);
     await runtime.observers.processFeedback(second, execution);
     assert.ok(f.specs.at(-1).prompt[0].text.includes(before.memoryMd));
     assert.equal(f.specs.length, 3);
-    const empty = runtime.store.recordFeedback({ playerId: runtime.defaultPlayerId, gameId: 'game', target: { type: 'story_message', id: 'empty' }, uiEntry: 'message_plot', polarity: 'undetermined', freeText: '' });
+    const empty = runtime.store.recordFeedback({  gameId: 'game', target: { type: 'story_message', id: 'empty' }, uiEntry: 'message_plot', polarity: 'undetermined', freeText: '' });
     await runtime.observers.processFeedback(empty, execution);
     assert.equal(f.specs.length, 3);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
-test('observer presets isolate tools and guard malformed results', () => {
+test('observer presets isolate tools and guard malformed results', async () => {
   for (const domain of OBSERVER_DOMAINS) {
     let created: any, guard: any;
-    apply({ systemPrompt: { suppressRuntimeContext() {}, section: (s: any) => assert.match(s.text, /归属/) }, on: (_: any, fn: any) => { created = fn; } }, { domain });
-    created({ agent: { session: { append: (_: any, data: any) => assert.equal(data.mode, 'read-only') }, ctx: { tools: {
-      restrict: (policy: any) => assert.deepEqual(policy, { allow: [] }), guard: (fn: any) => { guard = fn; },
+    await apply({ plugin: async () => {}, systemPrompt: { suppressRuntimeContext() {}, section: (s: any) => assert.match(s.text, /归属/) }, on: (_: any, fn: any) => { created = fn; } }, { domain });
+    created({ agent: { session: { append: (_: any, data: any) => assert.equal(data.mode, 'workspace-write') }, ctx: { tools: {
+      restrict: (policy: any) => assert.deepEqual(policy, { allow: ['bash', 'read', 'write', 'edit', 'apply_patch'] }), guard: (fn: any) => { guard = fn; },
     } } } });
     assert.ok(guard({ name: 'structured_output', arguments: {} }));
   }

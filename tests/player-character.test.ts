@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {Context} from '@deepseek-ai/cordis';
 import {TarvenService} from '../plugins/dsh-tarven-plugin/src/service.ts';
-import {TarvenRuntime} from '../src/tarven/runtime.ts';
+import {TarvenRuntime} from './helpers/runtime.ts';
 import {FixtureLlmDriver} from './helpers/fixture-llm-driver.ts';
 async function fixture(){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'player-character-'));
@@ -23,9 +23,9 @@ test('co-creation requires a player name, creates a separate editable profile an
   assert.deepEqual(f.runtime.world.getPlayerCharacter(f.id),{name:'阿舟',description:'钟表匠',revision:1});
   assert.equal(f.runtime.world.listEntityCards(f.id).length,0);
   assert.equal(fs.existsSync(path.join(f.runtime.world.getWorldDir(f.id),'characters/protagonist.md')),false);
-  const before=f.runtime.store.listEvents(f.runtime.world.getGame(f.id).playerId).length;
+  const before=f.runtime.store.listEvents(f.runtime.world.getGame(f.id).gameId).length;
   f.service.playerCharacterUpdate({dshSessionId:'story',name:'小舟',description:'旅行中的钟表匠',revision:1});
-  assert.equal(f.runtime.store.listEvents(f.runtime.world.getGame(f.id).playerId).length,before);
+  assert.equal(f.runtime.store.listEvents(f.runtime.world.getGame(f.id).gameId).length,before);
   assert.match(f.runtime.getDshPromptBundle(f.id).runtimeContextText,/小舟/);
   assert.match(f.runtime.getDshPromptBundle(f.id).runtimeContextText,/旅行中的钟表匠/);
   assert.throws(()=>f.service.playerCharacterUpdate({dshSessionId:'story',name:'过期',description:'',revision:1}),/已更新/);

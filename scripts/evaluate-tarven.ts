@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from '../tests/helpers/runtime.ts';
 import { FixtureLlmDriver } from '../tests/helpers/fixture-llm-driver.ts';
 import { OBSERVER_DOMAINS } from '../src/tarven/types.ts';
 
@@ -123,7 +123,7 @@ async function runStageFEvaluation() {
   const metrics = state.cacheMetrics;
 
   const observerReport = OBSERVER_DOMAINS.map((dom) => {
-    const files = rt.observers.readObserverFiles(rt.defaultPlayerId, dom);
+    const files = rt.observers.readObserverFiles(rt.getActiveGameId(), dom);
     return {
       domain: dom,
       generation: files.sessionState.generation,
@@ -150,7 +150,7 @@ async function runStageFEvaluation() {
           totalTurnsMeasured: metrics.totalTurnsMeasured,
         },
         observerReport,
-        totalPopEvents: rt.store.readAllRaw(rt.defaultPlayerId).length,
+        totalPopEvents: rt.store.readAllRaw(rt.getActiveGameId()).length,
       },
       null,
       2,

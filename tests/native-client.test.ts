@@ -9,7 +9,7 @@ import TypertRegistry from '@deepseek-ai/dsh-typert-registry';
 import * as Gateway from '@deepseek-ai/dsh-api-gateway/client';
 import remote from '../plugins/dsh-tarven-plugin/src/remote.ts';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 
 test('new-story UI uses a declared Remote namespace and binds before sending', async () => {
@@ -113,6 +113,7 @@ test('new-story UI uses a declared Remote namespace and binds before sending', a
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, [
       'tarven/workspaceGames',
+      'tarven/gamesList',
       'tarven/gamesCoCreateStart',
       'tarven/bind',
       'tarven/state',

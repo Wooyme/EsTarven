@@ -9,7 +9,7 @@ function fixture(result?: any, timeoutMs = 1000) {
   const controller = new AbortController();
   const params = {
     agentPrompt: '角色设计', summaryMd: '', hypothesesMd: '',
-    input: { playerId: 'player', gameId: 'game', parentSessionId: 'parent',
+    input: {  gameId: 'game', parentSessionId: 'parent',
       signal: controller.signal, roleInStory: '值守员', worldContext: '夜晚渡口' },
   };
   const parent = { session: { id: 'parent' } };

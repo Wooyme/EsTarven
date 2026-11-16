@@ -5,28 +5,16 @@ import { PromptDrivenLlmDriver } from '../src/tarven/llm-driver.ts';
 const driver = new PromptDrivenLlmDriver();
 const cases = [
   {
-    name: 'feedback', json: true,
-    run: () => driver.analyzeFeedback({
-      domain: 'character', agentPrompt: '', currentMemory: '', currentHypotheses: '',
-      currentSummary: '', target: { type: 'character', id: 'opponent' }, feedbackEventId: 'feedback-1',
-      feedback: { feedbackId: 'feedback-1', uiEntry: 'character_card', polarity: 'dislike',
-        continueSeeingRating: 'high', freeText: '希望继续看到对手戏' },
-    }),
-    response: { actualKeywords: ['对手戏'], judgment: 'undetermined', conclusionSummary: '需要更多证据',
-      applicableConditions: [], counterExamples: [], uncertainty: 'high', hypothesisFeature: '对手戏', characterHypotheses: [],
-      alternativeExplanations: [], questionsToTest: [] },
-  },
-  {
     name: 'world', json: true,
     run: () => driver.consultWorld({ agentPrompt: '', worldSummary: '', characterSummary: '',
-      plotSummary: '', input: { context: '世界' } }),
+      plotSummary: '', input: { gameId: 'game', context: '世界' } }),
     response: { proposals: [{ id: 'p1', title: '港湾', genre: '调查', coreConflict: '契约纠纷',
       openingHook: '收到来信', matchedKeywords: ['契约'], explorationElement: '旧港' }],
       rationale: '符合当前情境', freeformNotes: '' },
   },
   {
     name: 'scene', json: true,
-    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { name:'栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null } }),
+    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { gameId:'game', name:'栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null } }),
     response: {structure:'木质栈桥',atmosphere:'阴冷'},
   },
   {
@@ -78,7 +66,6 @@ describe('DeepSeek-only execution', () => {
       const result = await task.run();
       if (task.json) {
         // No hardcoded attribution or previous-draft substitution may override model output.
-        if (task.name === 'feedback') assert.equal((result as { judgment: string }).judgment, 'undetermined');
         if (task.name === 'co-creation') assert.equal((result as { worldSummary: string }).worldSummary, '');
         assert.equal(typeof result, 'object');
       } else assert.equal(result, task.response);

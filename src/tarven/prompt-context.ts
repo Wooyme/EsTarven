@@ -60,19 +60,18 @@ export class PromptContextAssembler {
 
   public buildTrailingContext(gameId: string): PromptContextSnapshot {
     const game = this.world.getGame(gameId);
-    const playerId = game.playerId;
     const worldDir = this.world.getWorldDir(gameId);
 
     const plotSummary = this.compactBullets(
-      this.observers.readObserverFiles(playerId, 'plot').summaryMd,
+      this.observers.readObserverFiles(gameId, 'plot').summaryMd,
       3,
     );
     const writingSummary = this.compactBullets(
-      this.observers.readObserverFiles(playerId, 'writing').summaryMd,
+      this.observers.readObserverFiles(gameId, 'writing').summaryMd,
       3,
     );
     const sceneSummary = this.compactBullets(
-      this.observers.readObserverFiles(playerId, 'scene').summaryMd,
+      this.observers.readObserverFiles(gameId, 'scene').summaryMd,
       3,
     );
 

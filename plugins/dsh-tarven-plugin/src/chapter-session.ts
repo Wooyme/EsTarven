@@ -231,7 +231,6 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
         if (!feedback) {
           const game = service.runtime.world.getGame(binding.gameId);
           feedback = service.runtime.store.recordFeedback({
-            playerId: game.playerId,
             gameId: binding.gameId,
             chapterId: chapter.id,
             target: {type: 'story_message', id: assistant.data.message.id},
@@ -258,7 +257,7 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
       await ctx.parallel('session/flush', session);
       service.runtime.world.scenes.rewind(binding.gameId,chapter.id,userSeq);
       if (input.action === 'regenerate') {
-        const summary = service.runtime.observers.readObserverFiles(service.runtime.world.getGame(binding.gameId).playerId, input.domain).summaryMd;
+        const summary = service.runtime.observers.readObserverFiles(service.runtime.world.getGame(binding.gameId).gameId, input.domain).summaryMd;
         const correction = createUserMessage({
           content: [{
             type: 'text',

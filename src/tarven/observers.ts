@@ -1,9 +1,10 @@
+import { playerDirectory } from './player-storage.ts';
 /**
  * Tarven — Five Independent Domain Observers & Tool Consultation Engine
  *
  * Implements:
  * - CharacterObserver, PlotObserver, WorldObserver, SceneObserver, WritingObserver
- * - Independent file memory (AGENT.md, MEMORY.md, HYPOTHESES.md, SUMMARY.md, observations/)
+ * - Agent-maintained file memory (MEMORY.md, HYPOTHESES.md, SUMMARY.md, observations/)
  * - Per-domain serial task queue + cross-domain concurrency isolation
  * - Configurable context budget & safe Session rotation after durable disk commit
  * - Pure prompt-driven LLM reasoning via LlmDriver (no preset keywords, no preset hypotheses, no regex matching)
@@ -61,32 +62,27 @@ export class ObserverManager {
     else this.simulatedFailures.delete(domain);
   }
 
-  observerDir(playerId: string, domain: ObserverDomain): string {
-    return path.join(this.workspaceRoot, 'players', playerId, 'observers', domain);
+  observerDir(gameId: string, domain: ObserverDomain): string {
+    return path.join(playerDirectory(this.workspaceRoot, gameId), 'observers', domain);
   }
 
-  private sessionStatePath(playerId: string, domain: ObserverDomain): string {
-    return path.join(this.observerDir(playerId, domain), 'session-state.json');
+  private sessionStatePath(gameId: string, domain: ObserverDomain): string {
+    return path.join(this.observerDir(gameId, domain), 'session-state.json');
   }
 
   /**
    * Initialize player directory, PROFILE.md, and all 5 Observer directories if absent.
-   * Only AGENT.md system prompts are preset; memory, hypotheses, and summaries start empty.
+   * Prompts live in code; memory, hypotheses, and summaries start empty.
    */
-  ensurePlayerInitialized(playerId: string): void {
-    const playerDir = path.join(this.workspaceRoot, 'players', playerId);
+  ensurePlayerInitialized(gameId: string): void {
+    const playerDir = playerDirectory(this.workspaceRoot, gameId);
     fs.mkdirSync(playerDir, { recursive: true });
-    this.eventStore.ensureDirs(playerId);
+    this.eventStore.ensureDirs(gameId);
 
     for (const domain of OBSERVER_DOMAINS) {
-      const dir = this.observerDir(playerId, domain);
+      const dir = this.observerDir(gameId, domain);
       const obsArchiveDir = path.join(dir, 'observations');
       fs.mkdirSync(obsArchiveDir, { recursive: true });
-
-      const agentMd = path.join(dir, 'AGENT.md');
-      if (!fs.existsSync(agentMd)) {
-        fs.writeFileSync(agentMd, OBSERVER_AGENT_PROMPTS[domain], 'utf8');
-      }
 
       const summaryMd = path.join(dir, 'SUMMARY.md');
       if (!fs.existsSync(summaryMd)) {
@@ -103,7 +99,7 @@ export class ObserverManager {
         fs.writeFileSync(memoryMd, '', 'utf8');
       }
 
-      const stateFile = this.sessionStatePath(playerId, domain);
+      const stateFile = this.sessionStatePath(gameId, domain);
       if (!fs.existsSync(stateFile)) {
         const initialState: ObserverSessionState = {
           domain,
@@ -121,41 +117,25 @@ export class ObserverManager {
 
     const profilePath = path.join(playerDir, 'PROFILE.md');
     if (!fs.existsSync(profilePath)) {
-      this.rebuildProfileIndex(playerId);
+      this.rebuildProfileIndex(gameId);
     }
   }
 
-  private renderHypothesesMarkdown(domain: ObserverDomain, items: HypothesisPayload[]): string {
-    if (items.length === 0) return '';
-    const lines = [`# ${domain.toUpperCase()} 待验证偏好假设\n`];
-    for (const item of items) {
-      lines.push(`## ${item.category === 'appearance' ? '外貌' : item.category === 'personality' ? '性格' : ''} [${item.hypothesisId}] ${item.feature} (${item.status})`);
-      lines.push(`- **特征**：${item.keywords.join('、')}`);
-      lines.push(`- **假设说明**：${item.explanation}`);
-      lines.push(`- **适用条件**：${item.applicableConditions.join('；')}`);
-      lines.push(`- **反例/排除**：${item.counterExamples.join('；')}`);
-      lines.push(`- **替代解释**：${item.alternativeExplanations.join('；')}`);
-      lines.push(`- **待验证问题**：${item.questionsToTest.join('；')}`);
-      lines.push(`- **证据引用**：${item.evidenceRefs.join(', ')}\n`);
-    }
-    return lines.join('\n');
-  }
-
-  getSessionState(playerId: string, domain: ObserverDomain): ObserverSessionState {
-    this.ensurePlayerInitialized(playerId);
-    const file = this.sessionStatePath(playerId, domain);
+  getSessionState(gameId: string, domain: ObserverDomain): ObserverSessionState {
+    this.ensurePlayerInitialized(gameId);
+    const file = this.sessionStatePath(gameId, domain);
     return JSON.parse(fs.readFileSync(file, 'utf8')) as ObserverSessionState;
   }
 
   private saveSessionState(
-    playerId: string,
+    gameId: string,
     domain: ObserverDomain,
     state: ObserverSessionState,
   ): void {
-    const file = this.sessionStatePath(playerId, domain);
+    const file = this.sessionStatePath(gameId, domain);
     assertFilePermission(
       this.workspaceRoot,
-      { kind: 'observer', playerId, domain },
+      { kind: 'observer', gameId, domain },
       file,
       'write',
     );
@@ -163,33 +143,31 @@ export class ObserverManager {
   }
 
   readObserverFiles(
-    playerId: string,
+    gameId: string,
     domain: ObserverDomain,
   ): {
-    agentMd: string;
     memoryMd: string;
     hypothesesMd: string;
     summaryMd: string;
     sessionState: ObserverSessionState;
   } {
-    this.ensurePlayerInitialized(playerId);
-    const dir = this.observerDir(playerId, domain);
+    this.ensurePlayerInitialized(gameId);
+    const dir = this.observerDir(gameId, domain);
     return {
-      agentMd: fs.readFileSync(path.join(dir, 'AGENT.md'), 'utf8'),
       memoryMd: fs.readFileSync(path.join(dir, 'MEMORY.md'), 'utf8'),
       hypothesesMd: fs.readFileSync(path.join(dir, 'HYPOTHESES.md'), 'utf8'),
       summaryMd: fs.readFileSync(path.join(dir, 'SUMMARY.md'), 'utf8').trim(),
-      sessionState: this.getSessionState(playerId, domain),
+      sessionState: this.getSessionState(gameId, domain),
     };
   }
 
   /**
-   * Re-aggregate the 5 domain SUMMARY.md files into players/<player-id>/PROFILE.md
+   * Re-aggregate the 5 domain SUMMARY.md files into games/<game-id>/player/PROFILE.md
    */
-  rebuildProfileIndex(playerId: string): string {
-    const playerDir = path.join(this.workspaceRoot, 'players', playerId);
+  rebuildProfileIndex(gameId: string): string {
+    const playerDir = playerDirectory(this.workspaceRoot, gameId);
     fs.mkdirSync(playerDir, { recursive: true });
-    const sections: string[] = [`# 玩家跨局阅读偏好画像\n`];
+    const sections: string[] = [`# 阅读偏好\n`];
 
     const labels: Record<ObserverDomain, string> = {
       character: '人物审美与关系偏好',
@@ -200,7 +178,7 @@ export class ObserverManager {
     };
 
     for (const domain of OBSERVER_DOMAINS) {
-      const summaryPath = path.join(this.observerDir(playerId, domain), 'SUMMARY.md');
+      const summaryPath = path.join(this.observerDir(gameId, domain), 'SUMMARY.md');
       const summary = fs.existsSync(summaryPath)
         ? fs.readFileSync(summaryPath, 'utf8').trim()
         : '';
@@ -213,11 +191,11 @@ export class ObserverManager {
   }
 
   private enqueueDomainTask<T>(
-    playerId: string,
+    gameId: string,
     domain: ObserverDomain,
     fn: () => Promise<T>,
   ): Promise<T> {
-    const key = `${playerId}:${domain}`;
+    const key = `${gameId}:${domain}`;
     const prev = this.domainQueues.get(key) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
     // Keep a settled queue tail; callers receive the original rejection below.
@@ -229,14 +207,27 @@ export class ObserverManager {
     return next;
   }
 
+  async withStablePlayer<T>(gameId: string, copy: () => T): Promise<T> {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready: Promise<void>[] = [];
+    const tasks = OBSERVER_DOMAINS.map(domain => {
+      let arrived!: () => void;
+      ready.push(new Promise<void>(resolve => { arrived = resolve; }));
+      return this.enqueueDomainTask(gameId, domain, async () => { arrived(); await gate; });
+    });
+    await Promise.all(ready);
+    try { return copy(); } finally { release(); await Promise.all(tasks); }
+  }
+
   rotateSessionIfNeeded(
-    playerId: string,
+    gameId: string,
     domain: ObserverDomain,
     addedBytes: number,
     lastEventId?: string,
     forceReason?: 'max_turns' | 'max_bytes' | 'batch_compaction' | 'manual',
   ): { state: ObserverSessionState; rotated: boolean } {
-    const state = this.getSessionState(playerId, domain);
+    const state = this.getSessionState(gameId, domain);
     state.turnCount += 1;
     state.contextBytes += addedBytes;
     if (lastEventId) {
@@ -252,46 +243,21 @@ export class ObserverManager {
           : undefined);
 
     if (!reason) {
-      this.saveSessionState(playerId, domain, state);
+      this.saveSessionState(gameId, domain, state);
       return { state, rotated: false };
     }
 
-    const dir = this.observerDir(playerId, domain);
+    const dir = this.observerDir(gameId, domain);
     const memoryPath = path.join(dir, 'MEMORY.md');
     assertFilePermission(
       this.workspaceRoot,
-      { kind: 'observer', playerId, domain },
+      { kind: 'observer', gameId, domain },
       memoryPath,
       'write',
     );
     const currentMemory = fs.readFileSync(memoryPath, 'utf8');
-    const lines = currentMemory.split('\n').filter(Boolean);
-    const consolidatedLines = lines.slice(-16);
     const nowIso = new Date().toISOString();
-
-    const archiveFile = path.join(
-      dir,
-      'observations',
-      `compaction-gen-${state.generation}-${Date.now()}.md`,
-    );
-    assertFilePermission(
-      this.workspaceRoot,
-      { kind: 'observer', playerId, domain },
-      archiveFile,
-      'write',
-    );
-    fs.writeFileSync(
-      archiveFile,
-      `# Session Rotation Archive (${state.sessionId})\n- RotatedAt: ${nowIso}\n- Reason: ${reason}\n\n${currentMemory}`,
-      'utf8',
-    );
-
-    const rewrittenMemory = [
-      `# ${domain.toUpperCase()} 长期精炼结论 (Gen ${state.generation + 1})`,
-      ...consolidatedLines.filter((l) => !l.startsWith('# ')),
-    ].join('\n');
-    fs.writeFileSync(memoryPath, rewrittenMemory + '\n', 'utf8');
-
+    const rewrittenMemory = currentMemory;
     const oldSessionId = state.sessionId;
     const nextGen = state.generation + 1;
     const newSessionId = `obs-${domain}-gen-${nextGen}-${crypto.randomUUID().slice(0, 6)}`;
@@ -308,7 +274,7 @@ export class ObserverManager {
       memoryCommittedAt: nowIso,
     });
 
-    this.saveSessionState(playerId, domain, state);
+    this.saveSessionState(gameId, domain, state);
     return { state, rotated: true };
   }
 
@@ -324,13 +290,13 @@ export class ObserverManager {
     }
 
     const domain = feedbackEnvelope.domain;
-    const playerId = feedbackEnvelope.playerId;
+    const gameId = feedbackEnvelope.gameId;
 
-    return this.enqueueDomainTask(playerId, domain, async () => {
-      this.ensurePlayerInitialized(playerId);
-      const stateBefore = this.getSessionState(playerId, domain);
+    return this.enqueueDomainTask(gameId, domain, async () => {
+      this.ensurePlayerInitialized(gameId);
+      const stateBefore = this.getSessionState(gameId, domain);
 
-      const dir = this.observerDir(playerId, domain);
+      const dir = this.observerDir(gameId, domain);
       const processedLedgerPath = path.join(dir, 'processed-events.json');
       const processedSet: string[] = fs.existsSync(processedLedgerPath)
         ? JSON.parse(fs.readFileSync(processedLedgerPath, 'utf8'))
@@ -368,16 +334,16 @@ export class ObserverManager {
       const fb = feedbackEnvelope.payload;
       const actor = {
         kind: 'observer' as const,
-        playerId,
+        gameId,
         domain,
-        gameId: feedbackEnvelope.gameId,
+
       };
 
       if (fb.polarity === 'undetermined' && fb.freeText.trim().length < 2) {
         processedSet.push(feedbackEnvelope.eventId);
         assertFilePermission(this.workspaceRoot, actor, processedLedgerPath, 'write');
         fs.writeFileSync(processedLedgerPath, JSON.stringify(processedSet, null, 2), 'utf8');
-        const rot = this.rotateSessionIfNeeded(playerId, domain, 256, feedbackEnvelope.eventId);
+        const rot = this.rotateSessionIfNeeded(gameId, domain, 256, feedbackEnvelope.eventId);
         return {
           domain,
           sessionId: rot.state.sessionId,
@@ -391,7 +357,7 @@ export class ObserverManager {
         };
       }
 
-      const exposures = this.eventStore.listEvents(playerId, {
+      const exposures = this.eventStore.listEvents(gameId, {
         kind: 'Exposure',
         targetId: feedbackEnvelope.target.id,
       }) as ObservationEnvelope<ExposurePayload>[];
@@ -399,43 +365,45 @@ export class ObserverManager {
       const matchedExposure =
         exposures[exposures.length - 1] ??
         (
-          this.eventStore.listEvents(playerId, {
+          this.eventStore.listEvents(gameId, {
             kind: 'Exposure',
-            gameId: feedbackEnvelope.gameId,
+
           }) as ObservationEnvelope<ExposurePayload>[]
         ).find((e) => e.payload.messageId === feedbackEnvelope.target.id);
 
       let exposureExcerpt: string | undefined;
       if (matchedExposure) {
         const snapshot = this.eventStore.readTextSnapshot(
-          playerId,
+          gameId,
           matchedExposure.payload.contentVersion,
         );
         exposureExcerpt = snapshot?.text || matchedExposure.payload.contentExcerpt;
       }
 
-      const files = this.readObserverFiles(playerId, domain);
+      const files = this.readObserverFiles(gameId, domain);
       const analysisParams = {
         domain,
-        agentPrompt: files.agentMd + '\n' + OBSERVER_AGENT_PROMPTS[domain],
-        currentMemory: files.memoryMd,
-        currentHypotheses: files.hypothesesMd,
-        currentSummary: files.summaryMd,
+        agentPrompt: OBSERVER_AGENT_PROMPTS[domain],
+        directory: dir,
         target: feedbackEnvelope.target,
         feedback: fb,
         feedbackEventId: feedbackEnvelope.eventId,
         exposureExcerpt,
         plannedKeywords: matchedExposure?.payload.plannedKeywords,
       };
-      const native = this.options.feedbackAnalysisRunner
-        ? await this.options.feedbackAnalysisRunner(analysisParams, execution)
-        : undefined;
-      const analysis = native?.analysis ?? await this.llmDriver.analyzeFeedback(analysisParams);
+      if (!this.options.feedbackAnalysisRunner) throw new Error('Observer 需要原生文件工具 Runner');
+      let native: Awaited<ReturnType<FeedbackAnalysisRunner>>;
+      try {
+        native = await this.options.feedbackAnalysisRunner(analysisParams, execution);
+      } finally {
+        if (files.summaryMd !== this.readObserverFiles(gameId, domain).summaryMd) this.rebuildProfileIndex(gameId);
+      }
+      const analysis = native.analysis;
       execution.signal?.throwIfAborted();
 
       if (matchedExposure) {
         this.eventStore.updateExposure({
-          playerId,
+          gameId,
           exposureId: matchedExposure.payload.exposureId,
           actualKeywords: analysis.actualKeywords,
           annotatedByObserver: true,
@@ -445,9 +413,9 @@ export class ObserverManager {
 
       const inferenceId = `inf-${domain}-${crypto.randomUUID().slice(0, 8)}`;
       const inferenceEnv = this.eventStore.recordInference({
-        playerId,
+        gameId,
         domain,
-        ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
+
         ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
         sourceRefs: [
           feedbackEnvelope.eventId,
@@ -484,9 +452,9 @@ export class ObserverManager {
           status: 'revised',
         };
         this.eventStore.recordHypothesis({
-          playerId,
+          gameId,
           domain,
-          ...(feedbackEnvelope.gameId ? { gameId: feedbackEnvelope.gameId } : {}),
+
           ...(feedbackEnvelope.turnId ? { turnId: feedbackEnvelope.turnId } : {}),
           sourceRefs: [feedbackEnvelope.eventId, inferenceEnv.eventId],
           target: feedbackEnvelope.target,
@@ -501,9 +469,7 @@ export class ObserverManager {
       fs.writeFileSync(
         obsNotePath,
         [
-          `# 观测记录 ${inferenceId}`,
-          `- **关联反馈事件**：${feedbackEnvelope.eventId}`,
-          `- **关联曝光事件**：${matchedExposure?.eventId ?? 'none'}`,
+          '# 观测记录',
           `- **计划特征**：${matchedExposure?.payload.plannedKeywords?.join('、') || '无'}`,
           `- **实际特征**：${analysis.actualKeywords.join('、')}`,
           `- **判断结论**：${analysis.conclusionSummary}`,
@@ -513,51 +479,7 @@ export class ObserverManager {
         'utf8',
       );
 
-      const hypothesesPath = path.join(dir, 'HYPOTHESES.md');
-      assertFilePermission(this.workspaceRoot, actor, hypothesesPath, 'write');
-      const existingHyps = this.eventStore
-        .listEvents(playerId, { kind: 'Hypothesis', domain })
-        .map((e) => e.payload as HypothesisPayload);
-      const retained = domain === 'character' ? ['appearance', 'personality'].flatMap(category => existingHyps.filter(h => h.category === category).slice(-5)) : existingHyps.slice(-5);
-      fs.writeFileSync(
-        hypothesesPath,
-        this.renderHypothesesMarkdown(domain, retained),
-        'utf8',
-      );
-
-      const memoryPath = path.join(dir, 'MEMORY.md');
-      assertFilePermission(this.workspaceRoot, actor, memoryPath, 'write');
-      const recentInferences = this.eventStore
-        .listEvents(playerId, { kind: 'Inference', domain })
-        .map((e) => e.payload as InferencePayload)
-        .slice(-6);
-      const memoryMdContent = [
-        `# ${domain.toUpperCase()} 长期精炼结论`,
-        `- **最新更新时间**：${new Date().toISOString()}`,
-        `## 已验证偏好与条件边界`,
-        ...recentInferences.map(
-          (inf) =>
-            `- **[${inf.judgment.toUpperCase()} | 不确定性:${inf.uncertainty}]** ${inf.summary} （适用条件：${inf.applicableConditions.join('、')}；反例：${inf.counterExamples.join('、')}；证据：${inf.evidenceRefs.join(',')}）`,
-        ),
-      ].join('\n');
-      fs.writeFileSync(memoryPath, memoryMdContent + '\n', 'utf8');
-
-      let summaryChanged = false;
-      if (fb.scope !== 'current_game') {
-        const summaryPath = path.join(dir, 'SUMMARY.md');
-        assertFilePermission(this.workspaceRoot, actor, summaryPath, 'write');
-        const concisePoints = recentInferences
-          .slice(-3)
-          .map(
-            (inf) =>
-              `- [${inf.judgment}] ${inf.summary}（条件：${inf.applicableConditions[0] ?? '通用'}）`,
-          );
-        const nextSummary = concisePoints.join('\n') + '\n';
-        fs.writeFileSync(summaryPath, nextSummary, 'utf8');
-        summaryChanged = true;
-        this.rebuildProfileIndex(playerId);
-      }
-
+      const summaryChanged = files.summaryMd !== this.readObserverFiles(gameId, domain).summaryMd;
       processedSet.push(feedbackEnvelope.eventId);
       assertFilePermission(this.workspaceRoot, actor, processedLedgerPath, 'write');
       fs.writeFileSync(processedLedgerPath, JSON.stringify(processedSet, null, 2), 'utf8');
@@ -565,7 +487,7 @@ export class ObserverManager {
       const addedBytes =
         Buffer.byteLength(analysis.conclusionSummary + fb.freeText, 'utf8') + 512;
       const rot = this.rotateSessionIfNeeded(
-        playerId,
+        gameId,
         domain,
         addedBytes,
         feedbackEnvelope.eventId,
@@ -587,26 +509,23 @@ export class ObserverManager {
   }
 
   async designCharacter(input: DesignCharacterInput): Promise<DesignCharacterOutput> {
-    const playerId = input.playerId ?? 'default-player';
-    return this.enqueueDomainTask(playerId, 'character', async () => {
-      this.ensurePlayerInitialized(playerId);
-      const files = this.readObserverFiles(playerId, 'character');
+    const gameId = input.gameId;
+    return this.enqueueDomainTask(gameId, 'character', async () => {
+      this.ensurePlayerInitialized(gameId);
+      const files = this.readObserverFiles(gameId, 'character');
       const toolCallId = `call-char-${crypto.randomUUID().slice(0, 8)}`;
 
       const llmRes = await (this.options.characterDesignRunner ?? this.llmDriver.designCharacter.bind(this.llmDriver))({
-        agentPrompt: files.agentMd,
+        agentPrompt: OBSERVER_AGENT_PROMPTS.character,
         summaryMd: files.summaryMd,
         hypothesesMd: files.hypothesesMd,
         input,
       });
 
-      const knownHypotheses = new Set(this.eventStore.listEvents(playerId, { kind: 'Hypothesis', domain: 'character' }).map(e => (e.payload as HypothesisPayload).hypothesisId));
-      if (llmRes.hypothesisRefs.some(ref => !knownHypotheses.has(ref))) throw new Error('人物设计引用了不存在的假设');
-
       const exposureEnv = this.eventStore.recordExposure({
-        playerId,
+        gameId,
         domain: 'character',
-        gameId: input.gameId ?? 'game-default',
+
         turnId: input.turnId ?? 'turn-tool',
         messageId: `tool-msg-${toolCallId}`,
         contentVersion: `ver-${toolCallId}`,
@@ -622,7 +541,7 @@ export class ObserverManager {
         },
       });
 
-      this.rotateSessionIfNeeded(playerId, 'character', 640, exposureEnv.eventId);
+      this.rotateSessionIfNeeded(gameId, 'character', 640, exposureEnv.eventId);
 
       const output = { toolCallId, exposureId: exposureEnv.payload.exposureId, ...llmRes };
       if (!input.deferPersistence) this.options.onCharacterDesigned?.(input, output);
@@ -631,23 +550,23 @@ export class ObserverManager {
   }
 
   async consultWorld(input: ConsultWorldInput): Promise<ConsultWorldOutput> {
-    const playerId = input.playerId ?? 'default-player';
-    return this.enqueueDomainTask(playerId, 'world', async () => {
-      this.ensurePlayerInitialized(playerId);
-      const files = this.readObserverFiles(playerId, 'world');
-      const charSummary = this.readObserverFiles(playerId, 'character').summaryMd;
-      const plotSummary = this.readObserverFiles(playerId, 'plot').summaryMd;
+    const gameId = input.gameId;
+    return this.enqueueDomainTask(gameId, 'world', async () => {
+      this.ensurePlayerInitialized(gameId);
+      const files = this.readObserverFiles(gameId, 'world');
+      const charSummary = this.readObserverFiles(gameId, 'character').summaryMd;
+      const plotSummary = this.readObserverFiles(gameId, 'plot').summaryMd;
       const toolCallId = `call-world-${crypto.randomUUID().slice(0, 8)}`;
 
       const llmRes = await (this.options.consultationRunners ?? this.llmDriver).consultWorld({
-        agentPrompt: files.agentMd,
+        agentPrompt: OBSERVER_AGENT_PROMPTS.world,
         worldSummary: files.summaryMd,
         characterSummary: charSummary,
         plotSummary,
         input,
       });
 
-      this.rotateSessionIfNeeded(playerId, 'world', 512);
+      this.rotateSessionIfNeeded(gameId, 'world', 512);
 
       return {
         toolCallId,
@@ -657,19 +576,19 @@ export class ObserverManager {
   }
 
   async consultScene(input: ConsultSceneInput): Promise<ConsultSceneOutput> {
-    const playerId = input.playerId ?? 'default-player';
-    return this.enqueueDomainTask(playerId, 'scene', async () => {
-      this.ensurePlayerInitialized(playerId);
-      const files = this.readObserverFiles(playerId, 'scene');
+    const gameId = input.gameId;
+    return this.enqueueDomainTask(gameId, 'scene', async () => {
+      this.ensurePlayerInitialized(gameId);
+      const files = this.readObserverFiles(gameId, 'scene');
       const toolCallId = `call-scene-${crypto.randomUUID().slice(0, 8)}`;
 
       const llmRes = await (this.options.consultationRunners ?? this.llmDriver).consultScene({
-        agentPrompt: files.agentMd,
+        agentPrompt: OBSERVER_AGENT_PROMPTS.scene,
         sceneSummary: files.summaryMd,
         input,
       });
 
-      this.rotateSessionIfNeeded(playerId, 'scene', 384);
+      this.rotateSessionIfNeeded(gameId, 'scene', 384);
 
       const output = {
         toolCallId,

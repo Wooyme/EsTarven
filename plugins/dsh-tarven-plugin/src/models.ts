@@ -11,6 +11,7 @@ export type ModelRole = keyof typeof MODEL_ROLES;
 export interface ModelRoute { provider?: string; model?: string }
 export type ModelRoutes = Partial<Record<ModelRole, ModelRoute>>;
 export const Config = z.object({
+  observerTimeoutMs: z.number().min(1).default(600000).description('Observer 超时毫秒数'),
   workspaceDirectory: z.string().required(),
   personaCapsDirectory: z.string().required(),
   models: z.object(Object.fromEntries(Object.entries(MODEL_ROLES).map(([key, label]) => [key,

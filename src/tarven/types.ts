@@ -118,8 +118,7 @@ export interface ObservationEnvelope<P = ObservationPayload> {
   eventId: string;
   kind: ObservationKind;
   domain: EventDomain;
-  playerId: string;
-  gameId?: string;
+  gameId: string;
   chapterId?: string;
   turnId?: string;
   createdAt: string;
@@ -166,8 +165,7 @@ export interface DesignCharacterInput {
   entityId?: string;
   confirmedName?: string;
   knownFacts?: string;
-  playerId?: string;
-  gameId?: string;
+  gameId: string;
   chapterId?: string;
   turnId?: string;
   worldContext: string;
@@ -188,7 +186,6 @@ export interface DesignCharacterOutput {
   candidateKeywords: string[];
   explorationKeywords: string[];
   rationale: string;
-  hypothesisRefs: string[];
   freeformNotes: string;
 }
 
@@ -199,8 +196,7 @@ export interface ConsultWorldInput {
   parentSessionId?: string;
   signal?: AbortSignal;
   storyContext?: string;
-  playerId?: string;
-  gameId?: string;
+  gameId: string;
   chapterId?: string;
   context: string;
   themeOverride?: string;
@@ -218,7 +214,6 @@ export interface ConsultWorldOutput {
     explorationElement: string;
   }>;
   rationale: string;
-  hypothesisRefs: string[];
   freeformNotes: string;
 }
 
@@ -227,8 +222,7 @@ export interface ConsultSceneInput {
   revisionContext?: string;
   parentSessionId?: string;
   signal?: AbortSignal;
-  playerId?: string;
-  gameId?: string;
+  gameId: string;
   chapterId?: string;
   name: string;
   spaceType: string;
@@ -290,7 +284,6 @@ export interface GameMetadata {
   playerCharacter?: { name: string; description: string; revision: number };
   workspaceId?: string;
   gameId: string;
-  playerId: string;
   title: string;
   phase: 'co_creation' | 'playing';
   createdAt: string;

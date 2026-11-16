@@ -46,7 +46,6 @@ export class TurnStore {
     const contentVersion = `ver-${input.assistantMessageId}`;
 
     this.store.saveTextSnapshot({
-      playerId: game.playerId,
       snapshotId: contentVersion,
       gameId: input.gameId,
       chapterId: input.chapterId,
@@ -56,7 +55,6 @@ export class TurnStore {
     });
 
     this.store.recordExposure({
-      playerId: game.playerId,
       domain: 'shared',
       gameId: input.gameId,
       chapterId: input.chapterId,

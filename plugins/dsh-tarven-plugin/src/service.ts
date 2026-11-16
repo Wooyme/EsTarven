@@ -116,6 +116,7 @@ export class TarvenService extends TypertRemoteService {
   archivesEdit(input: any) {
     return this.chapters.editArchive(input.gameId, input.chapterId, input.revision, input.expectedText, input.text);
   }
+  gamesList() { return this.runtime.world.listGames().map(g => ({ gameId: g.gameId, title: g.title, createdAt: g.createdAt })); }
   workspaceGames() { return this.runtime.world.listGames().filter(g => g.workspaceId).map(g => ({ workspaceId: g.workspaceId, gameId: g.gameId })); }
   workspaceState(input: any) {
     const game = this.runtime.world.listGames().find(g => g.workspaceId === input.workspaceId);
@@ -139,7 +140,7 @@ export class TarvenService extends TypertRemoteService {
       .map((card) => card.name);
     const out = await this.runtime.observers.designCharacter({
       ...input,
-      playerId: game.playerId,
+
       worldContext: [
         files['WORLD.md']?.trim(),
         existingNames.length ? `已登场人物（避免重名）：${existingNames.join('、')}` : '',
@@ -156,7 +157,7 @@ export class TarvenService extends TypertRemoteService {
     const files = this.runtime.world.readWorldFiles(game.gameId);
     const cards = this.runtime.world.listEntityCards(game.gameId);
     return {
-      ...input, playerId: game.playerId,
+      ...input, gameId: game.gameId,
       storyContext: Object.values(files).join('\n\n') + '\n## 当前设定集\n' + cards.map(card => card.content).join('\n\n'),
     };
   }
@@ -172,7 +173,7 @@ export class TarvenService extends TypertRemoteService {
     for(const k of ['name','spaceType','owner']) if(typeof input[k]!=='string' || !input[k].trim()) throw Error('请填写空间名称、类型和归属');
     if(input.parentSceneId!==null && typeof input.parentSceneId!=='string') throw Error('请明确父空间，顶层为 null');
     const sceneState=this.runtime.world.scenes.context(input.gameId,input.chapterId || 'standalone',input.parentSceneId);
-    const request={...input,playerId:game.playerId,sceneState,expectedSceneRevision:sceneState.revision};
+    const request={...input,gameId:game.gameId,sceneState,expectedSceneRevision:sceneState.revision};
     Object.assign(input,{expectedSceneRevision:sceneState.revision});
     const output=await this.runtime.observers.consultScene(request);
     return {...output,parentSceneName:input.parentSceneId ? this.runtime.world.scenes.get(input.gameId,input.parentSceneId).name : null,scene:{id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner:input.owner,...output.sceneTemplate},expectedSceneRevision:sceneState.revision};
@@ -274,6 +275,7 @@ export class TarvenService extends TypertRemoteService {
   async gamesCoCreateStart(input: any) {
     const out = await this.runtime.startCoCreationSession({
       gameId: input?.gameId,
+      inheritFromGameId: input?.inheritFromGameId,
       skipInitialLlmGreeting: Boolean(input?.skipInitialLlmGreeting),
     });
     this.chapters.initialize(out.game.gameId);

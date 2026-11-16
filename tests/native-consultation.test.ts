@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 import { createConsultationRunners } from '../plugins/dsh-tarven-plugin/src/consultation.ts';
 import { apply } from '../plugins/dsh-tarven-plugin/src/consultation-agent.ts';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 
 const world = {
@@ -38,12 +38,12 @@ function nativeFixture() {
 
 test('world and scene use isolated native presets and preserve their tool output contracts', async () => {
   const f = nativeFixture();
-  const input = { parentSessionId: 'story', signal: new AbortController().signal, storyContext: '已确认潮汐渡口' };
+  const input = { gameId: 'game', parentSessionId: 'story', signal: new AbortController().signal, storyContext: '已确认潮汐渡口' };
   const a = await f.runners.consultWorld({ agentPrompt: 'world', worldSummary: '世界偏好', characterSummary: '人物偏好', plotSummary: '剧情偏好', input: { ...input, context: '渡口制度' } });
   const b = await f.runners.consultScene({ agentPrompt: 'scene', sceneSummary: '场景偏好', input: { ...input, ...space } });
   assert.equal(a.proposals[0].title, world.proposals[0].title);
   assert.equal(b.sceneTemplate.structure, scene.structure);
-  assert.deepEqual(a.hypothesisRefs, []);
+  assert.equal('hypothesisRefs' in a, false);
   assert.deepEqual(f.specs.map(spec => spec.agentPreset), ['tarven-world', 'tarven-scene']);
   for (const spec of f.specs) {
     assert.equal(spec.parent, f.parent);

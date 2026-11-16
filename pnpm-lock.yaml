@@ -227,6 +227,9 @@ importers:
       '@deepseek-ai/dsh-tool-bash':
         specifier: link:../../../deepseek-harness/packages/shell/tool-bash
         version: link:../../../deepseek-harness/packages/shell/tool-bash
+      '@deepseek-ai/dsh-tool-fs':
+        specifier: link:../../../deepseek-harness/packages/fs/tool-fs
+        version: link:../../../deepseek-harness/packages/fs/tool-fs
       '@deepseek-ai/dsh-tools':
         specifier: link:../../../deepseek-harness/packages/core/tools
         version: link:../../../deepseek-harness/packages/core/tools

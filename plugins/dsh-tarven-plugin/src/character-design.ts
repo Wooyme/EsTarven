@@ -19,10 +19,10 @@ export const CHARACTER_DESIGN_SCHEMA = {
       required: ['suggestedName', 'gender', 'identity', 'appearance', 'personality'],
       additionalProperties: false,
     },
-    candidateKeywords: strings, explorationKeywords: strings, hypothesisRefs: strings,
+    candidateKeywords: strings, explorationKeywords: strings,
     rationale: text, freeformNotes: { type: 'string' },
   },
-  required: ['template', 'candidateKeywords', 'explorationKeywords', 'hypothesisRefs', 'rationale', 'freeformNotes'],
+  required: ['template', 'candidateKeywords', 'explorationKeywords', 'rationale', 'freeformNotes'],
   additionalProperties: false,
 } satisfies ObjectJsonSchema;
 

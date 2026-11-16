@@ -1,8 +1,8 @@
 /** Deterministic fixtures explicitly injected by tests and the offline evaluation only. */
-import type { LlmDriver } from '../../src/tarven/llm-driver.ts';
+import type { FeedbackAnalysisRunner, FeedbackAnalysisResult, LlmDriver } from '../../src/tarven/llm-driver.ts';
 
 export class FixtureLlmDriver implements LlmDriver {
-  async analyzeFeedback(params: Parameters<LlmDriver['analyzeFeedback']>[0]): ReturnType<LlmDriver['analyzeFeedback']> {
+  async analyzeFeedback(params: Parameters<FeedbackAnalysisRunner>[0]): Promise<FeedbackAnalysisResult> {
     const note = params.feedback.freeText || params.target.id;
     return {
       actualKeywords: [note],
@@ -32,7 +32,6 @@ export class FixtureLlmDriver implements LlmDriver {
       candidateKeywords: [params.input.roleInStory],
       explorationKeywords: ['测试探索特征'],
       rationale: '人物设计测试结果',
-      hypothesisRefs: [],
       freeformNotes: '',
     };
   }
@@ -45,7 +44,7 @@ export class FixtureLlmDriver implements LlmDriver {
         coreConflict: `测试冲突 ${i}`, openingHook: `测试开场 ${i}`,
         matchedKeywords: [topic], explorationElement: `测试探索 ${i}`,
       })),
-      rationale: '世界构思测试结果', hypothesisRefs: [], freeformNotes: '',
+      rationale: '世界构思测试结果', freeformNotes: '',
     };
   }
 

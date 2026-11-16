@@ -1,3 +1,4 @@
+import { copyPlayer, migratePlayers, playerDirectory } from './player-storage.ts';
 import type { ObserverExecutionContext } from './llm-driver.ts';
 import { SceneStore } from './scenes.ts';
 import { TurnStore } from './turn-store.ts';
@@ -30,7 +31,6 @@ export interface EntityCard {
 
 export interface PreferenceCorrectionInput {
   execution?: ObserverExecutionContext;
-  playerId?: string;
   gameId: string;
   domain: ObserverDomain;
   scope: 'current_game' | 'long_term';
@@ -57,15 +57,15 @@ export class WorldStore {
     this.observers = observers;
     this.turns = new TurnStore(this.workspaceRoot, store, id => this.getGame(id));
     this.ensureRootDirs();
+    migratePlayers(this.workspaceRoot);
   }
 
   private ensureRootDirs(): void {
     fs.mkdirSync(path.join(this.workspaceRoot, 'games'), { recursive: true });
-    fs.mkdirSync(path.join(this.workspaceRoot, 'players'), { recursive: true });
   }
 
   private gameDir(gameId: string): string {
-    return path.join(this.workspaceRoot, 'games', gameId);
+    return path.dirname(playerDirectory(this.workspaceRoot, gameId));
   }
 
   private gameMetaPath(gameId: string): string {
@@ -146,32 +146,38 @@ export class WorldStore {
   }
 
   public async startCoCreationSession(input?: {
-    playerId?: string;
     gameId?: string;
+    inheritFromGameId?: string;
     skipInitialLlmGreeting?: boolean;
   }): Promise<{
     game: GameMetadata;
     openingTurn: CoCreationTurnResult;
   }> {
-    const playerId = input?.playerId ?? 'default-player';
-    this.observers.ensurePlayerInitialized(playerId);
-
     const existing = this.listGames();
     let nextIdx = existing.length + 1;
     while (fs.existsSync(this.gameDir(`game-${nextIdx}`))) {
       nextIdx++;
     }
     const gameId = input?.gameId || `game-${nextIdx}`;
+    if (fs.existsSync(this.gameDir(gameId))) throw new Error('游戏已存在');
+    const source = input?.inheritFromGameId;
+    if (source) this.getGame(source);
+    fs.mkdirSync(this.gameDir(gameId));
+    try {
+      if (source) await this.observers.withStablePlayer(source, () => copyPlayer(playerDirectory(this.workspaceRoot, source), playerDirectory(this.workspaceRoot, gameId)));
+      this.observers.ensurePlayerInitialized(gameId);
+    } catch (error) { fs.rmSync(this.gameDir(gameId), { recursive: true, force: true }); throw error; }
+    try {
     const worldDir = this.getWorldDir(gameId);
     fs.mkdirSync(path.join(worldDir, 'characters'), { recursive: true });
     fs.mkdirSync(path.join(worldDir, 'locations'), { recursive: true });
     fs.mkdirSync(path.join(worldDir, 'world_facts'), { recursive: true });
     fs.mkdirSync(path.join(worldDir, 'events'), { recursive: true });
 
-    const worldSummaryPref = this.observers.readObserverFiles(playerId, 'world').summaryMd;
-    const characterSummaryPref = this.observers.readObserverFiles(playerId, 'character').summaryMd;
-    const plotSummaryPref = this.observers.readObserverFiles(playerId, 'plot').summaryMd;
-    const writingSummaryPref = this.observers.readObserverFiles(playerId, 'writing').summaryMd;
+    const worldSummaryPref = this.observers.readObserverFiles(gameId, 'world').summaryMd;
+    const characterSummaryPref = this.observers.readObserverFiles(gameId, 'character').summaryMd;
+    const plotSummaryPref = this.observers.readObserverFiles(gameId, 'plot').summaryMd;
+    const writingSummaryPref = this.observers.readObserverFiles(gameId, 'writing').summaryMd;
 
     const openingTurn: CoCreationTurnResult =
       !input?.skipInitialLlmGreeting
@@ -211,7 +217,6 @@ export class WorldStore {
     const gameMeta: GameMetadata = {
       formatVersion: 2,
       gameId,
-      playerId,
       title,
       phase: 'co_creation',
       createdAt: nowIso,
@@ -243,6 +248,7 @@ export class WorldStore {
     this.saveGame(gameMeta);
 
     return { game: gameMeta, openingTurn };
+    } catch (error) { fs.rmSync(this.gameDir(gameId), { recursive: true, force: true }); throw error; }
   }
 
   public async sendCoCreationMessage(input: {
@@ -253,13 +259,13 @@ export class WorldStore {
     turnResult: CoCreationTurnResult;
   }> {
     const game = this.getGame(input.gameId);
-    const playerId = game.playerId;
+    const gameId = game.gameId;
     const worldDir = this.getWorldDir(game.gameId);
 
-    const worldSummaryPref = this.observers.readObserverFiles(playerId, 'world').summaryMd;
-    const characterSummaryPref = this.observers.readObserverFiles(playerId, 'character').summaryMd;
-    const plotSummaryPref = this.observers.readObserverFiles(playerId, 'plot').summaryMd;
-    const writingSummaryPref = this.observers.readObserverFiles(playerId, 'writing').summaryMd;
+    const worldSummaryPref = this.observers.readObserverFiles(gameId, 'world').summaryMd;
+    const characterSummaryPref = this.observers.readObserverFiles(gameId, 'character').summaryMd;
+    const plotSummaryPref = this.observers.readObserverFiles(gameId, 'plot').summaryMd;
+    const writingSummaryPref = this.observers.readObserverFiles(gameId, 'writing').summaryMd;
 
     const historyBefore = game.coCreation.negotiationHistory.map((m) => ({
       role: m.role,
@@ -400,7 +406,6 @@ export class WorldStore {
   }
 
   public async createGameInCoCreation(input: {
-    playerId?: string;
     gameId: string;
     title: string;
     context?: string;
@@ -410,8 +415,8 @@ export class WorldStore {
     game: GameMetadata;
     proposals: GameMetadata['coCreation']['proposals'];
   }> {
-    const playerId = input.playerId ?? 'default-player';
-    this.observers.ensurePlayerInitialized(playerId);
+    const gameId = input.gameId;
+    this.observers.ensurePlayerInitialized(gameId);
 
     const worldDir = this.getWorldDir(input.gameId);
     fs.mkdirSync(path.join(worldDir, 'characters'), { recursive: true });
@@ -420,7 +425,6 @@ export class WorldStore {
     fs.mkdirSync(path.join(worldDir, 'events'), { recursive: true });
 
     const consultOut = await this.observers.consultWorld({
-      playerId,
       gameId: input.gameId,
       context: input.context || input.title,
       themeOverride: input.themeOverride,
@@ -463,8 +467,7 @@ export class WorldStore {
 
     const gameMeta: GameMetadata = {
       formatVersion: 2,
-      gameId: input.gameId,
-      playerId,
+      gameId,
       title: input.title,
       phase: 'co_creation',
       createdAt: nowIso,
@@ -641,7 +644,6 @@ export class WorldStore {
     if (input.openingProtagonistCompanion) {
       const char = input.openingProtagonistCompanion;
       const designRes = await this.observers.designCharacter({
-        playerId: game.playerId,
         gameId: game.gameId,
         turnId: 'turn-1',
         worldContext: distilledWorld,
@@ -702,7 +704,7 @@ export class WorldStore {
     content: string;
   }> {
     const game = this.getGame(input.gameId);
-    const playerId = input.playerId ?? game.playerId;
+    const gameId = game.gameId;
 
     if (input.scope === 'current_game') {
       const worldDir = this.getWorldDir(input.gameId);
@@ -727,7 +729,6 @@ export class WorldStore {
       };
     } else {
       const fbEnv = this.store.recordFeedback({
-        playerId,
         gameId: input.gameId,
         target: { type: 'game', id: input.gameId },
         uiEntry: 'preference_correction',
@@ -738,21 +739,10 @@ export class WorldStore {
       });
       const result = await this.observers.processFeedback(fbEnv, input.execution);
       if (result?.result === 'failed') throw new Error('反馈分析失败，请重试');
-      const summaryPath = path.join(
-        this.observers.observerDir(playerId, input.domain),
-        'SUMMARY.md',
-      );
-      const currentSummary = fs.existsSync(summaryPath)
-        ? fs.readFileSync(summaryPath, 'utf-8').trim()
-        : '';
-      const updatedSummary =
-        (currentSummary ? currentSummary + '\n' : '') +
-        `- [玩家手动纠偏 (${input.action})] ${input.directive}\n`;
-      fs.writeFileSync(summaryPath, updatedSummary, 'utf-8');
-      const profileMd = this.observers.rebuildProfileIndex(playerId);
+      const profileMd = this.observers.rebuildProfileIndex(gameId);
       return {
         scope: 'long_term',
-        updatedFile: `players/${playerId}/observers/${input.domain}/SUMMARY.md & PROFILE.md`,
+        updatedFile: `games/${gameId}/player/observers/${input.domain}/SUMMARY.md & PROFILE.md`,
         content: profileMd,
       };
     }

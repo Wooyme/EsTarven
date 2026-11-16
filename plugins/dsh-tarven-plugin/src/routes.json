@@ -1,4 +1,5 @@
 {
+  "/games/list": "gamesList",
   "/feedback": "feedback",
   "/entities/upsert": "entitiesUpsert",
   "/preference-correction": "preferenceCorrection",

@@ -15,9 +15,9 @@ import type { ObserverDomain } from './types.ts';
 const execFileAsync = promisify(execFile);
 
 export type ActorRole =
-  | { kind: 'story_agent'; playerId: string; gameId: string }
-  | { kind: 'observer'; playerId: string; domain: ObserverDomain; gameId?: string }
-  | { kind: 'runtime'; playerId?: string };
+  | { kind: 'story_agent'; gameId: string }
+  | { kind: 'observer'; gameId: string; domain: ObserverDomain }
+  | { kind: 'runtime'; gameId?: string };
 
 export interface PermissionCheckResult {
   allowed: boolean;
@@ -77,7 +77,7 @@ export function checkFilePermission(
     actor.kind === 'story_agent'
       ? path.join(root, 'games', actor.gameId, 'world')
       : '';
-  const playerDir = path.join(root, 'players', actor.playerId);
+  const playerDir = path.join(root, 'games', actor.gameId, 'player');
 
   if (actor.kind === 'story_agent') {
     if (operation === 'write') {
@@ -147,7 +147,7 @@ export function checkFilePermission(
       return { allowed: true, resolvedPath: resolved };
     }
     // 4. Game world files (read-only for context inspection)
-    const gamesDir = path.join(root, 'games');
+    const gamesDir = path.join(root, 'games', actor.gameId, 'world');
     if (isSubPath(gamesDir, resolved)) {
       return { allowed: true, resolvedPath: resolved };
     }
@@ -199,7 +199,7 @@ export async function executeSandboxedShell(options: {
     actor.kind === 'story_agent'
       ? path.join(root, 'games', actor.gameId, 'world')
       : actor.kind === 'observer'
-        ? path.join(root, 'players', actor.playerId, 'observers', actor.domain)
+        ? path.join(root, 'games', actor.gameId, 'player', 'observers', actor.domain)
         : root;
 
   const effectiveCwd = options.cwd ? normalizeWorkspacePath(root, options.cwd, defaultCwd) : defaultCwd;

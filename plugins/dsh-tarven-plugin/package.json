@@ -30,6 +30,7 @@
     }
   },
   "dependencies": {
+    "@deepseek-ai/dsh-tool-fs": "link:../../../deepseek-harness/packages/fs/tool-fs",
     "@deepseek-ai/cordis": "link:../../../deepseek-harness/vendor/cordis",
     "@deepseek-ai/dsh-llm": "link:../../../deepseek-harness/packages/llm/llm",
     "@deepseek-ai/dsh-subagent": "link:../../../deepseek-harness/packages/subagent/subagent",

@@ -1,3 +1,5 @@
+> Observer 持久化现以 README 的「Observer 持久化」及 AGENTS.md 第 5 节为准。下文涉及 AGENT.md、宿主重建记忆及全局共享画像的描述为历史方案。
+
 # 当前章节模型
 
 世界与档案管理位于 `src/tarven/world-store.ts`；轮次引用与曝光证据位于 `src/tarven/turn-store.ts`；章节绑定与发布仍由 `ChapterStore` 管理。共享设定、实体索引和轮次证据统一存放在 `games/<gameId>/world/`。

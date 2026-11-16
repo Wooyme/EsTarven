@@ -62,18 +62,6 @@ export interface CoCreationTurnResult {
 }
 
 export interface LlmDriver {
-  analyzeFeedback(params: {
-    domain: ObserverDomain;
-    agentPrompt: string;
-    currentMemory: string;
-    currentHypotheses: string;
-    currentSummary: string;
-    target: ObservationTarget;
-    feedback: FeedbackPayload;
-    feedbackEventId: string;
-    exposureExcerpt?: string;
-    plannedKeywords?: string[];
-  }): Promise<FeedbackAnalysisResult>;
 
   designCharacter(params: {
     agentPrompt: string;
@@ -212,7 +200,7 @@ export interface ObserverExecutionContext {
   signal?: AbortSignal;
 }
 export type FeedbackAnalysisRunner = (
-  params: Parameters<LlmDriver['analyzeFeedback']>[0],
+  params: { domain: ObserverDomain; agentPrompt: string; directory: string; target: ObservationTarget; feedback: FeedbackPayload; feedbackEventId: string; exposureExcerpt?: string; plannedKeywords?: string[] },
   context: ObserverExecutionContext,
 ) => Promise<{ analysis: FeedbackAnalysisResult; nativeSessionId: string }>;
 
@@ -240,23 +228,6 @@ export class PromptDrivenLlmDriver implements LlmDriver {
   private async json(prompt: string, timeoutMs: number, role: string) {
     return readObject(JSON.parse(await this.complete({ prompt, jsonMode: true, timeoutMs }, role)));
   }
-  async analyzeFeedback(params: {
-    domain: ObserverDomain;
-    agentPrompt: string;
-    currentMemory: string;
-    currentHypotheses: string;
-    currentSummary: string;
-    target: ObservationTarget;
-    feedback: FeedbackPayload;
-    feedbackEventId: string;
-    exposureExcerpt?: string;
-    plannedKeywords?: string[];
-  }): Promise<FeedbackAnalysisResult> {
-    const prompt = buildFeedbackAnalysisPrompt(params);
-    const data = await this.json(prompt, 12000, `${params.domain}Observer`);
-    return parseFeedbackAnalysis(data, params.domain);
-  }
-
   async designCharacter(params: {
     agentPrompt: string;
     summaryMd: string;
@@ -372,7 +343,6 @@ export function parseCharacterDesign(value: unknown): Omit<DesignCharacterOutput
     },
     candidateKeywords: readStrings(data, 'candidateKeywords'),
     explorationKeywords: readStrings(data, 'explorationKeywords'),
-    hypothesisRefs: readStrings(data, 'hypothesisRefs'),
     rationale: readString(data, 'rationale'),
     freeformNotes: readString(data, 'freeformNotes', true),
   };
@@ -401,7 +371,6 @@ export function parseWorldConsultation(value: unknown): Omit<ConsultWorldOutput,
       };
     }),
     rationale: readString(data, 'rationale'),
-    hypothesisRefs: [],
     freeformNotes: readString(data, 'freeformNotes', true),
   };
 }

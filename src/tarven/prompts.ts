@@ -88,9 +88,7 @@ export const OBSERVER_AGENT_PROMPTS: Record<ObserverDomain, string> = {
 export function buildFeedbackAnalysisPrompt(params: {
   domain: ObserverDomain;
   agentPrompt: string;
-  currentMemory: string;
-  currentHypotheses: string;
-  currentSummary: string;
+  directory: string;
   target: ObservationTarget;
   feedback: FeedbackPayload;
   exposureExcerpt?: string;
@@ -99,14 +97,9 @@ export function buildFeedbackAnalysisPrompt(params: {
   return [
     params.agentPrompt,
     '---',
-    '## 当前长期记忆',
-    params.currentMemory || '（暂无已沉淀结论）',
-    '## 当前待验证假设',
-    params.currentHypotheses || '（暂无待验证假设）',
-    '## 当前对外摘要',
-    params.currentSummary || '（暂无对外摘要）',
-    '---',
+    `工作目录：${params.directory}。请先读取 MEMORY.md、HYPOTHESES.md、SUMMARY.md，再使用文件工具维护它们。无需改变时保留原文。`,
     '## 本次收到的玩家显式反馈与上下文',
+    `- scope：${params.feedback.scope || 'long_term'}`,
     `- 评价对象类型：${params.target.type} (${params.target.id})`,
     `- 评价态度：${params.feedback.polarity}`,
     params.feedback.continueSeeingRating
@@ -148,7 +141,7 @@ export function buildDesignCharacterPrompt(params: {
     `- 已确认姓名：${params.input.confirmedName || '未指定'}；已确认事实：${params.input.knownFacts || '未指定'}，必须遵循。`,
     params.input.constraints ? `- 额外创作要求：${params.input.constraints}` : '',
     '---',
-    '输出 JSON 对象：template 内含 suggestedName、gender、identity、appearance、personality（非空字符串，gender 可为未设定或不适用）；另含 rationale、freeformNotes（字符串）、candidateKeywords、explorationKeywords、hypothesisRefs（字符串数组，引用真实假设 ID，无则空）。',
+    '输出 JSON 对象：template 内含 suggestedName、gender、identity、appearance、personality（非空字符串，gender 可为未设定或不适用）；另含 rationale、freeformNotes（字符串）、candidateKeywords、explorationKeywords（字符串数组）。',
     '请从 Caps 选定 1 个角色文档：appearance 与 personality 必须来自同一角色，各自按 human > anonymized > Qwen 总结 的优先级取用，翻译为中文时只去除源数据中不符合当前故事世界观的部分与原名，不要自己额外添加外貌和性格描写，保持源条目的简短篇幅。',
   ]
     .filter(Boolean)
@@ -166,7 +159,7 @@ export function buildConsultWorldPrompt(params: {
     params.agentPrompt,
     params.input.revisionContext ? `玩家针对前版的修改要求（本次必须考虑）：\n${params.input.revisionContext}` : '',
     '---',
-    '## 玩家跨局偏好摘要',
+    '## 玩家阅读偏好摘要',
     `- 世界观偏好：${params.worldSummary || '开放探索'}`,
     `- 人物偏好：${params.characterSummary || '开放探索'}`,
     `- 剧情节奏偏好：${params.plotSummary || '开放探索'}`,

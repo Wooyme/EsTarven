@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 import { parseWorldConsultation } from '../src/tarven/llm-driver.ts';
@@ -55,7 +55,7 @@ test('failure can retry; rejection and cancellation never publish',async()=>{
  }finally{f.cleanup();}
 });
 test('world parser rejects zero and multiple candidates',async()=>{
- const out=await new FixtureLlmDriver().consultWorld({agentPrompt:'',worldSummary:'',characterSummary:'',plotSummary:'',input:{context:'world'}});
+ const out=await new FixtureLlmDriver().consultWorld({agentPrompt:'',worldSummary:'',characterSummary:'',plotSummary:'',input:{gameId:'game',context:'world'}});
  assert.equal(parseWorldConsultation(out).proposals.length,1);
  assert.throws(()=>parseWorldConsultation({...out,proposals:[]}));
  assert.throws(()=>parseWorldConsultation({...out,proposals:[...out.proposals,...out.proposals]}));
@@ -69,7 +69,7 @@ test('preferences persist with the exact proposal, and restored waits are inert'
   assert.throws(()=>f.service.consultationsDecide({dshSessionId:'guide',id:r.id,version:1,action:'accept'}),/不存在/);
   f.decide('reject','希望空间更加开阔');await pending;
   for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));
-  const player=f.runtime.world.getGame(f.input.gameId).playerId;
+  const player=f.runtime.world.getGame(f.input.gameId).gameId;
   const feedback=f.runtime.store.listEvents(player,{kind:'Feedback'}).at(-1)!;
   assert.equal((feedback.payload as any).scope,'long_term');
   assert.equal(feedback.target.id,`${r.id}:1`);

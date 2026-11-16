@@ -1,9 +1,10 @@
+import { playerDirectory } from './player-storage.ts';
 /**
  * Tarven — Preference Observation Protocol (POP v1) Append-Only Event Store
  *
  * Implements:
  * - Four unified envelope types: Hypothesis, Exposure, Feedback, Inference
- * - Append-only JSONL persistence in workspace/players/<player-id>/observer-events/
+ * - Append-only JSONL persistence in workspace/games/<game-id>/player/observer-events/
  * - Idempotent event recording & cursor tracking per Observer
  * - Explicit UI entry -> Observer domain binding (ZERO semantic routing)
  * - Exposure lifecycle (shown -> accepted / rejected / superseded)
@@ -53,38 +54,38 @@ export function resolveExplicitDomainFromUiEntry(
 export class ProtocolEventStore {
   constructor(private readonly workspaceRoot: string) {}
 
-  private eventsDir(playerId: string): string {
-    return path.join(this.workspaceRoot, 'players', playerId, 'observer-events');
+  private eventsDir(gameId: string): string {
+    return path.join(playerDirectory(this.workspaceRoot, gameId), 'observer-events');
   }
 
-  private eventsFilePath(playerId: string): string {
-    return path.join(this.eventsDir(playerId), 'events.jsonl');
+  private eventsFilePath(gameId: string): string {
+    return path.join(this.eventsDir(gameId), 'events.jsonl');
   }
 
-  private snapshotsFilePath(playerId: string): string {
-    return path.join(this.eventsDir(playerId), 'text-snapshots.jsonl');
+  private snapshotsFilePath(gameId: string): string {
+    return path.join(this.eventsDir(gameId), 'text-snapshots.jsonl');
   }
 
-  ensureDirs(playerId: string): void {
-    fs.mkdirSync(this.eventsDir(playerId), { recursive: true });
+  ensureDirs(gameId: string): void {
+    fs.mkdirSync(this.eventsDir(gameId), { recursive: true });
   }
 
   /**
    * Save an immutable text snapshot so rolled-back / rejected messages remain inspectable
    */
   saveTextSnapshot(params: {
-    playerId: string;
-    snapshotId: string;
     gameId: string;
+    snapshotId: string;
+
     chapterId?: string;
     turnId: string;
     messageId: string;
     text: string;
     createdAt?: string;
   }): void {
-    this.ensureDirs(params.playerId);
-    const file = this.snapshotsFilePath(params.playerId);
-    const existing = this.readTextSnapshot(params.playerId, params.snapshotId);
+    this.ensureDirs(params.gameId);
+    const file = this.snapshotsFilePath(params.gameId);
+    const existing = this.readTextSnapshot(params.gameId, params.snapshotId);
     if (existing) return;
     const record = {
       snapshotId: params.snapshotId,
@@ -99,7 +100,7 @@ export class ProtocolEventStore {
   }
 
   readTextSnapshot(
-    playerId: string,
+    gameId: string,
     snapshotIdOrMessageId: string,
   ): {
     snapshotId: string;
@@ -110,7 +111,7 @@ export class ProtocolEventStore {
     text: string;
     createdAt: string;
   } | null {
-    const file = this.snapshotsFilePath(playerId);
+    const file = this.snapshotsFilePath(gameId);
     if (!fs.existsSync(file)) return null;
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -139,12 +140,12 @@ export class ProtocolEventStore {
       createdAt?: string;
     },
   ): ObservationEnvelope<P> {
-    this.ensureDirs(input.playerId);
+    this.ensureDirs(input.gameId);
     const deterministicId =
       input.eventId ??
       `evt-${input.kind.toLowerCase()}-${crypto.randomUUID().slice(0, 12)}`;
 
-    const existing = this.getById<P>(input.playerId, deterministicId);
+    const existing = this.getById<P>(input.gameId, deterministicId);
     if (existing) {
       return existing;
     }
@@ -154,8 +155,7 @@ export class ProtocolEventStore {
       eventId: deterministicId,
       kind: input.kind,
       domain: input.domain,
-      playerId: input.playerId,
-      ...(input.gameId ? { gameId: input.gameId } : {}),
+      gameId: input.gameId,
       ...(input.chapterId ? { chapterId: input.chapterId } : {}),
       ...(input.turnId ? { turnId: input.turnId } : {}),
       createdAt: input.createdAt ?? new Date().toISOString(),
@@ -165,7 +165,7 @@ export class ProtocolEventStore {
     };
 
     fs.appendFileSync(
-      this.eventsFilePath(input.playerId),
+      this.eventsFilePath(input.gameId),
       JSON.stringify(envelope) + '\n',
       'utf8',
     );
@@ -175,8 +175,8 @@ export class ProtocolEventStore {
   /**
    * Read all raw appended envelopes for a player
    */
-  readAllRaw(playerId: string): ObservationEnvelope[] {
-    const file = this.eventsFilePath(playerId);
+  readAllRaw(gameId: string): ObservationEnvelope[] {
+    const file = this.eventsFilePath(gameId);
     if (!fs.existsSync(file)) return [];
     const content = fs.readFileSync(file, 'utf8');
     const result: ObservationEnvelope[] = [];
@@ -197,7 +197,7 @@ export class ProtocolEventStore {
    * update the effective view while keeping the raw JSONL log append-only and immutable.
    */
   listEvents(
-    playerId: string,
+    gameId: string,
     filter?: {
       kind?: ObservationKind;
       domain?: EventDomain;
@@ -206,7 +206,7 @@ export class ProtocolEventStore {
       targetId?: string;
     },
   ): ObservationEnvelope[] {
-    const raw = this.readAllRaw(playerId);
+    const raw = this.readAllRaw(gameId);
     const byId = new Map<string, ObservationEnvelope>();
 
     for (const evt of raw) {
@@ -242,10 +242,10 @@ export class ProtocolEventStore {
   }
 
   getById<P extends ObservationPayload = ObservationPayload>(
-    playerId: string,
+    gameId: string,
     eventId: string,
   ): ObservationEnvelope<P> | null {
-    const raw = this.readAllRaw(playerId);
+    const raw = this.readAllRaw(gameId);
     const found = raw.find((e) => e.eventId === eventId);
     return (found as ObservationEnvelope<P> | undefined) ?? null;
   }
@@ -258,9 +258,9 @@ export class ProtocolEventStore {
   recordExposure(params: {
     eventId?: string;
     exposureId?: string;
-    playerId: string;
-    domain: EventDomain;
     gameId: string;
+    domain: EventDomain;
+
     chapterId?: string;
     turnId: string;
     messageId: string;
@@ -277,7 +277,6 @@ export class ProtocolEventStore {
     const exposureId = params.exposureId ?? `exp-${crypto.randomUUID().slice(0, 10)}`;
     if (params.fullText) {
       this.saveTextSnapshot({
-        playerId: params.playerId,
         snapshotId: params.contentVersion,
         gameId: params.gameId,
       chapterId: params.chapterId,
@@ -291,7 +290,7 @@ export class ProtocolEventStore {
       ...(params.eventId ? { eventId: params.eventId } : {}),
       kind: 'Exposure',
       domain: params.domain,
-      playerId: params.playerId,
+
       gameId: params.gameId,
       chapterId: params.chapterId,
       turnId: params.turnId,
@@ -319,14 +318,14 @@ export class ProtocolEventStore {
    * (e.g., marking exposures as 'rejected' on rollback, or adding actualKeywords after Observer analysis)
    */
   updateExposure(params: {
-    playerId: string;
+    gameId: string;
     exposureId: string;
     status?: ExposureStatus;
     actualKeywords?: string[];
     annotatedByObserver?: boolean;
     sourceRef?: string;
   }): ObservationEnvelope<ExposurePayload> | null {
-    const existing = this.listEvents(params.playerId, { kind: 'Exposure' }).find(
+    const existing = this.listEvents(params.gameId, { kind: 'Exposure' }).find(
       (e) => (e.payload as ExposurePayload).exposureId === params.exposureId,
     ) as ObservationEnvelope<ExposurePayload> | undefined;
 
@@ -349,8 +348,7 @@ export class ProtocolEventStore {
       eventId: `evt-exp-upd-${crypto.randomUUID().slice(0, 10)}`,
       kind: 'Exposure',
       domain: existing.domain,
-      playerId: params.playerId,
-      ...(existing.gameId ? { gameId: existing.gameId } : {}),
+      gameId: params.gameId,
       ...(existing.turnId ? { turnId: existing.turnId } : {}),
       createdAt: new Date().toISOString(),
       sourceRefs: params.sourceRef
@@ -361,7 +359,7 @@ export class ProtocolEventStore {
     };
 
     fs.appendFileSync(
-      this.eventsFilePath(params.playerId),
+      this.eventsFilePath(params.gameId),
       JSON.stringify(updateEvent) + '\n',
       'utf8',
     );
@@ -375,8 +373,7 @@ export class ProtocolEventStore {
   recordFeedback(params: {
     eventId?: string;
     feedbackId?: string;
-    playerId: string;
-    gameId?: string;
+    gameId: string;
     chapterId?: string;
     turnId?: string;
     target: ObservationTarget;
@@ -398,8 +395,7 @@ export class ProtocolEventStore {
       ...(params.eventId ? { eventId: params.eventId } : {}),
       kind: 'Feedback',
       domain,
-      playerId: params.playerId,
-      ...(params.gameId ? { gameId: params.gameId } : {}),
+      gameId: params.gameId,
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs ?? [params.target.id],
@@ -422,9 +418,9 @@ export class ProtocolEventStore {
 
   recordHypothesis(params: {
     eventId?: string;
-    playerId: string;
+    gameId: string;
     domain: ObserverDomain;
-    gameId?: string;
+
     chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
@@ -435,8 +431,7 @@ export class ProtocolEventStore {
       ...(params.eventId ? { eventId: params.eventId } : {}),
       kind: 'Hypothesis',
       domain: params.domain,
-      playerId: params.playerId,
-      ...(params.gameId ? { gameId: params.gameId } : {}),
+      gameId: params.gameId,
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,
@@ -447,9 +442,9 @@ export class ProtocolEventStore {
 
   recordInference(params: {
     eventId?: string;
-    playerId: string;
+    gameId: string;
     domain: ObserverDomain;
-    gameId?: string;
+
     chapterId?: string;
     turnId?: string;
     sourceRefs: string[];
@@ -460,8 +455,7 @@ export class ProtocolEventStore {
       ...(params.eventId ? { eventId: params.eventId } : {}),
       kind: 'Inference',
       domain: params.domain,
-      playerId: params.playerId,
-      ...(params.gameId ? { gameId: params.gameId } : {}),
+      gameId: params.gameId,
       ...(params.chapterId ? { chapterId: params.chapterId } : {}),
       ...(params.turnId ? { turnId: params.turnId } : {}),
       sourceRefs: params.sourceRefs,

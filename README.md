@@ -1,6 +1,6 @@
 # Tarven — DeepSeek Harness (DSH) 互动叙事与多维偏好学习插件 (v3)
 
-Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上的互动文字游戏与跨局玩家偏好学习插件。本项目严格遵循《Tarven — 实施计划（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）》，**直接在 DSH 原生 WebUI 的客户端插槽体系 (`@deepseek-ai/dsh-client-ui-slots`) 上扩展交互界面**，不建立脱离 DSH 的独立 WebUI。
+Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上的互动文字游戏与可继承阅读偏好插件。本项目严格遵循《Tarven — 实施计划（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）》，**直接在 DSH 原生 WebUI 的客户端插槽体系 (`@deepseek-ai/dsh-client-ui-slots`) 上扩展交互界面**，不建立脱离 DSH 的独立 WebUI。
 
 ---
 
@@ -9,7 +9,7 @@ Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上�
 1. **基于 DSH 原生 WebUI 插槽扩展 (Zero Standalone WebUI)**
    - `conversation.chat.assistant-actions`：在 DSH 聊天流每条助手消息操作栏直接挂载 **「剧情评价」** (`PlotObserver`)、**「文风评价」** (`WritingObserver`) 与 **章节操作入口**。
    - `conversation.view`：在与原生「对话」「轨迹」同级的顶部视图中挂载 **「设定集」**、**「故事脉络」**、**「阅读偏好」**，使用完整工作区阅读长文本与管理设定。
-   - `sidebar.panellist`：左侧 **「开启新篇」** 直接创建独立的共创会话，继续使用 DSH 原生 Chat；正式正文使用另一个独立会话。
+   - `sidebar.panellist`：左侧 **「开启新篇」** 可选择继承已有游戏的阅读偏好，再创建独立的共创会话，继续使用 DSH 原生 Chat；正式正文使用另一个独立会话。
    - 共创设定归档后，明确点击 **「开启第一幕」** 才创建正文会话；已有正文时显示 **「进入故事」** 并复用该会话。刷新、轮询或重进历史会话不会创建、绑定或自动跳转；未绑定会话允许直接报错。
    - 「情节感受」「文笔感受」使用轻量弹窗；设定集偏好在完整视图中编辑。这些反馈均提供可选文字输入，供玩家补充具体感受。
 2. **连续世界、独立章节与确认存档**
@@ -23,7 +23,7 @@ Tarven 是构建在 **DeepSeek Harness (`@deepseek-ai/dsh@0.2.2-rc.2`)** 之上�
    - 撤回只撤销最后一轮有效对话，不触发 Observer。重新生成须先选择反馈领域，可填写原因，等待 Observer 分析后再生成。两种操作都不修改人物、地点或世界文件。
    - 共享设定和轮次证据存放在 `games/<gameId>/world/`，章节目录与存档保存在同一游戏目录下。运行时仅使用此布局，不自动迁移旧数据。
 3. **五个独立领域 Observer 与零语义路由器 (`src/tarven/observers.ts` & `protocol-store.ts`)**
-   - 五个独立 Observer：`CharacterObserver`、`PlotObserver`、`WorldObserver`、`SceneObserver`、`WritingObserver`，各自拥有独立的 `AGENT.md`、`MEMORY.md`、`HYPOTHESES.md`、`SUMMARY.md` 与 `observations/`。
+   - 五个独立 Observer：`CharacterObserver`、`PlotObserver`、`WorldObserver`、`SceneObserver`、`WritingObserver`，各自拥有独立的 `MEMORY.md`、`HYPOTHESES.md`、`SUMMARY.md` 与 `observations/`。
    - **彻底取消语义路由器**：UI 入口直接决定目标 Observer（角色卡→Character、地点卡→Scene、设定卡→World、消息剧情按钮→Plot、消息文风按钮→Writing；未分类回退保持 `domain: 'shared'`，绝不猜测归因）。
    - **主动工具调用 (`ctx.tools`)**：注册 `design_character`（创建正式角色前强制调用）、`consult_world`、`consult_scene`。
    - **前缀缓存友好的动态偏好注入 (`ctx.systemPrompt.context`)**：将 `Plot`、`Writing`、`Scene` 的精炼摘要与本局 `DIRECTION.md` 组装为短结构化快照追加在生成上下文末尾，使稳定系统指令前缀保持高缓存命中率。
@@ -91,3 +91,11 @@ Linux 需要可用的 DSH 只读沙箱（Bubblewrap 或 Landlock）。源码宿�
 更多关于 `@deepseek-ai/dsh` 源码接口映射与实测数据，请参阅：
 - [`docs/IMPLEMENTATION_NOTES.md`](./docs/IMPLEMENTATION_NOTES.md)
 - [`docs/EVALUATION.md`](./docs/EVALUATION.md)
+
+### Observer 持久化
+
+每个游戏的阅读偏好存放在 `workspace/games/<gameId>/player/`。五个领域的原生 Observer 使用自己的目录作为 cwd，通过 DSH 的 bash、read、write、edit、apply_patch 直接维护三份偏好文档；代码中的 prompt 是唯一规则来源。
+
+新篇继承复制 PROFILE.md 及五个领域的 SUMMARY.md、MEMORY.md、HYPOTHESES.md。事件、快照、归档、游标及会话状态重新初始化，后续各局独立积累。旧 players 数据在启动时按同一白名单迁移，全部成功后删除旧目录；无法归属的数据保留并报告。迁移不保留旧 Observer 日志。
+
+Observer 完成后返回的结构化分析仅用于四类 events 日志。宿主仅在摘要改变后汇总画像，不重建偏好文档。默认超时 600000 毫秒，可配置 `observerTimeoutMs`；失败保留已经落盘的编辑。

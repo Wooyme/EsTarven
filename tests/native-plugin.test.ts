@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import {
   parseCharacterDesign,
   readCharacterHypotheses,
@@ -70,7 +70,7 @@ test('native service keeps co-creation bound and archives without generating the
     assert.equal(cards[0].id, out.characterId);
     assert.match(cards[0].content, /性别：未设定/);
     assert.match(cards[0].content, /测试人物外貌/);
-    const events = f.runtime.store.listEvents(f.runtime.defaultPlayerId, {
+    const events = f.runtime.store.listEvents(f.runtime.getActiveGameId(), {
       kind: 'Exposure',
       domain: 'character',
     });
@@ -135,7 +135,7 @@ test('failed character retrieval rejects without archiving and the queue recover
     });
     const input = {
       gameId: game.gameId,
-      playerId: game.playerId,
+
       roleInStory: '旅人',
       worldContext: '渡口',
     };
@@ -149,7 +149,7 @@ test('failed character retrieval rejects without archiving and the queue recover
       0,
     );
     assert.equal(
-      runtime.store.listEvents(game.playerId, {
+      runtime.store.listEvents(game.gameId, {
         kind: 'Exposure',
         domain: 'character',
       }).length,
@@ -203,7 +203,7 @@ test('mixed character feedback persists separate appearance and personality hypo
       polarity: 'like',
       freeText: '朴素衣着，谨慎的值守员',
     });
-    const events = f.runtime.store.listEvents(f.game.playerId, {
+    const events = f.runtime.store.listEvents(f.game.gameId, {
       kind: 'Hypothesis',
       domain: 'character',
     });
@@ -212,11 +212,11 @@ test('mixed character feedback persists separate appearance and personality hypo
       ['appearance', 'personality'],
     );
     const text = f.runtime.observers.readObserverFiles(
-      f.game.playerId,
+      f.game.gameId,
       'character',
     ).hypothesesMd;
-    assert.match(text, /外貌.*hyp-character/);
-    assert.match(text, /性格.*hyp-character/);
+    assert.match(text, /朴素衣着/);
+    assert.doesNotMatch(text, /hyp-character|evt-/);
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }

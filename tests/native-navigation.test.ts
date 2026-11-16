@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 
 // Execute the client and its effects through loading, polling and session changes.

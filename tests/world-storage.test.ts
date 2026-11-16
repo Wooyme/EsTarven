@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TarvenRuntime } from '../src/tarven/runtime.ts';
+import { TarvenRuntime } from './helpers/runtime.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
 import { checkFilePermission, executeSandboxedShell } from '../src/tarven/permissions.ts';
 
@@ -16,7 +16,7 @@ it('persists shared world evidence, preserves native identity and reloads it', a
   game.phase = 'playing'; rt.world.saveGame(game);
   const world = path.join(root, 'games', game.gameId, 'world');
   assert.equal(rt.world.getWorldDir(game.gameId), world);
-  assert.deepEqual(fs.readdirSync(path.dirname(world)).sort(), ['game.json', 'world']);
+  assert.deepEqual(fs.readdirSync(path.dirname(world)).sort(), ['game.json', 'player', 'world']);
   const input = { gameId: game.gameId, chapterId: 'chapter-1', nativeTurn: 'session:1', assistantMessageId: 'native-message', playerInput: '继续', assistantText: '故事正文' };
   const cp = rt.recordNativeStoryTurn(input)!;
   assert.equal(cp.checkpointId, 'cp-storage-1');
@@ -28,12 +28,12 @@ it('persists shared world evidence, preserves native identity and reloads it', a
   assert.equal(state.effectiveExposures.length, 1);
   const exposure = state.effectiveExposures[0];
   assert.equal(exposure.chapterId, input.chapterId);
-  assert.deepEqual(Object.keys(exposure).sort(), ['schemaVersion', 'eventId', 'kind', 'domain', 'playerId', 'gameId', 'chapterId', 'turnId', 'createdAt', 'sourceRefs', 'target', 'payload'].sort());
-  assert.equal(rt.store.readTextSnapshot(game.playerId, input.assistantMessageId)!.text, input.assistantText);
+  assert.deepEqual(Object.keys(exposure).sort(), ['schemaVersion', 'eventId', 'kind', 'domain', 'gameId', 'chapterId', 'turnId', 'createdAt', 'sourceRefs', 'target', 'payload'].sort());
+  assert.equal(rt.store.readTextSnapshot(game.gameId, input.assistantMessageId)!.text, input.assistantText);
   const changed = await rt.world.applyPreferenceCorrection({ gameId: game.gameId, domain: 'plot', scope: 'current_game', action: 'modify', directive: '放慢节奏' });
   assert.equal(changed.updatedFile, 'games/storage/world/DIRECTION.md');
   assert.equal(fs.readFileSync(path.join(root, changed.updatedFile), 'utf8'), changed.content);
-  const actor = { kind: 'story_agent' as const, gameId: game.gameId, playerId: game.playerId };
+  const actor = { kind: 'story_agent' as const, gameId: game.gameId };
   assert.equal(checkFilePermission(root, actor, path.join(world, 'WORLD.md'), 'write').allowed, true);
   assert.equal(checkFilePermission(root, actor, 'games/another/world/WORLD.md', 'write').allowed, false);
   assert.equal((await executeSandboxedShell({ workspaceRoot: root, actor, command: 'pwd' })).cwd, world);
