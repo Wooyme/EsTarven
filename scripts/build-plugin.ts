@@ -3,7 +3,7 @@ import fs from 'node:fs';
 const out = 'plugins/dsh-tarven-plugin/lib';
 fs.mkdirSync(out, { recursive: true });
 await build({
-  entryPoints: ['plugins/dsh-tarven-plugin/src/archive-agent.ts', 'plugins/dsh-tarven-plugin/src/index.ts', 'plugins/dsh-tarven-plugin/src/character-agent.ts', 'plugins/dsh-tarven-plugin/src/consultation-agent.ts'],
+  entryPoints: ['plugins/dsh-tarven-plugin/src/observer-agent.ts', 'plugins/dsh-tarven-plugin/src/archive-agent.ts', 'plugins/dsh-tarven-plugin/src/index.ts', 'plugins/dsh-tarven-plugin/src/character-agent.ts', 'plugins/dsh-tarven-plugin/src/consultation-agent.ts'],
   outdir: out,
   bundle: true,
   platform: 'node',

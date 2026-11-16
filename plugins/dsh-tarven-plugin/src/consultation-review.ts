@@ -42,7 +42,7 @@ export class ConsultationReviews {
     if (!r.feedbackQueue?.length || this.feedbackTasks.has(r.id)) return;
     this.feedbackTasks.add(r.id);
     const feedback = r.feedbackQueue[0];
-    void this.service.runtime.observers.processFeedback(feedback).then(result => {
+    void this.service.runtime.observers.processFeedback(feedback, { parentSessionId: r.sessionId, signal: this.shutdown.signal }).then(result => {
       if (result?.result !== 'failed') { r.feedbackQueue!.shift(); this.save(); }
     }).catch(() => {}).finally(() => this.feedbackTasks.delete(r.id));
   }

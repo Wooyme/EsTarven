@@ -207,6 +207,34 @@ async function callDeepSeekCompletion(params: {
 
 export type CompletionRunner = (params: { prompt: string; jsonMode?: boolean; timeoutMs?: number }, role: string) => Promise<string>;
 
+export interface ObserverExecutionContext {
+  parentSessionId?: string;
+  signal?: AbortSignal;
+}
+export type FeedbackAnalysisRunner = (
+  params: Parameters<LlmDriver['analyzeFeedback']>[0],
+  context: ObserverExecutionContext,
+) => Promise<{ analysis: FeedbackAnalysisResult; nativeSessionId: string }>;
+
+export function parseFeedbackAnalysis(value: unknown, domain: ObserverDomain): FeedbackAnalysisResult {
+  const data = readObject(value);
+  return {
+    actualKeywords: readStrings(data, 'actualKeywords'),
+    judgment: readEnum(data, 'judgment', [
+      'like', 'dislike', 'uninterested', 'want_more', 'continuity_sensitive', 'undetermined',
+    ]),
+    conclusionSummary: readString(data, 'conclusionSummary'),
+    applicableConditions: readStrings(data, 'applicableConditions'),
+    counterExamples: readStrings(data, 'counterExamples'),
+    uncertainty: readEnum(data, 'uncertainty', ['low', 'medium', 'high', 'insufficient_evidence']),
+    hypothesisFeature: readString(data, 'hypothesisFeature'),
+    ...(domain === 'character' ? { characterHypotheses: readCharacterHypotheses(data.characterHypotheses) } : {}),
+    alternativeExplanations: readStrings(data, 'alternativeExplanations'),
+    questionsToTest: readStrings(data, 'questionsToTest'),
+    crossDomainHints: [],
+  };
+}
+
 export class PromptDrivenLlmDriver implements LlmDriver {
   constructor(private readonly complete: CompletionRunner = callDeepSeekCompletion) {}
   private async json(prompt: string, timeoutMs: number, role: string) {
@@ -226,21 +254,7 @@ export class PromptDrivenLlmDriver implements LlmDriver {
   }): Promise<FeedbackAnalysisResult> {
     const prompt = buildFeedbackAnalysisPrompt(params);
     const data = await this.json(prompt, 12000, `${params.domain}Observer`);
-    return {
-      actualKeywords: readStrings(data, 'actualKeywords'),
-      judgment: readEnum(data, 'judgment', [
-        'like', 'dislike', 'uninterested', 'want_more', 'continuity_sensitive', 'undetermined',
-      ]),
-      conclusionSummary: readString(data, 'conclusionSummary'),
-      applicableConditions: readStrings(data, 'applicableConditions'),
-      counterExamples: readStrings(data, 'counterExamples'),
-      uncertainty: readEnum(data, 'uncertainty', ['low', 'medium', 'high', 'insufficient_evidence']),
-      hypothesisFeature: readString(data, 'hypothesisFeature'),
-      ...(params.domain === 'character' ? { characterHypotheses: readCharacterHypotheses(data.characterHypotheses) } : {}),
-      alternativeExplanations: readStrings(data, 'alternativeExplanations'),
-      questionsToTest: readStrings(data, 'questionsToTest'),
-      crossDomainHints: [],
-    };
+    return parseFeedbackAnalysis(data, params.domain);
   }
 
   async designCharacter(params: {

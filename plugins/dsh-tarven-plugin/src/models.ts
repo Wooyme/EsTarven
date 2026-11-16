@@ -18,7 +18,7 @@ export const Config = z.object({
       provider: z.string().description('DSH 中已配置的 Provider ID；留空沿用默认提供方'),
       model: z.string().description('模型 ID；留空沿用默认模型'),
     }).description(label),
-  ]))).default({}).description('各 Agent 的模型；留空时，对话沿用会话模型，SubAgent 沿用父会话模型，偏好分析沿用 DSH 默认模型').volatile(),
+  ]))).default({}).description('各 Agent 的模型；留空时，对话沿用会话模型，SubAgent 沿用父会话模型，偏好分析沿用父会话模型').volatile(),
 });
 
 /** Read live configuration at the call boundary, without persisting inherited routes. */
@@ -52,6 +52,7 @@ export function installAgentModels(ctx: any, service: any, config: any) {
   ctx.on('session/event', (session: any, event: any) => {
     if (event.type !== 'turn/start') return;
     const presets: Record<string, ModelRole> = {
+      ...Object.fromEntries(['character', 'plot', 'world', 'scene', 'writing'].map(domain => [`tarven-${domain}-observer`, `${domain}Observer` as ModelRole])),
       'tarven-character': 'character', 'tarven-world': 'world',
       'tarven-scene': 'scene', 'tarven-archive': 'archive',
     };

@@ -62,6 +62,8 @@ test('world parser rejects zero and multiple candidates',async()=>{
 });
 test('preferences persist with the exact proposal, and restored waits are inert',async()=>{
  const f=await fixture();try{
+  const process=f.runtime.observers.processFeedback.bind(f.runtime.observers);
+  f.runtime.observers.processFeedback=async(event,execution)=>{assert.equal(execution?.parentSessionId,'story');assert.ok(execution?.signal instanceof AbortSignal);return process(event,execution);};
   const pending=f.service.reviews.run('consult_scene',f.input,a=>f.service.consultScene(a));
   await f.ready();const r=f.state();
   assert.throws(()=>f.service.consultationsDecide({dshSessionId:'guide',id:r.id,version:1,action:'accept'}),/不存在/);

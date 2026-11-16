@@ -1,3 +1,4 @@
+import type { ObserverExecutionContext } from './llm-driver.ts';
 import { SceneStore } from './scenes.ts';
 import { TurnStore } from './turn-store.ts';
 import { ChapterStore } from './chapters.ts';
@@ -28,6 +29,7 @@ export interface EntityCard {
 }
 
 export interface PreferenceCorrectionInput {
+  execution?: ObserverExecutionContext;
   playerId?: string;
   gameId: string;
   domain: ObserverDomain;
@@ -734,7 +736,8 @@ export class WorldStore {
         freeText: `[玩家长期画像手动纠偏:${input.action}] ${input.directive}`,
         scope: 'long_term',
       });
-      await this.observers.processFeedback(fbEnv);
+      const result = await this.observers.processFeedback(fbEnv, input.execution);
+      if (result?.result === 'failed') throw new Error('反馈分析失败，请重试');
       const summaryPath = path.join(
         this.observers.observerDir(playerId, input.domain),
         'SUMMARY.md',

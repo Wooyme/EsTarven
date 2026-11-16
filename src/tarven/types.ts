@@ -139,6 +139,8 @@ export interface CrossDomainHint {
  * Minimum output contract for every Observer execution
  */
 export interface ObserverRunResult {
+  /** Actual DSH child; sessionId below remains the legacy memory generation ID. */
+  nativeSessionId?: string;
   domain: ObserverDomain;
   sessionId: string;
   sessionRotated: boolean;

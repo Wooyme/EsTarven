@@ -32,7 +32,7 @@ import {
 import { assertFilePermission } from './permissions.ts';
 import { ProtocolEventStore } from './protocol-store.ts';
 import { OBSERVER_AGENT_PROMPTS } from './prompts.ts';
-import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners } from './llm-driver.ts';
+import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners, type FeedbackAnalysisRunner, type ObserverExecutionContext } from './llm-driver.ts';
 
 export class ObserverManager {
   private readonly domainQueues = new Map<string, Promise<unknown>>();
@@ -48,6 +48,7 @@ export class ObserverManager {
       llmDriver?: LlmDriver;
       characterDesignRunner?: CharacterDesignRunner;
       consultationRunners?: ConsultationRunners;
+      feedbackAnalysisRunner?: FeedbackAnalysisRunner;
       onCharacterDesigned?: (input: DesignCharacterInput, output: DesignCharacterOutput) => void;
       onSceneConsulted?: (input: ConsultSceneInput, output: ConsultSceneOutput) => void;
     } = {},
@@ -316,6 +317,7 @@ export class ObserverManager {
    */
   async processFeedback(
     feedbackEnvelope: ObservationEnvelope<FeedbackPayload>,
+    execution: ObserverExecutionContext = {},
   ): Promise<ObserverRunResult | null> {
     if (feedbackEnvelope.domain === 'shared') {
       return null;
@@ -413,7 +415,7 @@ export class ObserverManager {
       }
 
       const files = this.readObserverFiles(playerId, domain);
-      const analysis = await this.llmDriver.analyzeFeedback({
+      const analysisParams = {
         domain,
         agentPrompt: files.agentMd + '\n' + OBSERVER_AGENT_PROMPTS[domain],
         currentMemory: files.memoryMd,
@@ -424,7 +426,12 @@ export class ObserverManager {
         feedbackEventId: feedbackEnvelope.eventId,
         exposureExcerpt,
         plannedKeywords: matchedExposure?.payload.plannedKeywords,
-      });
+      };
+      const native = this.options.feedbackAnalysisRunner
+        ? await this.options.feedbackAnalysisRunner(analysisParams, execution)
+        : undefined;
+      const analysis = native?.analysis ?? await this.llmDriver.analyzeFeedback(analysisParams);
+      execution.signal?.throwIfAborted();
 
       if (matchedExposure) {
         this.eventStore.updateExposure({
@@ -574,6 +581,7 @@ export class ObserverManager {
         crossDomainHints: analysis.crossDomainHints,
         summaryChanged,
         result: 'updated',
+        ...(native ? { nativeSessionId: native.nativeSessionId } : {}),
       };
     });
   }

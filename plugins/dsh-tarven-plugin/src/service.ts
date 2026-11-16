@@ -197,10 +197,18 @@ export class TarvenService extends TypertRemoteService {
     return game.playerCharacter;
   }
 
+  private feedbackExecution(input: any) {
+    const binding = this.resolve(input.dshSessionId);
+    if (input.gameId && binding.gameId !== input.gameId) throw new Error('反馈会话不属于当前篇章');
+    if (!this.host.agents.get(input.dshSessionId)) throw new Error('请先打开对应的篇章对话后重试');
+    return { gameId: binding.gameId, execution: { parentSessionId: input.dshSessionId } };
+  }
+
   async feedback(input: any) {
     if (input?.target?.type === 'character' && input.target.id === 'protagonist') throw new Error('玩家资料请直接编辑，不记录人物偏好');
+    const context = this.feedbackExecution(input);
     const out = await this.runtime.submitExplicitUiFeedback({
-      gameId: input?.gameId,
+      ...context,
       turnId: input?.turnId,
       uiEntry: input?.uiEntry || 'message_plot',
       target: input?.target || { type: 'story_message', id: 'turn-latest' },
@@ -211,6 +219,7 @@ export class TarvenService extends TypertRemoteService {
       scope: input?.scope,
       explicitDomain: input?.explicitDomain,
     });
+    if (out.observerResult?.result === 'failed') throw new Error('反馈分析失败，请重试');
     return out;
   }
   async entitiesUpsert(input: any) {
@@ -252,8 +261,9 @@ export class TarvenService extends TypertRemoteService {
     return { ok: true, id };
   }
   async preferenceCorrection(input: any) {
+    const context = input?.scope === 'long_term' ? this.feedbackExecution(input) : { gameId: input?.gameId };
     const out = await this.runtime.world.applyPreferenceCorrection({
-      gameId: input?.gameId,
+      ...context,
       domain: (input?.domain || 'plot') as ObserverDomain,
       scope: input?.scope === 'long_term' ? 'long_term' : 'current_game',
       action: input?.action || 'modify',

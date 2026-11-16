@@ -769,7 +769,7 @@ window.__ModuleLoader__.load({
     };
 
     function postTarven(endpoint, body) {
-      if (endpoint === '/entities/upsert') body = Object.assign({}, body, { dshSessionId: currentDshSessionId });
+      if (['/entities/upsert', '/feedback', '/preference-correction'].includes(endpoint)) body = Object.assign({}, body, { dshSessionId: currentDshSessionId });
       return remoteCall(endpoint, body);
     }
 
@@ -2296,7 +2296,7 @@ window.__ModuleLoader__.load({
           dirty: Object.keys(draft).length > 0, invalid: !snapshot.writable, saving: saving, failed: failed },
         onSave: save, onDiscard: function () {}
       }, h('p', { style: { color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.65 } },
-        '从已配置供应商的模型列表中，为每个角色选择模型。沿用默认时，共创与正文使用当前会话模型，SubAgent 使用父会话模型，偏好分析使用 DSH 默认模型。保存后从下一轮对话或下次调用生效。'),
+        '从已配置供应商的模型列表中，为每个角色选择模型。沿用默认时，共创与正文使用当前会话模型，SubAgent 使用父会话模型，偏好分析使用父会话模型。保存后从下一轮对话或下次调用生效。'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
         h(Primitives.Button, { variant: 'outline', size: 'sm', disabled: catalog.status === 'loading', onClick: loadCatalog }, catalog.status === 'loading' ? '正在读取模型…' : '刷新模型列表'),
         catalog.status === 'error' ? h('span', { role: 'alert' }, '模型列表加载失败，请重试。') : null,

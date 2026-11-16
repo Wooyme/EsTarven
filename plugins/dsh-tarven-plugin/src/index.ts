@@ -1,3 +1,4 @@
+import { createFeedbackAnalysisRunner } from './observer';
 import { Config, installAgentModels, createDshCompletion } from './models';
 export { Config };
 import { PromptDrivenLlmDriver } from '../../../src/tarven/llm-driver.ts';
@@ -29,6 +30,7 @@ export async function apply(ctx: any, config: any) {
     llmDriver: new PromptDrivenLlmDriver(createDshCompletion(ctx, config)),
     characterDesignRunner: createCharacterDesignRunner(ctx, config.personaCapsDirectory, 180000, config),
     consultationRunners: createConsultationRunners(ctx, 180000, config),
+    feedbackAnalysisRunner: createFeedbackAnalysisRunner(ctx, config),
   });
   await runtime.ensureDefaultDemoGameSeeded();
   const service = new TarvenService(ctx, runtime);

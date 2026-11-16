@@ -20,7 +20,7 @@ import { ObserverManager } from './observers.ts';
 import type { TurnStore } from './turn-store.ts';
 import { WorldStore, type EntityCard } from './world-store.ts';
 import { PromptContextAssembler, type PromptCacheMetrics } from './prompt-context.ts';
-import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners } from './llm-driver.ts';
+import { PromptDrivenLlmDriver, type LlmDriver, type CharacterDesignRunner, type ConsultationRunners, type FeedbackAnalysisRunner, type ObserverExecutionContext } from './llm-driver.ts';
 import { CO_CREATION_AGENT_SYSTEM_PROMPT, STORY_AGENT_SYSTEM_PROMPT } from './prompts.ts';
 
 export interface StoryTurnExecutionResult {
@@ -56,6 +56,7 @@ export class TarvenRuntime {
       llmDriver?: LlmDriver;
       characterDesignRunner?: CharacterDesignRunner;
       consultationRunners?: ConsultationRunners;
+      feedbackAnalysisRunner?: FeedbackAnalysisRunner;
     },
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
@@ -68,6 +69,7 @@ export class TarvenRuntime {
       llmDriver: this.llmDriver,
       characterDesignRunner: options?.characterDesignRunner,
       consultationRunners: options?.consultationRunners,
+      feedbackAnalysisRunner: options?.feedbackAnalysisRunner,
       onCharacterDesigned: (input, output) => this.world.persistCharacterDesign(input, output),
       onSceneConsulted: (input, output) => this.world.persistSceneConsultation(input, output),
     });
@@ -586,6 +588,7 @@ export class TarvenRuntime {
     freeText?: string;
     scope?: FeedbackPayload['scope'];
     explicitDomain?: ObserverDomain;
+    execution?: ObserverExecutionContext;
   }): Promise<{
     feedbackEnvelope: ObservationEnvelope<FeedbackPayload>;
     observerResult: ObserverRunResult | null;
@@ -607,7 +610,7 @@ export class TarvenRuntime {
       scope: input.scope,
     });
 
-    const observerResult = await this.observers.processFeedback(fbEnv);
+    const observerResult = await this.observers.processFeedback(fbEnv, input.execution);
     return { feedbackEnvelope: fbEnv, observerResult };
   }
 

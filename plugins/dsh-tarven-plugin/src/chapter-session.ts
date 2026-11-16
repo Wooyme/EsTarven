@@ -195,7 +195,7 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
     const {binding, chapter, agent} = selected(input);
     if (chapter.status !== 'playing' || chapter.summarySessionId) throw new Error('只有进行中的章节可以操作');
     if (!['undo', 'regenerate'].includes(input.action)) throw new Error('未知操作');
-    return agent.runMaintenance(async () => {
+    return agent.runMaintenance(async (signal: AbortSignal) => {
       const session = agent.session, events = session.snapshotEvents();
       const nodes: number[] = [...session.surface.nodes];
       const userSeq = effectiveDialogue(session).filter((e: any) => e.type === 'user/message').at(-1)?.seq;
@@ -242,7 +242,7 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
           });
           await record(agent, 'tarven-feedback-' + key, {feedback});
         }
-        const result = await service.runtime.observers.processFeedback(feedback);
+        const result = await service.runtime.observers.processFeedback(feedback, { parentSessionId: agent.id, signal });
         if (result?.result === 'failed') throw new Error('反馈分析失败，请重试');
 
       }
