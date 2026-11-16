@@ -16,17 +16,6 @@
         plugins:
           - id: tarven-character-agent
             name: dsh-tarven-plugin/character-agent
-    - id: tarven-world-preset
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: tarven-world
-        name: 世界构思
-        description: 依据当前故事与阅读偏好提供世界构思建议
-        plugins:
-          - id: tarven-world-agent
-            name: dsh-tarven-plugin/consultation-agent
-            config:
-              domain: world
     - id: tarven-scene-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

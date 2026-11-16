@@ -96,7 +96,9 @@ test('character preset keeps each child read-only and requires its own successfu
     on: (name: string, fn: any) => { if (name === 'agent/created') onCreated = fn; },
   });
   assert.match(sectionText, /优先用 human，其次是 anonymized，最后才用 Qwen/);
-  assert.match(sectionText, /不要自己额外添加或扩写 appearance 和 personality/);
+  assert.match(sectionText, /已知故事事实优先/);
+  assert.match(sectionText, /具体行动与对白由 Story 演绎/);
+  assert.doesNotMatch(sectionText, /CharacterObserver|70%|30%|仅维护本领域的记忆/);
   function child() {
     let guard: any, onResult: any;
     const agent = { session: { append: (type: string, data: any) => {

@@ -1,3 +1,4 @@
+import { StoryStore } from '../../../src/tarven/story-store.ts';
 import {modelRoute} from './models';
 import crypto from 'node:crypto';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
@@ -22,7 +23,16 @@ export function effectiveDialogue(session: any) {
 
 const textOf = (content: any[]) => (content || []).filter(c => c.type === 'text').map(c => c.text).join('\n');
 
+/** Export only real user text and the final response of completed, effective turns. */
+export function chapterTranscript(log:any[]) {
+  const effective=effectiveDialogue({snapshotEvents:()=>log});
+  const completed=new Set(log.filter(e=>e.type==='turn/end'&&e.data.reason.kind==='completed').map(e=>e.data.turn));
+  const final=new Set([...completed].map(turn=>effective.filter((e:any)=>e.type==='assistant/message'&&e.data.turn===turn).at(-1)));
+  return effective.filter((e:any)=>e.type==='user/message'||final.has(e)).map((e:any)=>({role:e.type==='user/message'?'user':'assistant',text:textOf(e.type==='user/message'?e.data.content:e.data.message.content)}));
+}
+
 export function installChapterSessions(ctx: any, service: TarvenService, config?: any) {
+  const story = new StoryStore(service.runtime.workspaceRoot);
   const events = async (id: string) => {
     const live = ctx.agents.get(id)?.session;
     if (live) return live.snapshotEvents();
@@ -34,10 +44,12 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
     }
   };
   const record = async (agent: any, kind: string, data: any) => {
+    const subjects=kind==='tarven-summary'?[...story.subjects(service.resolve(agent.id).gameId),...(data.subjects||[])]:[];
+    const subjectName=(id:string)=>subjects.find(s=>s.id===id)?.name||'主体';
     agent.session.append('user/message', createUserMessage({
       content: [{
         type: 'text',
-        text: kind === 'tarven-summary' ? '当前章节总结：\n' + data.text + '\n确认前的设定变更：' + JSON.stringify(data.changes || []) : '已记录本轮反馈。'
+        text: kind === 'tarven-summary' ? '当前章节归档草稿：\n' + (data.events||[]).map((e:any)=>e.text+'\n原文：'+e.sourceRanges.map((r:any)=>r.startLine+':'+r.endLine).join('、')).join('\n\n')+'\n\n接续状态：'+(data.continuation||'')+'\n主体变更：'+(data.subjects||[]).map((s:any)=>s.name+'：'+s.knownFacts).join('\n')+'\n事件转移：'+(data.eventTransfers||[]).map((t:any)=>subjectName(t.fromSubjectId)+' → '+subjectName(t.toCharacterId)).join('\n')+'\n设定变更：'+(data.changes||[]).map((c:any)=>c.content||[c.structure,c.atmosphere].join('\n')).join('\n') : '已记录本轮反馈。'
       }], source: {kind, ...data}
     } as any), {surfaceOp: 'append'});
     await ctx.parallel('session/flush', agent.session);
@@ -72,32 +84,36 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
     const lastEnd = log.findLastIndex((e: any) => e.type === 'turn/end');
     const lastUser = log.findLastIndex((e: any) => e.type === 'user/message' && e.data.source.kind === 'user');
     return {
-      sessionId: id, version: event?.seq, text: chapterMessageSource(event)?.text,
+      sessionId: id, version: event?.seq, text: chapterMessageSource(event)?.text, draft: chapterMessageSource(event),
       ready: !!event && lastStart <= lastEnd && log.indexOf(event) > lastUser
     };
   };
   service.readSummarySource = async (childId: string, offset = 0) => {
     const binding = service.resolve(childId), chapter = service.chapters.get(binding.gameId, binding.chapterId!);
     if (chapter.summarySessionId !== childId || chapter.status === 'archived') throw new Error('整理会话已失效');
-    const log = await events(chapter.sessionId!);
-    const dialogue = effectiveDialogue({snapshotEvents: () => log});
-    const start = Math.max(0, Math.floor(offset));
-    return {
-      kind: chapter.kind, cards: service.runtime.world.listEntityCards(binding.gameId),
-      records: dialogue.slice(start, start + 20), next: start + 20 < dialogue.length ? start + 20 : null
-    };
+    const source=story.source(binding.gameId,chapter.id,chapter.sourceId!);
+    const start=Math.max(1,Math.floor(offset || 1));
+    return {kind:chapter.kind,chapterId:chapter.id,sourceId:source.id,subjects:story.subjects(binding.gameId),cards:service.runtime.world.listEntityCards(binding.gameId),lines:source.text.split('\n').slice(start-1,start+199).map((text,i)=>({line:start+i,text})),next:start+200<=source.lineCount?start+200:null};
   };
-  service.saveSummary = async (agent: any, input: any) => {
-    const b = service.resolve(agent.id), c = service.chapters.get(b.gameId, b.chapterId!);
-    if (c.summarySessionId !== agent.id || c.status === 'archived') throw new Error('整理会话已失效');
-    if (!input.text?.trim()) throw new Error('总结不能为空');
-    const changes = input.changes || [];
-    const cards = service.runtime.world.listEntityCards(b.gameId);
-    if (!Array.isArray(changes) || (c.kind === 'episode' && changes.length) || changes.some((x: any) => (x.type==='location' ? !x.structure?.trim() || !x.atmosphere?.trim() : !x.content?.trim()) ||
-      !(x.type === 'world' && x.id === 'world' || cards.some(card => card.id === x.id && card.type === x.type)))) throw new Error('无效设定变更');
-    await record(agent, 'tarven-summary', {text: input.text, changes:changes.map((x:any)=>x.type==='location'?{id:x.id,type:x.type,structure:x.structure,atmosphere:x.atmosphere,content:`## 结构\n${x.structure}\n\n## 氛围\n${x.atmosphere}`}:x)});
-    return '总结已更新，请向玩家展示完整总结与设定变更，等待玩家点击确认归档。';
+  service.saveSummary = async (agent:any,input:any) => {
+    const b=service.resolve(agent.id),c=service.chapters.get(b.gameId,b.chapterId!);
+    if(c.summarySessionId!==agent.id || c.status==='archived')throw Error('整理会话已失效');
+    const source=story.source(b.gameId,c.id,c.sourceId!);
+    if(input.sourceId!==source.id)throw Error('原文版本已变化');
+    const preview=story.read(b.gameId);
+    story.applySubjects(preview.subjects,input.subjects||[]);
+    const chapterPreview=preview.chapters.find((x:any)=>x.id===c.id);
+    chapterPreview.events=structuredClone(input.events);
+    const changes=input.changes||[];
+    const cards=service.runtime.world.listEntityCards(b.gameId);
+    story.transferEvents(preview,input.eventTransfers||[],cards.filter(card=>card.type==='character').map(card=>card.id),c.id);
+    story.validateEvents(chapterPreview.events,preview.subjects,c.id,source);
+    if(c.kind==='episode' && (changes.length || input.subjects?.length || input.eventTransfers?.length))throw Error('单元剧不能修改主体或设定');
+    for(const x of changes)if(!(x.type==='world'&&x.id==='world'||cards.some(card=>card.id===x.id&&card.type===x.type)) || (x.type==='location'?!x.structure?.trim()||!x.atmosphere?.trim():!x.content?.trim()))throw Error('无效设定变更');
+    await record(agent,'tarven-summary',{...input,changes,storyRevision:story.read(b.gameId).revision||0});
+    return '草稿已更新，请展示事件、主体与设定变更，等待玩家确认归档。';
   };
+
   service.confirmSummary = async input => {
     const b = service.resolve(input.dshSessionId), c = service.chapters.get(b.gameId, b.chapterId!);
     if (c.summarySessionId !== input.dshSessionId) throw new Error('请在整理会话中确认');
@@ -106,7 +122,8 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
     if (!state.ready || state.version !== input.version) throw new Error('总结正在更新，请阅读最新内容后确认');
     const event = latest(await events(input.dshSessionId), 'tarven-summary');
     if (event.seq !== input.version) throw new Error('总结已变化，请重新确认');
-    return service.chapters.publish(b.gameId, c.id, c.revision, chapterMessageSource(event).text, chapterMessageSource(event).changes);
+    story.publish(b.gameId,c.id,c.revision,chapterMessageSource(event),service.runtime.world.listEntityCards(b.gameId).filter(card=>card.type==='character').map(card=>card.id));
+    return service.chapters.get(b.gameId,c.id);
   };
   service.cancelSummary = async input => {
     const b = service.resolve(input.dshSessionId), c = service.chapters.get(b.gameId, b.chapterId!);
@@ -147,8 +164,12 @@ export function installChapterSessions(ctx: any, service: TarvenService, config?
       };
       if (current.status === 'archived') throw new Error('章节已归档');
       if (!effectiveDialogue(agent.session).length) throw new Error('本章尚无正文');
+      const log=await events(agent.id);
+      const source=story.snapshot(binding.gameId,chapter.id,chapterTranscript(log));
+      if(!source.lineCount)throw Error('本章尚无可归档正文');
       const childId = crypto.randomUUID();
       service.chapters.update(binding.gameId, chapter.id, c => {
+        c.sourceId=source.id;
         c.summarySessionId = childId;
         c.status = 'playing';
       });

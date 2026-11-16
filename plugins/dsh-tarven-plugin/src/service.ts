@@ -1,3 +1,4 @@
+import { StoryStore } from '../../../src/tarven/story-store.ts';
 import crypto from 'node:crypto';
 import { ConsultationReviews } from './consultation-review';
 import { ChapterStore } from '../../../src/tarven/chapters.ts';
@@ -96,7 +97,7 @@ export class TarvenService extends TypertRemoteService {
     const chapter = chapters.find(c => c.id === binding?.chapterId);
     const effective = chapter?.sessionId && this.effectiveMessageIds?.(chapter.sessionId);
     if (effective) state.checkpoints = state.checkpoints.filter(c => effective.has(c.assistantMessageId));
-    return { ...state, sceneState: chapter ? this.runtime.world.scenes.position(state.game.gameId,chapter.id) : null, chapters, chapter, summary: chapter?.summarySessionId ? await this.archiveState?.(chapter.summarySessionId) : undefined, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
+    return { ...state, subjects:new StoryStore(this.runtime.workspaceRoot).subjects(state.game.gameId), eventLogs:new StoryStore(this.runtime.workspaceRoot).events(state.game.gameId), sceneState: chapter ? this.runtime.world.scenes.position(state.game.gameId,chapter.id) : null, chapters, chapter, summary: chapter?.summarySessionId ? await this.archiveState?.(chapter.summarySessionId) : undefined, checkpoints: chapter ? state.checkpoints.filter(c => c.nativeTurn?.startsWith(chapter.sessionId + ':')) : state.checkpoints };
   }
   async gamesConfirmCoCreation(input: any) {
     const game = this.runtime.world.getGame(input.gameId);
@@ -116,6 +117,7 @@ export class TarvenService extends TypertRemoteService {
     game.phase = 'playing';
     game.coCreation.confirmed = true;
     this.runtime.world.saveGame(game);
+    new StoryStore(this.runtime.workspaceRoot).upsert(game.gameId,{id:'protagonist',name:game.playerCharacter.name,kind:'individual',knownFacts:game.playerCharacter.description});
     return { game };
   }
   chaptersCreate(input: any) {
@@ -130,7 +132,7 @@ export class TarvenService extends TypertRemoteService {
   chaptersConfirm(input: any) { return this.confirmSummary(input); }
   chaptersCancel(input: any) { return this.cancelSummary(input); }
   archivesEdit(input: any) {
-    return this.chapters.editArchive(input.gameId, input.chapterId, input.revision, input.expectedText, input.text);
+    new StoryStore(this.runtime.workspaceRoot).edit(input.gameId,input.chapterId,input.revision,input.events,input.continuation); return this.chapters.get(input.gameId,input.chapterId);
   }
   gamesList() { return this.runtime.world.listGames().map(g => ({ gameId: g.gameId, title: g.title, createdAt: g.createdAt })); }
   workspaceGames() { return this.runtime.world.listGames().filter(g => g.workspaceId).map(g => ({ workspaceId: g.workspaceId, gameId: g.gameId })); }
@@ -142,9 +144,13 @@ export class TarvenService extends TypertRemoteService {
   archivesRead(input: any) {
     const c = this.chapters.get(input.gameId, input.archiveId);
     if (c.status !== 'archived') throw new Error('只能读取已确认存档');
-    return { title: c.title, text: c.archive };
+    return { title:c.title,events:new StoryStore(this.runtime.workspaceRoot).events(input.gameId,undefined,c.id),continuation:c.continuation };
   }
+  archivesSource(input:any){const c=this.chapters.get(input.gameId,input.chapterId);if(c.status!=='archived')throw Error('章节未归档');return new StoryStore(this.runtime.workspaceRoot).source(input.gameId,c.id,c.sourceId!);}
   async design(input: any) {
+    if(input.subjectId==='protagonist')throw Error('玩家资料请直接编辑');
+    if(input.subjectId){const store=new StoryStore(this.runtime.workspaceRoot),subjects=store.subjects(input.gameId),subject=store.requireSubject(subjects,input.subjectId),id=subject.id;if(this.runtime.world.listEntityCards(input.gameId).some(c=>c.type==='character'&&c.id===id))throw Error('已有档案，无需重新设计');Object.assign(input,{subjectSnapshot:JSON.stringify(subject),subjectId:id,knownFacts:subject.knownFacts+'\n'+store.events(input.gameId,id).map((e:any)=>e.text).join('\n')});}
+
     if (input.chapterId && this.chapters.get(input.gameId, input.chapterId).kind === 'episode') throw new Error('单元剧不能创建人物、地点或世界设定');
     const game = this.runtime.world.getGame(input.gameId);
     const files = this.runtime.world.readWorldFiles(
@@ -165,34 +171,38 @@ export class TarvenService extends TypertRemoteService {
         .filter(Boolean)
         .join('\n'),
     });
-    return { ...out, characterId: input.entityId || out.toolCallId };
+    return { ...out, characterId: input.entityId || out.toolCallId, subjectId:input.subjectId,subjectSnapshot:input.subjectSnapshot,knownFacts:input.knownFacts };
   }
 
-  private consultationInput(input: any) {
-    const game = this.runtime.world.getGame(input.gameId);
-    const files = this.runtime.world.readWorldFiles(game.gameId);
-    const cards = this.runtime.world.listEntityCards(game.gameId);
-    return {
-      ...input, gameId: game.gameId,
-      storyContext: Object.values(files).join('\n\n') + '\n## 当前设定集\n' + cards.map(card => card.content).join('\n\n'),
-    };
+  sceneOwnershipContext(gameId:string) {
+    return this.runtime.world.sceneOwnershipContext(gameId);
   }
 
-  async consultWorld(input: any) {
-    if (input.chapterId && this.chapters.get(input.gameId, input.chapterId).kind === 'episode') throw new Error('单元剧不能创建人物、地点或世界设定');
-    return this.runtime.observers.consultWorld(this.consultationInput(input));
+  readSceneContext(parentSessionId:string,input:any) {
+    const binding=this.resolve(parentSessionId);
+    if(binding.phase!=='playing')throw Error('场景资料只供当前故事的场景顾问读取');
+    const context=this.sceneOwnershipContext(binding.gameId);
+    if(input.section==='world')return {world:context.world};
+    if(input.section==='subject'){
+      const subject=new StoryStore(this.runtime.workspaceRoot).requireSubject(context.subjects,input.subjectId);
+      return {subject,character:context.characters.find(c=>c.id===subject.id)||null};
+    }
+    const start=Math.max(0,Math.floor(input.offset||0)),subjects=context.subjects;
+    return {items:subjects.slice(start,start+20),next:start+20<subjects.length?start+20:null};
   }
 
   async consultScene(input: any) {
     if (input.chapterId && this.chapters.get(input.gameId, input.chapterId).kind === 'episode') throw new Error('单元剧不能创建人物、地点或世界设定');
+    if(['owner','ownerId','newSubject'].some(k=>input[k]!==undefined))throw Error('场景归属由场景顾问决定，请只提供空间需求');
     const game=this.runtime.world.getGame(input.gameId);
-    for(const k of ['name','spaceType','owner']) if(typeof input[k]!=='string' || !input[k].trim()) throw Error('请填写空间名称、类型和归属');
+    for(const k of ['name','spaceType']) if(typeof input[k]!=='string' || !input[k].trim()) throw Error('请填写空间名称和类型');
     if(input.parentSceneId!==null && typeof input.parentSceneId!=='string') throw Error('请明确父空间，顶层为 null');
     const sceneState=this.runtime.world.scenes.context(input.gameId,input.chapterId || 'standalone',input.parentSceneId);
-    const request={...input,gameId:game.gameId,sceneState,expectedSceneRevision:sceneState.revision};
-    Object.assign(input,{expectedSceneRevision:sceneState.revision});
+    const request={...input,gameId:game.gameId,sceneState,ownershipContext:this.sceneOwnershipContext(game.gameId),expectedSceneRevision:sceneState.revision,deferPersistence:true};
     const output=await this.runtime.observers.consultScene(request);
-    return {...output,parentSceneName:input.parentSceneId ? this.runtime.world.scenes.get(input.gameId,input.parentSceneId).name : null,scene:{id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner:input.owner,...output.sceneTemplate},expectedSceneRevision:sceneState.revision};
+    const prepared=this.runtime.world.prepareSceneConsultation(request,output);
+    if(!input.deferPersistence)this.runtime.world.persistSceneConsultation(request,prepared);
+    return {...prepared,parentSceneName:input.parentSceneId ? this.runtime.world.scenes.get(input.gameId,input.parentSceneId).name : null,expectedSceneRevision:sceneState.revision};
   }
 
   enterScene(input: any) {
@@ -211,6 +221,7 @@ export class TarvenService extends TypertRemoteService {
     if (typeof input.name !== 'string' || !input.name.trim() || typeof input.description !== 'string') throw new Error('请填写自己的名字');
     game.playerCharacter = { name: input.name.trim(), description: input.description, revision: current.revision + 1 };
     this.runtime.world.saveGame(game);
+    new StoryStore(this.runtime.workspaceRoot).upsert(game.gameId,{id:'protagonist',name:game.playerCharacter.name,kind:'individual',knownFacts:game.playerCharacter.description});
     return game.playerCharacter;
   }
 
@@ -250,7 +261,7 @@ export class TarvenService extends TypertRemoteService {
       input?.entityType === 'location' ? 'location' : 'character';
     if(entityType==='location') {
       const id=crypto.randomUUID();
-      this.runtime.world.scenes.create(gameId,{id,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId ?? null,owner:input.owner,structure:input.structure,atmosphere:input.atmosphere});
+      this.runtime.world.scenes.create(gameId,{id,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId ?? null,owner:input.owner,ownerId:id+'-owner',structure:input.structure,atmosphere:input.atmosphere},undefined,undefined,undefined,{id:id+'-owner',name:input.owner,kind:'unknown',knownFacts:''});
       return {ok:true,id};
     }
     const name = String(input?.name || '').trim();
@@ -274,6 +285,7 @@ export class TarvenService extends TypertRemoteService {
       keywords: [],
       content,
     });
+    new StoryStore(this.runtime.workspaceRoot).upsert(gameId,{id,name,kind:'individual',knownFacts:summary});
     return { ok: true, id };
   }
   async preferenceCorrection(input: any) {

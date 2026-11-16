@@ -1,3 +1,5 @@
+import { CHARACTER_DESIGN_TRIGGER } from '../../../src/tarven/prompts.ts';
+import { StoryStore } from '../../../src/tarven/story-store.ts';
 import { createFeedbackAnalysisRunner } from './observer';
 import { Config, installAgentModels, createDshCompletion } from './models';
 export { Config };
@@ -56,6 +58,8 @@ export async function apply(ctx: any, config: any) {
         `当前章节：${c.title}\n开篇要求：${chapterMessageSource(agent.session.snapshotEvents().find((e: any) => chapterMessageSource(e)?.kind === 'tarven-chapter-opening'))?.opening || c.opening || ''}`,
         c.kind === 'episode' ? '本章是单元剧，只允许以下人物登场，只在所选地点发生。不得新增人物或地点。' : '',
         c.kind === 'episode' ? cards.map(card => card.content).join('\n\n') : '设定目录（使用 read_entity 读取全文）：' + JSON.stringify(cards.map(card => ({ id: card.id, type: card.type, name: card.name, ... (card.type==='location' ? {parentSceneId:(card as any).parentSceneId,owner:(card as any).owner} : {}) }))),
+        '上一章接续状态：'+(service.chapters.list(b.gameId).filter(ch=>ch.status==='archived'&&ch.kind===c.kind).at(-1)?.continuation||''),
+        '主体目录：'+JSON.stringify(new StoryStore(runtime.workspaceRoot).subjects(b.gameId)),
         '已确认章节目录（分页读取工具可查看全部）：' + JSON.stringify(service.archivesList(b)),
         runtime.promptContext.buildTrailingContext(b.gameId).renderedText].join('\n\n');
     }
@@ -64,6 +68,14 @@ export async function apply(ctx: any, config: any) {
   ctx.on('agent/created', ({ agent }: any) => {
     if (agent.session.header.origin === 'subagent') return;
     const scope = agent.ctx;
+    // DSH resolves tools before agent/pre-step. Keep the host-tool mask stable;
+    // registration conditions below select the bound phase during resolution.
+    scope.tools.restrict({
+      allow: ['save_co_creation_draft', 'complete_co_creation',
+        'design_character', 'consult_scene', 'enter_scene',
+        'list_chapter_archives', 'read_chapter_archive',
+        'read_entity', 'read_subject', 'read_event_logs', 'read_chapter_source'],
+    });
     scope.on('agent/pre-step', async (_payload: any, next: any) => {
       const binding = service.resolve(agent.session.id);
       if (binding.chapterId) {
@@ -90,19 +102,6 @@ export async function apply(ctx: any, config: any) {
       interpolate: false,
       text: () => bundle(agent).runtimeContextText,
     });
-    scope.tools.restrict({
-      allow: [
-        'save_co_creation_draft',
-        'complete_co_creation',
-        'design_character',
-        'consult_world',
-        'consult_scene',
-        'enter_scene',
-        'list_chapter_archives',
-        'read_chapter_archive',
-        'read_entity',
-      ],
-    });
   });
   const register = (
     toolName: string,
@@ -125,12 +124,21 @@ export async function apply(ctx: any, config: any) {
           if (binding.chapterId && service.chapters.get(binding.gameId, binding.chapterId).status !== 'playing') throw new Error('本章已暂停或结束');
           if (binding.phase !== phase) throw new Error('工具不适用于当前会话');
           return JSON.stringify(
-            await (['design_character', 'consult_world', 'consult_scene'].includes(toolName)
+            await (toolName === 'design_character' || toolName === 'consult_scene'
               ? service.reviews.run(toolName, { ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId: exec.callId, operationSeq: exec.agent.session.snapshotEvents().filter((e:any)=>e.type==='user/message' && e.data.source?.kind==='user').at(-1)?.seq }, run)
               : run({ ...args, ...binding, signal: exec.signal, parentSessionId: exec.agent.session.id, nativeCallId:exec.callId, operationSeq:exec.agent.session.snapshotEvents().filter((e:any)=>e.type==='user/message' && e.data.source?.kind==='user').at(-1)?.seq })),
           );
         },
       }),
+      {
+        when: ({ agent }: any) => {
+          if (agent.session.header.origin === 'subagent') return false;
+          // The WebUI may create the Agent before binding it to a game/chapter.
+          // Read the binding at step admission rather than at Agent creation.
+          try { return service.resolve(agent.session.id).phase === phase; }
+          catch { return false; }
+        },
+      },
     );
   const str = (description: string, required = false) => ({
     type: 'string',
@@ -160,25 +168,19 @@ export async function apply(ctx: any, config: any) {
   );
   register(
     'design_character',
-    '重要角色登场前调用，生成原创人物并等待玩家接受后保存；拒绝后不得自动重新调用',
+    CHARACTER_DESIGN_TRIGGER + ' 等待玩家接受后保存，拒绝后不得自动重新调用',
     {
       worldContext: str('当前剧情情境', true),
       roleInStory: str('人物定位', true),
-      constraints: str('已确认约束'),
+      subjectId: str('已有简单主体的 ID；未登记的人物可省略'),
+      constraints: str('已确认姓名、已有描写与其他事实约束'),
     },
     'playing',
     (a: any) => service.design(a),
   );
   register(
-    'consult_world',
-    '生成一个世界构思，等待玩家接受后才采纳；拒绝后不得自动重新调用',
-    { context: str('主题', true), themeOverride: str('本局方向') },
-    'playing',
-    (a: any) => service.consultWorld(a),
-  );
-  register(
     'consult_scene',
-    '生成场景构思，等待玩家接受后保存档案；拒绝后不得自动重新调用',
+    '提交空间需求，由场景顾问决定归属并返回场景构思；等待玩家接受后保存，拒绝后不得自动重新调用',
     SCENE_INPUT_SCHEMA,
     'playing',
     (a: any) => service.consultScene(a),
@@ -191,6 +193,9 @@ export async function apply(ctx: any, config: any) {
     if (!card) throw new Error('档案不存在');
     return card;
   });
+  register('read_subject','读取主体详情',{subjectId:str('主体 ID',true)},'playing',(a:any)=>{const store=new StoryStore(runtime.workspaceRoot),subjects=store.subjects(a.gameId);return store.requireSubject(subjects,a.subjectId);});
+  register('read_event_logs','分页读取主体或章节事迹',{subjectId:str('主体 ID'),archiveId:str('章节 ID'),offset:{type:'number'}},'playing',(a:any)=>{const all=new StoryStore(runtime.workspaceRoot).events(a.gameId,a.subjectId,a.archiveId),start=Math.max(0,Math.floor(a.offset||0));return {items:all.slice(start,start+20),next:start+20<all.length?start+20:null};});
+  register('read_chapter_source','按行读取已归档原文',{archiveId:str('章节 ID',true),startLine:{type:'number'}},'playing',(a:any)=>{const source=service.archivesSource({...a,chapterId:a.archiveId}),start=Math.max(1,Math.floor(a.startLine||1));return {lines:source.text.split('\n').slice(start-1,start+199).map((text,i)=>({line:start+i,text})),next:start+200<=source.lineCount?start+200:null};});
   register('list_chapter_archives', '分页查看已确认章节目录', { offset: { type: 'number' } }, 'playing', (a: any) => service.archivesList(a));
   register('read_chapter_archive', '读取已确认章节存档', { archiveId: str('存档编号', true) }, 'playing', (a: any) => service.archivesRead(a));
   ctx.on('session/event', (session: any, event: any) => {

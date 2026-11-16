@@ -105,7 +105,6 @@ async function runStageFEvaluation() {
     title: '星海孤航：静默黎明',
     themeOverride: '轻松太空日常与冷幽默单元剧',
   });
-  toolInvokedTurns++;
 
   rt.world.negotiateCoCreation({
     gameId: 'game-2',

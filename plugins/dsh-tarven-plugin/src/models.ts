@@ -3,7 +3,7 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm';
 
 export const MODEL_ROLES = {
   coCreation: '开篇共创 Agent', story: '故事正文 Agent', archive: '章节整理 SubAgent',
-  character: '人物设计 SubAgent', world: '世界构思 SubAgent', scene: '场景构思 SubAgent',
+  character: '人物设计 SubAgent', scene: '场景构思 SubAgent',
   characterObserver: '人物偏好分析 Agent', plotObserver: '情节偏好分析 Agent',
   worldObserver: '世界偏好分析 Agent', sceneObserver: '场景偏好分析 Agent', writingObserver: '文笔偏好分析 Agent',
 } as const;
@@ -54,7 +54,7 @@ export function installAgentModels(ctx: any, service: any, config: any) {
     if (event.type !== 'turn/start') return;
     const presets: Record<string, ModelRole> = {
       ...Object.fromEntries(['character', 'plot', 'world', 'scene', 'writing'].map(domain => [`tarven-${domain}-observer`, `${domain}Observer` as ModelRole])),
-      'tarven-character': 'character', 'tarven-world': 'world',
+      'tarven-character': 'character',
       'tarven-scene': 'scene', 'tarven-archive': 'archive',
     };
     let role = presets[session.header?.agentPreset];

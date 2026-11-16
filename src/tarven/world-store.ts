@@ -1,3 +1,4 @@
+import { StoryStore } from './story-store.ts';
 import { copyPlayer, migratePlayers, playerDirectory } from './player-storage.ts';
 import type { ObserverExecutionContext } from './llm-driver.ts';
 import { SceneStore } from './scenes.ts';
@@ -100,16 +101,43 @@ export class WorldStore {
     const id = input.entityId || output.toolCallId;
     const t = { ...output.template, suggestedName: input.confirmedName || output.template.suggestedName };
     const content = `# ${t.suggestedName}\n\n性别：${t.gender}\n\n身份：${t.identity}\n\n## 外貌\n${t.appearance}\n\n## 性格与背景\n${t.personality}\n\n${input.knownFacts || ''}\n`;
+    const store=new StoryStore(this.workspaceRoot);
+    const existing=store.subjects(game.gameId).find(s=>s.id===input.subjectId);
+    if(input.subjectSnapshot && JSON.stringify(existing)!==input.subjectSnapshot)throw Error('主体已变化，请重新构思');
     const filePath = `characters/${id}.md`;
     if (path.basename(id) !== id || id === '.' || id === '..') throw new Error('无效角色 ID');
     fs.writeFileSync(path.join(this.getWorldDir(game.gameId), filePath), content);
+    store.transaction(game.gameId,data=>{
+      store.applySubjects(data.subjects,[{id,name:t.suggestedName,kind:existing?.kind||'individual',knownFacts:input.knownFacts||existing?.knownFacts||''}]);
+      if(input.subjectId)store.transferEvents(data,[{fromSubjectId:input.subjectId,toCharacterId:id}],[...this.listEntityCards(game.gameId).filter(c=>c.type==='character').map(c=>c.id),id]);
+    });
     this.upsertEntityCardRecord(game.gameId, { id, name: t.suggestedName, type: 'character', filePath, summary: t.personality, keywords: [...output.candidateKeywords, ...output.explorationKeywords], content });
+  }
+
+  public sceneOwnershipContext(gameId:string) {
+    const files=this.readWorldFiles(gameId),cards=this.listEntityCards(gameId);
+    return {world:[files['WORLD.md'],...cards.filter(c=>c.type==='world_fact').map(c=>c.content)].filter(Boolean).join('\n\n'),subjects:new StoryStore(this.workspaceRoot).subjects(gameId),characters:cards.filter(c=>c.type==='character').map(({id,name,content})=>({id,name,content}))};
+  }
+
+  public prepareSceneConsultation(input:ConsultSceneInput,output:ConsultSceneOutput):ConsultSceneOutput {
+    if(Boolean(output.ownerId)===Boolean(output.newSubject))throw Error('场景归属必须且只能提供 ownerId 或 newSubject');
+    const store=new StoryStore(this.workspaceRoot),subjects=store.subjects(input.gameId);
+    let ownerId:string,owner:string;
+    if(output.ownerId){const subject=store.requireSubject(subjects,output.ownerId);ownerId=subject.id;owner=subject.name;}
+    else {
+      const s=output.newSubject!;
+      if(Object.keys(s).some(k=>!['name','kind','knownFacts'].includes(k)) || !s.name?.trim() || !s.kind?.trim() || typeof s.knownFacts!=='string')throw Error('场景顾问只能提出简单主体');
+      ownerId=output.toolCallId+'-owner';owner=s.name;
+    }
+    return {...output,...(output.ownerId?{ownerId}:{}),scene:{id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner,ownerId,...output.sceneTemplate}};
   }
 
   public persistSceneConsultation(input: ConsultSceneInput, output: ConsultSceneOutput): void {
     if (!input.gameId) throw new Error('场景构思缺少篇章');
-    const scene = output.scene || {id:output.toolCallId,name:input.name,spaceType:input.spaceType,parentSceneId:input.parentSceneId,owner:input.owner,...output.sceneTemplate};
-    this.scenes.create(input.gameId,scene,input.chapterId || 'standalone',input.expectedSceneRevision,input.operationSeq);
+    const prepared=this.prepareSceneConsultation(input,output),scene=prepared.scene!;
+    const subject=prepared.newSubject?{...prepared.newSubject,id:scene.ownerId!}:undefined;
+    this.scenes.create(input.gameId,scene,input.chapterId || 'standalone',input.expectedSceneRevision,input.operationSeq,subject);
+    Object.assign(output,prepared);
   }
 
   public listGames(): GameMetadata[] {
@@ -223,7 +251,6 @@ export class WorldStore {
       updatedAt: nowIso,
       coCreation: {
         coCreationSessionId: `cocreate-sess-${gameId}-${Date.now().toString(36)}`,
-        proposals: [],
         customDirection: '',
         customOpening: '',
         worldSummary: openingTurn.worldSummary,
@@ -413,7 +440,6 @@ export class WorldStore {
     initialDirection?: string[];
   }): Promise<{
     game: GameMetadata;
-    proposals: GameMetadata['coCreation']['proposals'];
   }> {
     const gameId = input.gameId;
     this.observers.ensurePlayerInitialized(gameId);
@@ -423,12 +449,6 @@ export class WorldStore {
     fs.mkdirSync(path.join(worldDir, 'locations'), { recursive: true });
     fs.mkdirSync(path.join(worldDir, 'world_facts'), { recursive: true });
     fs.mkdirSync(path.join(worldDir, 'events'), { recursive: true });
-
-    const consultOut = await this.observers.consultWorld({
-      gameId: input.gameId,
-      context: input.context || input.title,
-      themeOverride: input.themeOverride,
-    });
 
     const directionLines = [
       `# 本局创作方向 — ${input.title}`,
@@ -460,7 +480,7 @@ export class WorldStore {
       sessionSeq: 0,
       assistantMessageId: `msg-${input.gameId}-init-0`,
       assistantText: `开启《${input.title}》共创构思。`,
-      toolCallIds: [consultOut.toolCallId],
+      toolCallIds: [],
       createdAt: nowIso,
     };
     this.turns.save(input.gameId, [initCheckpoint]);
@@ -474,8 +494,6 @@ export class WorldStore {
       updatedAt: nowIso,
       coCreation: {
         coCreationSessionId: `cocreate-sess-${input.gameId}`,
-        proposals: consultOut.proposals,
-        selectedProposalId: consultOut.proposals[0]?.id,
         customGenre: input.themeOverride,
         customDirection: (input.initialDirection ?? []).join('；'),
         customOpening: '',
@@ -488,7 +506,7 @@ export class WorldStore {
         negotiationHistory: [
           {
             role: 'co_creation_agent',
-            text: `已为您构思了 ${consultOut.proposals.length} 个故事开篇方向，您可以选择其一或补充您的本局想法。`,
+            text: `请说说您对世界、自己的角色和开场的想法。`,
             createdAt: nowIso,
           },
         ],
@@ -497,14 +515,13 @@ export class WorldStore {
     };
     this.saveGame(gameMeta);
 
-    return { game: gameMeta, proposals: consultOut.proposals };
+    return { game: gameMeta };
   }
 
   public negotiateCoCreation(input: {
     gameId: string;
     playerRequest: string;
     tasteOverrides?: string[];
-    selectedProposalId?: string;
   }): {
     directionContent: string;
     coCreationReply: string;
@@ -533,9 +550,6 @@ export class WorldStore {
     const updatedDirection = lines.join('\n').trim() + '\n';
     fs.writeFileSync(directionPath, updatedDirection, 'utf-8');
 
-    if (input.selectedProposalId) {
-      game.coCreation.selectedProposalId = input.selectedProposalId;
-    }
     game.coCreation.customDirection = overrides.join('；');
     game.coCreation.negotiationHistory.push(
       {
@@ -592,13 +606,11 @@ export class WorldStore {
     const distilledWorld =
       input.worldSettingSummary ||
       game.coCreation.worldSummary ||
-      game.coCreation.proposals[0]?.coreConflict ||
       game.title;
     const distilledProtagonist = game.coCreation.protagonistSummary || '';
     const distilledOpening =
       game.coCreation.openingSummary ||
       game.coCreation.customOpening ||
-      game.coCreation.proposals[0]?.openingHook ||
       '';
     const openingSceneTitle =
       input.openingSceneTitle ||

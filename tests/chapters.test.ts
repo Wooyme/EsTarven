@@ -127,7 +127,7 @@ test('ending opens one durable child immediately, keeps summaries in session, an
  const durable=new Map<string,any>();
  const parent={id:'parent',session:parentSession,runMaintenance:async(fn:any)=>fn(new AbortController().signal)};
  live.set('parent',parent);let starts=0;
- const service:any={chapters:store,runtime:{world:{listEntityCards:()=>[]}},resolve:(id:string)=>{
+ const service:any={chapters:store,runtime:{workspaceRoot:root,world:{listEntityCards:()=>[]}},resolve:(id:string)=>{
   const chapter=store.list('g').find(c=>c.sessionId===id||c.summarySessionId===id);
   if(!chapter)throw new Error('会话未绑定');return {gameId:'g',chapterId:chapter.id};
  }};
@@ -142,17 +142,17 @@ test('ending opens one durable child immediately, keeps summaries in session, an
  const address=await service.chaptersEnd({dshSessionId:'parent'});
  assert.deepEqual(await service.chaptersEnd({dshSessionId:'parent'}),address);assert.equal(starts,1);
  const child=live.get(address.childSessionId);
- const source=await service.readSummarySource(child.id,0);assert.equal(source.records.length,1);
- await service.saveSummary(child,{text:'已出发',changes:[]});
+ const source=await service.readSummarySource(child.id,0);assert.equal(source.lines.length,1);
+ await service.saveSummary(child,{sourceId:source.sourceId,events:[{id:'event',chapterId:c.id,text:'已出发',ownerIds:['player'],sourceRanges:[{startLine:1,endLine:1}]}],subjects:[{id:'player',name:'玩家',kind:'individual',knownFacts:''}],changes:[]});
  assert.equal(store.get('g',c.id).archive,undefined);assert.equal(store.get('g',c.id).draft,undefined);
  assert.equal(fs.existsSync(path.join(root,'games/g/chapters',c.id,'ARCHIVE.md')),false);
  const state=await service.archiveState(child.id);
  assert.equal(state.ready,true);
  live.delete(child.id);
- assert.equal((await service.archiveState(child.id)).text,'已出发');
+ assert.equal((await service.archiveState(child.id)).draft.events[0].text,'已出发');
  await assert.rejects(service.confirmSummary({dshSessionId:child.id,version:state.version+1}),/更新/);
  await service.confirmSummary({dshSessionId:child.id,version:state.version});
- assert.equal(store.get('g',c.id).archive,'已出发');
+ assert.equal(store.get('g',c.id).events?.[0].text,'已出发');
  assert.equal((await service.confirmSummary({dshSessionId:child.id,version:state.version})).status,'archived');
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

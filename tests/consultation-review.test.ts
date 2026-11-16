@@ -7,8 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 import { TarvenRuntime } from './helpers/runtime.ts';
 import { TarvenService } from '../plugins/dsh-tarven-plugin/src/service.ts';
 import { FixtureLlmDriver } from './helpers/fixture-llm-driver.ts';
-import { parseWorldConsultation } from '../src/tarven/llm-driver.ts';
-async function fixture() {
+async function fixture(phase: 'co_creation' | 'playing' = 'playing') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
   const ctx = new Context();
   ctx.provide('workspaceRegistry' as any, { create: async () => ({id:'workspace'}) } as any);
@@ -16,18 +15,21 @@ async function fixture() {
   const service = new TarvenService(ctx,runtime);
   const {game} = await service.gamesCoCreateStart({skipInitialLlmGreeting:true,dshSessionId:'guide'});
   await service.gamesCoCreateDraft({gameId:game.gameId,worldSummary:'世界',playerName: '阿舟', protagonistSummary:'主角',openingSummary:'开场'});
-  await service.gamesConfirmCoCreation({gameId:game.gameId});
-  await service.bind({gameId:game.gameId,dshSessionId:'story'});
+  if (phase === 'playing') {
+    await service.gamesConfirmCoCreation({gameId:game.gameId});
+    await service.bind({gameId:game.gameId,dshSessionId:'story'});
+  }
+  const sessionId = phase === 'co_creation' ? 'guide' : 'story';
   const controller=new AbortController();
-  const input={...service.resolve('story'),parentSessionId:'story',nativeCallId:'native-call',signal:controller.signal,worldContext:'世界',roleInStory:'朋友',name:'大厅',spaceType:'大厅',owner:'公会',parentSceneId:null,context:'规则'};
-  const state=()=>service.consultationsState({dshSessionId:'story'})[0];
+  const input={...service.resolve(sessionId),parentSessionId:sessionId,nativeCallId:'native-call',signal:controller.signal,worldContext:'世界',roleInStory:'朋友',name:'大厅',spaceType:'大厅',parentSceneId:null,context:'规则'};
+  const state=()=>service.consultationsState({dshSessionId:sessionId})[0];
   async function ready() { for(let i=0;i<100;i++){const r=state();if(r && ['pending','failed'].includes(r.status))return r;await new Promise(r=>setImmediate(r));}throw Error('not ready'); }
-  const decide=(action:string,preference='')=>{const r=state();return service.consultationsDecide({dshSessionId:'story',id:r.id,version:r.version,action,preference});};
+  const decide=(action:string,preference='')=>{const r=state();return service.consultationsDecide({dshSessionId:sessionId,id:r.id,version:r.version,action,preference});};
   return {runtime,service,controller,input,state,ready,decide,cleanup:()=>fs.rmSync(dir,{recursive:true,force:true})};
 }
-for(const tool of ['design_character','consult_scene','consult_world']) test(`${tool} waits, retries without publication and accepts once`,async()=>{
+for(const tool of ['design_character','consult_scene'] as const) test(`${tool} waits, retries without publication and accepts once`,async()=>{
  const f=await fixture();try{
-  const method=tool==='design_character'?'design':tool==='consult_scene'?'consultScene':'consultWorld';
+  const method=tool==='design_character'?'design':'consultScene';
   const inputs:any[]=[];
   const pending=f.service.reviews.run(tool,f.input,async a=>{inputs.push(a);return f.service[method](a);});
   let settled=false;pending.then(()=>{settled=true;});
@@ -53,12 +55,6 @@ test('failure can retry; rejection and cancellation never publish',async()=>{
   const rejected=assert.rejects(next);f.controller.abort();await rejected;
   assert.equal(f.service.consultationsState({dshSessionId:'story'})[1].status,'cancelled');
  }finally{f.cleanup();}
-});
-test('world parser rejects zero and multiple candidates',async()=>{
- const out=await new FixtureLlmDriver().consultWorld({agentPrompt:'',worldSummary:'',characterSummary:'',plotSummary:'',input:{gameId:'game',context:'world'}});
- assert.equal(parseWorldConsultation(out).proposals.length,1);
- assert.throws(()=>parseWorldConsultation({...out,proposals:[]}));
- assert.throws(()=>parseWorldConsultation({...out,proposals:[...out.proposals,...out.proposals]}));
 });
 test('preferences persist with the exact proposal, and restored waits are inert',async()=>{
  const f=await fixture();try{
@@ -152,4 +148,85 @@ test('accept and reject with preferences settle while their background analysis 
       await new Promise(resolve => setImmediate(resolve));
     } finally { f.cleanup(); }
   }
+});
+
+test('character acceptance replaces the simple subject with a new character',async()=>{
+ const f=await fixture();try{
+  const {StoryStore}=await import('../src/tarven/story-store.ts');
+  const store=new StoryStore(f.runtime.workspaceRoot);
+  store.upsert(f.input.gameId,{id:'simple-subject',name:'城镇门口一个胖胖的男人',kind:'individual',knownFacts:'在城镇门口卖水果，身材胖胖的'});
+  store.transaction(f.input.gameId,data=>{data.chapters.push({id:'past',kind:'mainline',number:0,title:'此前',status:'archived',revision:0,characterIds:[],events:[{id:'past-event',chapterId:'past',text:'门口的男人帮助玩家挑选水果',ownerIds:['simple-subject'],participantIds:['simple-subject'],sourceRanges:[{startLine:1,endLine:1}]}]});});
+  let request:any;
+  const pending=f.service.reviews.run('design_character',{...f.input,subjectId:'simple-subject'},async a=>{const result=await f.service.design(a);request=a;return result;});
+  await f.ready();assert.match(request.knownFacts,/在城镇门口卖水果，身材胖胖的/);assert.ok(store.subjects(f.input.gameId).find(s=>s.id==='simple-subject'));
+  f.decide('accept');const result=await pending;
+  assert.notEqual(result.characterId,'simple-subject');assert.equal(store.subjects(f.input.gameId).find(s=>s.id==='simple-subject'),undefined);assert.ok(store.subjects(f.input.gameId).find(s=>s.id===result.characterId));
+  assert.deepEqual(store.events(f.input.gameId,'simple-subject'),[]);
+  assert.equal(store.events(f.input.gameId,result.characterId)[0].text,'门口的男人帮助玩家挑选水果');
+  assert.deepEqual(store.events(f.input.gameId,result.characterId)[0].participantIds,[result.characterId]);
+  assert.match(f.runtime.world.listEntityCards(f.input.gameId).find(c=>c.id===result.characterId)!.content,/在城镇门口卖水果，身材胖胖的/);
+  await assert.rejects(f.service.design({...f.input,subjectId:result.characterId}),/已有档案/);
+ }finally{f.cleanup();}
+});
+
+test('scene consultant selects an existing simple owner from confirmed context without character design',async()=>{
+ const f=await fixture();try{
+  const {StoryStore}=await import('../src/tarven/story-store.ts');const store=new StoryStore(f.runtime.workspaceRoot);
+  store.upsert(f.input.gameId,{id:'guild',name:'城镇公会',kind:'collective',knownFacts:'管理城镇公共设施'});
+  await f.service.entitiesUpsert({gameId:f.input.gameId,entityType:'character',name:'值守员',summary:'负责开门'});
+  const context=f.service.readSceneContext('story',{section:'subjects'});
+  assert.ok(context.items?.some(s=>s.id==='guild'));
+  const character=f.runtime.world.listEntityCards(f.input.gameId).find(c=>c.type==='character')!;
+  assert.match(f.service.readSceneContext('story',{section:'subject',subjectId:character.id}).character!.content,/负责开门/);
+  assert.throws(()=>f.service.readSceneContext('other-story',{section:'world'}),/未绑定/);
+  f.runtime.observers.designCharacter=async()=>{throw Error('场景不应设计人物');};
+  f.runtime.observers.consultScene=async request=>{
+    assert.ok(request.ownershipContext?.subjects.some(s=>s.id==='guild'));
+    assert.match(request.ownershipContext!.world,/世界/);
+    assert.ok(request.ownershipContext?.characters.some(c=>c.id===character.id));
+    assert.equal('ownerId' in request,false);
+    return {toolCallId:'scene-existing',ownerId:'guild',sceneTemplate:{structure:'大厅',atmosphere:'明亮'}};
+  };
+  const before=store.subjects(f.input.gameId).length;
+  const pending=f.service.reviews.run('consult_scene',f.input,a=>f.service.consultScene(a));
+  await f.ready();assert.equal(f.state().output.scene.owner,'城镇公会');assert.equal(f.runtime.world.scenes.list(f.input.gameId).length,0);
+  f.decide('accept');const result=await pending;
+  assert.equal(result.scene.ownerId,'guild');assert.equal(store.subjects(f.input.gameId).length,before);
+  for(const field of ['owner','ownerId','newSubject'])await assert.rejects(f.service.consultScene({...f.input,[field]:'override'}),/场景顾问决定/);
+ }finally{f.cleanup();}
+});
+
+test('scene proposals create only simple subjects on acceptance and reject invalid owner references',async()=>{
+ const f=await fixture();try{
+  const {StoryStore}=await import('../src/tarven/story-store.ts');const store=new StoryStore(f.runtime.workspaceRoot);
+  const before=store.subjects(f.input.gameId).length;
+  const pending=f.service.reviews.run('consult_scene',f.input,a=>f.service.consultScene(a));
+  await f.ready();assert.equal(store.subjects(f.input.gameId).length,before);f.decide('accept');
+  const result=await pending;const owner=store.subjects(f.input.gameId).find(s=>s.id===result.scene.ownerId)!;
+  assert.equal(owner.name,'公会');assert.equal('characterId' in owner,false);
+  f.runtime.observers.consultScene=async()=>({toolCallId:'bad',ownerId:'not-present',sceneTemplate:{structure:'大厅',atmosphere:'明亮'}});
+  await assert.rejects(f.service.consultScene({...f.input,deferPersistence:true}),/主体不存在/);
+  assert.equal(store.subjects(f.input.gameId).length,before+1);
+ }finally{f.cleanup();}
+});
+
+test('retired world reviews stay on disk but cannot block the composer or publish settings', async () => {
+  const f = await fixture();
+  try {
+    const file = path.join(f.runtime.workspaceRoot, 'consultation-reviews.json');
+    fs.writeFileSync(file, JSON.stringify([{ id: 'old-world', sessionId: 'guide', callId: 'old-call',
+      tool: 'consult_world', gameId: f.input.gameId, version: 1, status: 'pending',
+      output: { proposals: [{ title: '未接受的世界' }] }, history: [] }]));
+    const { ConsultationReviews } = await import('../plugins/dsh-tarven-plugin/src/consultation-review.ts');
+    const restored = new ConsultationReviews(f.service);
+    assert.deepEqual(restored.state({ dshSessionId: 'guide' }), []);
+    assert.throws(() => restored.decide({ dshSessionId: 'guide', id: 'old-world', version: 1, action: 'accept' }), /不存在/);
+    await assert.rejects(restored.run('consult_world' as any, f.input, async () => {
+      assert.fail('removed tools must never generate');
+    }), /未知构思工具/);
+    assert.equal(f.runtime.world.listEntityCards(f.input.gameId).length, 0);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved[0].status, 'cancelled');
+    assert.equal(saved[0].output.proposals[0].title, '未接受的世界');
+  } finally { f.cleanup(); }
 });

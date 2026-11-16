@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
 
     var remoteRef = null;
     var requestedCharacterId = null;
-    var routeMethods = {"/games/list": "gamesList","/feedback": "feedback", "/entities/upsert": "entitiesUpsert", "/preference-correction": "preferenceCorrection", "/games/co-create/start": "gamesCoCreateStart", "/games/co-create/draft": "gamesCoCreateDraft", "/state": "state", "/bind": "bind", "/games/confirm-co-creation": "gamesConfirmCoCreation", "/chapters/create": "chaptersCreate", "/chapters/confirm": "chaptersConfirm", "/chapters/cancel": "chaptersCancel", "/session/edit": "sessionEdit", "/chapters/end": "chaptersEnd", "/archives/edit": "archivesEdit", "/workspace/state": "workspaceState", "/workspace/games": "workspaceGames", "/consultations/state": "consultationsState", "/consultations/decide": "consultationsDecide", "/player-character/update": "playerCharacterUpdate"};
+    var routeMethods = {"/archives/source":"archivesSource","/games/list": "gamesList","/feedback": "feedback", "/entities/upsert": "entitiesUpsert", "/preference-correction": "preferenceCorrection", "/games/co-create/start": "gamesCoCreateStart", "/games/co-create/draft": "gamesCoCreateDraft", "/state": "state", "/bind": "bind", "/games/confirm-co-creation": "gamesConfirmCoCreation", "/chapters/create": "chaptersCreate", "/chapters/confirm": "chaptersConfirm", "/chapters/cancel": "chaptersCancel", "/session/edit": "sessionEdit", "/chapters/end": "chaptersEnd", "/archives/edit": "archivesEdit", "/workspace/state": "workspaceState", "/workspace/games": "workspaceGames", "/consultations/state": "consultationsState", "/consultations/decide": "consultationsDecide", "/player-character/update": "playerCharacterUpdate"};
     function remoteCall(endpoint, body) {
       return Promise.resolve().then(function () {
         return remoteRef.tarven[routeMethods[endpoint]](JSON.parse(JSON.stringify(body || {})));
@@ -868,11 +868,28 @@ window.__ModuleLoader__.load({
       var activeGame = state && state.game;
       var cards = (state && state.cards) || [];
       var worldFiles = (state && state.worldFiles) || {};
-      var characters = cards.filter(function (c) {
-        return c.type === 'character';
-      });
+      var subjects = state && state.subjects || [];
       var locations = cards.filter(function (c) {
         return c.type === 'location';
+      });
+      // Subject ownership is broader than the cast. Preserve character cards
+      // that predate the subject registry, and merge simple subjects by ID.
+      var characters = cards.filter(function (c) {
+        return c.type === 'character' && c.id !== 'protagonist';
+      }).map(function (card) {
+        return Object.assign({}, card, {
+          subject: subjects.find(function (s) { return s.id === card.id; }),
+          hasCharacterProfile: true,
+        });
+      });
+      subjects.forEach(function (subject) {
+        if (subject.id === 'protagonist' || subject.kind === 'location' || subject.kind === 'world_fact') return;
+        if (cards.some(function (card) { return card.id === subject.id; })) return;
+        characters.push({
+          id: subject.id, name: subject.name, type: 'character',
+          content: subject.knownFacts, summary: subject.knownFacts,
+          subject: subject, hasCharacterProfile: false,
+        });
       });
 
       var sceneForm=useState({spaceType:'',owner:'',parentSceneId:'',atmosphere:''});
@@ -909,7 +926,7 @@ window.__ModuleLoader__.load({
       useEffect(function () {
         if (requestedCharacterId) {
           setSelectedId(requestedCharacterId);
-          setTab('character');
+          setTab(requestedCharacterId === 'protagonist' ? 'player' : 'character');
           requestedCharacterId = null;
         }
       }, [snap]);
@@ -1274,15 +1291,17 @@ window.__ModuleLoader__.load({
                           h(
                             'span',
                             { className: 'tv-dock-meta' },
-                            selectedEntity.type === 'character' ? '人物档案' : '场景风物档案'
+                            selectedEntity.type === 'character' ? (selectedEntity.subject && !selectedEntity.hasCharacterProfile ? '主体资料' : '人物档案') : '场景风物档案'
                           )
                         ),
                         tab==='location' ? h('nav',{'aria-label':'空间关系'},h('div',null,'空间路径：',sceneLinks(scenePath(selectedEntity.id))),h('div',null,'子空间：',sceneLinks(locations.filter(function(c){return c.parentSceneId===selectedEntity.id;}))),h('div',null,'同级空间：',sceneLinks(locations.filter(function(c){return c.id!==selectedEntity.id && c.parentSceneId===selectedEntity.parentSceneId;})))):null,
-                        renderMarkdownOrText(selectedEntity.content)
+                        renderMarkdownOrText(selectedEntity.content),
+
+                        tab==='character' ? h('details',null,h('summary',null,'事迹'),(state.eventLogs||[]).filter(function(e){return e.ownerIds.indexOf(selectedEntity.id)!==-1;}).map(function(e){return h('div',{key:e.id,className:'tv-longtext-box'},renderMarkdownOrText(e.text),h('span',null,e.sourceRanges.map(function(r){return r.startLine+':'+r.endLine;}).join('、')));})):null
                       ),
                       h(
                         'div',
-                        { className: 'tv-pref-box' },
+                        { className: 'tv-pref-box', hidden:selectedEntity.id==='protagonist' },
                         h(
                           'div',
                           { className: 'tv-field-label' },
@@ -1400,22 +1419,25 @@ window.__ModuleLoader__.load({
     // Full-page view for story chapters, full narrative inspection, and dialogue editing.
     // ============================================================================
     function TarvenTimelineTabView() {
-      var state = useSharedTarvenState().state;
-      var _id = useState(null), id = _id[0], setId = _id[1];
-      var _text = useState(null), text = _text[0], setText = _text[1];
-      var _base = useState(null), base = _base[0], setBase = _base[1];
-      var _busy = useState(false), busy = _busy[0], setBusy = _busy[1];
-      var chapters = (state && state.chapters || []).filter(function(c) { return c.status === 'archived'; });
-      var chapter = chapters.find(function(c) { return c.id === id; }) || chapters[0];
-      return h('div', {className:'tv-peer-tab-view','data-testid':'tarven-tab-timeline'}, h('h2',null,'故事脉络'),
-        chapters.length ? h('div',null,
-          h('div',{className:'tv-tab-group'}, chapters.map(function(c) { return renderActionButton(c.title,function() { setId(c.id);setText(null);setBase(null); },'secondary'); })),
-          h('h3',null,chapter.title), renderMarkdownOrText(chapter.archive),
-          h('textarea',{className:'tv-textarea',rows:20,'aria-label':'编辑章节总结',value:text === null ? chapter.archive : text,onChange:function(e) { if (!base) setBase({text:chapter.archive,revision:chapter.revision});setText(e.target.value); }}),
-          renderActionButton('保存总结',function() {
-            setBusy(true); remoteCall('/archives/edit',{gameId:state.game.gameId,chapterId:chapter.id,revision:base.revision,expectedText:base.text,text:text})
-              .then(function() {setText(null);setBase(null);return sharedStore.refresh();}).catch(function(e){showToast(e.message,'error');}).finally(function(){setBusy(false);});
-          },'primary',busy || text === null)) : h('p',null,'尚无已归档章节'));
+      var state=useSharedTarvenState().state;
+      var chosen=useState(null), editing=useState(null), source=useState(null), busy=useState(false);
+      var chapters=(state&&state.chapters||[]).filter(function(c){return c.status==='archived';});
+      var chapter=chapters.find(function(c){return c.id===chosen[0];})||chapters[0];
+      var subjects=(state&&state.subjects||[]);
+      function begin(){editing[1]({revision:chapter.revision,events:JSON.parse(JSON.stringify((state.eventLogs||[]).filter(function(e){return e.chapterId===chapter.id;}))),continuation:chapter.continuation||''});}
+      function change(index,key,value){var d=Object.assign({},editing[0]);d.events=d.events.map(function(e,i){return i===index?Object.assign({},e,{[key]:value}):e;});editing[1](d);}
+      function openSource(event){remoteCall('/archives/source',{gameId:state.game.gameId,chapterId:chapter.id}).then(function(s){source[1]({data:s,ranges:event.sourceRanges});}).catch(function(e){showToast(e.message,'error');});}
+      return h('div',{className:'tv-peer-tab-view','data-testid':'tarven-tab-timeline'},h('h2',null,'故事脉络'),!chapter?h('p',null,'尚无已归档章节'):h('div',null,
+        h('div',{className:'tv-tab-group'},chapters.map(function(c){return renderActionButton(c.title,function(){chosen[1](c.id);editing[1](null);source[1](null);},'secondary');})),
+        h('h3',null,chapter.title),
+        (editing[0]?editing[0].events:(state.eventLogs||[]).filter(function(e){return e.chapterId===chapter.id;})).map(function(e,i){return h('section',{key:e.id,className:'tv-longtext-box'},
+          editing[0]?h('textarea',{className:'tv-textarea','aria-label':'事件正文',value:e.text,onChange:function(x){change(i,'text',x.target.value);}}):renderMarkdownOrText(e.text),
+          editing[0]?h('select',{multiple:true,'aria-label':'事件主体',value:e.ownerIds,onChange:function(x){change(i,'ownerIds',Array.from(x.target.selectedOptions).map(function(o){return o.value;}));}},subjects.map(function(s){return h('option',{key:s.id,value:s.id},s.name);})):e.ownerIds.map(function(id){var s=subjects.find(function(s){return s.id===id;});return renderActionButton(s?s.name:'未知主体',function(){requestedCharacterId=id;sharedStore.notify();switchToConversationTab('设定集');},'secondary');}),
+          editing[0]?h('div',null,e.sourceRanges.map(function(r,j){return h('div',{key:j},['startLine','endLine'].map(function(k){return h('input',{type:'number',min:1,'aria-label':k==='startLine'?'起始行':'结束行',value:r[k],onChange:function(x){change(i,'sourceRanges',e.sourceRanges.map(function(v,n){return n===j?Object.assign({},v,{[k]:Number(x.target.value)}):v;}));}});}),renderActionButton('删除范围',function(){change(i,'sourceRanges',e.sourceRanges.filter(function(_,n){return n!==j;}));},'secondary'));}),renderActionButton('添加范围',function(){change(i,'sourceRanges',e.sourceRanges.concat([{startLine:1,endLine:1}]));},'secondary')):h('span',null,e.sourceRanges.map(function(r){return r.startLine+':'+r.endLine;}).join('、')),
+          renderActionButton('查看原文',function(){openSource(e);},'secondary'),editing[0]?renderActionButton('删除事件',function(){editing[1](Object.assign({},editing[0],{events:editing[0].events.filter(function(_,j){return j!==i;})}));},'secondary'):null);
+        }),
+        editing[0]?h('div',null,renderActionButton('添加事件',function(){editing[1](Object.assign({},editing[0],{events:editing[0].events.concat([{id:crypto.randomUUID(),chapterId:chapter.id,text:'',ownerIds:[],sourceRanges:[{startLine:1,endLine:1}]}])}));},'secondary'),h('textarea',{'aria-label':'接续状态',className:'tv-textarea',value:editing[0].continuation,onChange:function(e){editing[1](Object.assign({},editing[0],{continuation:e.target.value}));}}),renderActionButton('保存事件',function(){busy[1](true);remoteCall('/archives/edit',Object.assign({gameId:state.game.gameId,chapterId:chapter.id},editing[0])).then(function(){editing[1](null);return sharedStore.refresh();}).catch(function(e){showToast(e.message,'error');}).finally(function(){busy[1](false);});},'primary',busy[0]),renderActionButton('取消编辑',function(){editing[1](null);},'secondary')):h('div',null,renderMarkdownOrText(chapter.continuation||''),renderActionButton('编辑事件',begin,'secondary')),
+        source[0]?h('section',{className:'tv-longtext-box'},h('h3',null,'原文'),renderActionButton('关闭原文',function(){source[1](null);},'secondary'),source[0].data.text.split('\n').map(function(line,i){var selected=source[0].ranges.some(function(r){return i+1>=r.startLine&&i+1<=r.endLine;});return h('div',{key:i,ref:function(el){if(el&&source[0].ranges[0]&&i+1===source[0].ranges[0].startLine)el.scrollIntoView({block:'center'});},style:{whiteSpace:'pre-wrap',background:selected?'var(--dsw-alias-bg-active)':'transparent'}},h('span',null,(i+1)+' '),line);})):null));
     }
 
     var chapterSetupState = null;
@@ -2171,11 +2193,11 @@ window.__ModuleLoader__.load({
       }, []);
       return reviewState[sessionId] || [];
     }
-    function reviewTitle(tool) { return tool === 'design_character' ? '人物构思' : tool === 'consult_scene' ? '场景构思' : '世界构思'; }
+    function reviewTitle(tool) { return tool === 'design_character' ? '人物构思' : '场景构思'; }
     function reviewBody(tool, output) {
       if (!output) return null;
-      var fields = tool === 'design_character' ? output.template : tool === 'consult_scene' ? output.sceneTemplate : output.proposals && output.proposals[0];
-      var names = { structure:'结构', suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', atmosphere:'氛围', title:'标题', genre:'题材', coreConflict:'核心冲突', openingHook:'开场', explorationElement:'探索方向' };
+      var fields = tool === 'design_character' ? output.template : output.sceneTemplate;
+      var names = { structure:'结构', suggestedName:'姓名', gender:'性别', identity:'身份', appearance:'外貌', personality:'性格与背景', atmosphere:'氛围' };
       return h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} },output.scene ? h('p',null,output.scene.name+' · 所属空间：'+(output.parentSceneName || '顶层空间')+' · 归属：'+output.scene.owner+' · 接受后进入此处'):null, Object.keys(names).filter(function(k) { return fields && fields[k]; }).map(function(k) {
         return h('section', {key:k}, h('strong',null,names[k]), h('p',null,Array.isArray(fields[k]) ? fields[k].join('\n') : fields[k]));
       }));
@@ -2218,7 +2240,7 @@ window.__ModuleLoader__.load({
     }
     function installConsultationReviews(ctx) {
       if (ctx.uiSession) reviewPublisher = ctx.uiSession.registerPendingInteraction(function(){return 1;});
-      ['consult_world','consult_scene','design_character'].forEach(function(tool){
+      ['consult_scene','design_character'].forEach(function(tool){
         registerSlotCompat(ctx,'tool.call.toolview',{name:'tool.call.toolview',key:tool},ConsultationCard);
       });
       registerSlotCompat(ctx,'conversation.composer',{name:'conversation.composer',select:function(owner){return owner.pendingInteraction && owner.pendingInteraction.kind==='tarven-review' ? owner.pendingInteraction : null;}},ConsultationComposer);
@@ -2252,7 +2274,7 @@ window.__ModuleLoader__.load({
     var modelRoles = [
       ['coCreation', '开篇共创 Agent'], ['story', '故事正文 Agent'],
       ['archive', '章节整理 SubAgent'], ['character', '人物设计 SubAgent'],
-      ['world', '世界构思 SubAgent'], ['scene', '场景构思 SubAgent'],
+      ['scene', '场景构思 SubAgent'],
       ['characterObserver', '人物偏好分析 Agent'], ['plotObserver', '情节偏好分析 Agent'],
       ['worldObserver', '世界偏好分析 Agent'], ['sceneObserver', '场景偏好分析 Agent'],
       ['writingObserver', '文笔偏好分析 Agent']

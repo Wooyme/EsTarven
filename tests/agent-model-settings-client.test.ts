@@ -69,12 +69,12 @@ async function fixture() {
   };
 }
 
-test('plugin details load one native catalog for all 11 grouped dropdowns and save an exact provider/model pair', async () => {
+test('plugin details load one native catalog for all 10 grouped dropdowns and save an exact provider/model pair', async () => {
   const f = await fixture();
   assert.equal(typeof f.slots.get('plugins.row.config:dsh-tarven-plugin#dsh-tarven-plugin'), 'function');
   let tree = f.render();
   assert.equal(tree.type, 'SettingsForm');
-  assert.equal(f.menus(tree).length, 11);
+  assert.equal(f.menus(tree).length, 10);
   assert.equal(f.calls(), 1);
   await f.flush(); tree = f.render();
   const menu = f.menu(tree);

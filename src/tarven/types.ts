@@ -156,6 +156,8 @@ export interface ObserverRunResult {
  * Tool Contracts for Story Agent -> Observer active consultation
  */
 export interface DesignCharacterInput {
+  subjectId?: string;
+  subjectSnapshot?: string;
   /** Exact native caller; used to attach a managed design child to its Story session. */
   /** Internal: native review defers publication until acceptance. */
   deferPersistence?: boolean;
@@ -189,34 +191,6 @@ export interface DesignCharacterOutput {
   freeformNotes: string;
 }
 
-export interface ConsultWorldInput {
-  /** Internal: native review defers publication until acceptance. */
-  deferPersistence?: boolean;
-  revisionContext?: string;
-  parentSessionId?: string;
-  signal?: AbortSignal;
-  storyContext?: string;
-  gameId: string;
-  chapterId?: string;
-  context: string;
-  themeOverride?: string;
-}
-
-export interface ConsultWorldOutput {
-  toolCallId: string;
-  proposals: Array<{
-    id: string;
-    title: string;
-    genre: string;
-    coreConflict: string;
-    openingHook: string;
-    matchedKeywords: string[];
-    explorationElement: string;
-  }>;
-  rationale: string;
-  freeformNotes: string;
-}
-
 export interface ConsultSceneInput {
   deferPersistence?: boolean;
   revisionContext?: string;
@@ -227,13 +201,16 @@ export interface ConsultSceneInput {
   name: string;
   spaceType: string;
   parentSceneId: string | null;
-  owner: string;
   spatialConstraints?: string;
   sceneState?: unknown;
+  /** Host-provided confirmed setting, never caller ownership instructions. */
+  ownershipContext?: { world: string; subjects: import("./story-store.ts").Subject[]; characters: {id:string; name:string; content:string}[] };
   expectedSceneRevision?: number;
   operationSeq?: number;
 }
 export interface ConsultSceneOutput {
+  ownerId?: string;
+  newSubject?: { name: string; kind: string; knownFacts: string };
   toolCallId: string;
   sceneTemplate: { structure: string; atmosphere: string };
   scene?: import('./scenes.ts').Scene;
@@ -259,8 +236,6 @@ export interface TurnCheckpoint {
 
 export interface CoCreationDraft {
   coCreationSessionId?: string;
-  proposals: ConsultWorldOutput['proposals'];
-  selectedProposalId?: string;
   customGenre?: string;
   customDirection: string;
   customOpening: string;

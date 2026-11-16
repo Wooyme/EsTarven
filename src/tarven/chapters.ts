@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import type { EventLog } from './story-store.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 export type ChapterKind = 'mainline' | 'episode';
 export interface Chapter {
+  sourceId?: string; events?: EventLog[]; continuation?: string;
   id: string; kind: ChapterKind; number: number; title: string;
   status: 'playing' | 'review' | 'archived'; sessionId?: string; summarySessionId?: string;
   opening?: string; characterIds: string[]; locationId?: string;
@@ -45,7 +47,7 @@ export class ChapterStore {
   }
   private save(gameId: string, chapters: Chapter[]) {
     const file = this.file(gameId), temp = file + '.' + crypto.randomUUID();
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, chapters: chapters.map(({ archive, ...index }) => index) }, null, 2));
+    fs.writeFileSync(temp, JSON.stringify({ ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file,'utf8')) : {}), revision:(fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).revision||0:0)+1, version: 2, chapters: chapters.map(({ archive, ...index }) => index) }, null, 2));
     fs.renameSync(temp, file);
   }
   get(gameId: string, id: string) {

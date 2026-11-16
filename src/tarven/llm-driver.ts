@@ -9,8 +9,6 @@
 import type {
   ConsultSceneInput,
   ConsultSceneOutput,
-  ConsultWorldInput,
-  ConsultWorldOutput,
   CrossDomainHint,
   DesignCharacterInput,
   DesignCharacterOutput,
@@ -23,7 +21,6 @@ import {
   buildActOneOpeningPrompt,
   buildCoCreationTurnPrompt,
   buildConsultScenePrompt,
-  buildConsultWorldPrompt,
   buildFeedbackAnalysisPrompt,
   buildStoryTurnPrompt,
 } from './prompts.ts';
@@ -69,14 +66,6 @@ export interface LlmDriver {
     hypothesesMd: string;
     input: DesignCharacterInput;
   }): Promise<Omit<DesignCharacterOutput, 'toolCallId' | 'exposureId'>>;
-
-  consultWorld(params: {
-    agentPrompt: string;
-    worldSummary: string;
-    characterSummary: string;
-    plotSummary: string;
-    input: ConsultWorldInput;
-  }): Promise<Omit<ConsultWorldOutput, 'toolCallId'>>;
 
   consultScene(params: {
     agentPrompt: string;
@@ -237,18 +226,6 @@ export class PromptDrivenLlmDriver implements LlmDriver {
     throw new Error('角色设计需要注入 DSH CharacterDesignRunner');
   }
 
-  async consultWorld(params: {
-    agentPrompt: string;
-    worldSummary: string;
-    characterSummary: string;
-    plotSummary: string;
-    input: ConsultWorldInput;
-  }): Promise<Omit<ConsultWorldOutput, 'toolCallId'>> {
-    const prompt = buildConsultWorldPrompt(params);
-    const data = await this.json(prompt, 12000, 'world');
-    return parseWorldConsultation(data);
-  }
-
   async consultScene(params: Parameters<LlmDriver['consultScene']>[0]): Promise<Omit<ConsultSceneOutput, 'toolCallId'>> {
     return parseSceneConsultation(await this.json(buildConsultScenePrompt(params), 12000, 'scene'));
   }
@@ -350,32 +327,20 @@ export function parseCharacterDesign(value: unknown): Omit<DesignCharacterOutput
 
 export type CharacterDesignRunner = (params: Parameters<LlmDriver['designCharacter']>[0]) => ReturnType<LlmDriver['designCharacter']>;
 
-export type ConsultationRunners = Pick<LlmDriver, 'consultWorld' | 'consultScene'>;
-
-export function parseWorldConsultation(value: unknown): Omit<ConsultWorldOutput, 'toolCallId'> {
-  const data = readObject(value);
-  if (!Array.isArray(data.proposals) || data.proposals.length !== 1) {
-    throw new Error('DeepSeek 必须返回且仅返回一个世界构思提案');
-  }
-  return {
-    proposals: data.proposals.map((value) => {
-      const proposal = readObject(value);
-      return {
-        id: readString(proposal, 'id'),
-        title: readString(proposal, 'title'),
-        genre: readString(proposal, 'genre'),
-        coreConflict: readString(proposal, 'coreConflict'),
-        openingHook: readString(proposal, 'openingHook'),
-        matchedKeywords: readStrings(proposal, 'matchedKeywords'),
-        explorationElement: readString(proposal, 'explorationElement'),
-      };
-    }),
-    rationale: readString(data, 'rationale'),
-    freeformNotes: readString(data, 'freeformNotes', true),
-  };
-}
+export type ConsultationRunners = Pick<LlmDriver, 'consultScene'>;
 
 export function parseSceneConsultation(value: unknown): Omit<ConsultSceneOutput, 'toolCallId'> {
  const data=readObject(value);
- return {sceneTemplate:{structure:readString(data,'structure'),atmosphere:readString(data,'atmosphere')}};
+ const existing=data.ownerId!==undefined;
+ const proposed=data.newSubject!==undefined;
+ if(existing===proposed)throw Error('场景归属必须且只能提供 ownerId 或 newSubject');
+ let ownership: Pick<ConsultSceneOutput,'ownerId'|'newSubject'>;
+ if(existing) ownership={ownerId:readString(data,'ownerId')};
+ else {
+   const subject=readObject(data.newSubject);
+   if(Object.keys(subject).some(k=>!['name','kind','knownFacts'].includes(k)))throw Error('场景顾问只能提出简单主体');
+   if(typeof subject.knownFacts!=='string')throw Error('简单主体缺少已知描述');
+   ownership={newSubject:{name:readString(subject,'name'),kind:readString(subject,'kind'),knownFacts:subject.knownFacts}};
+ }
+ return {...ownership,sceneTemplate:{structure:readString(data,'structure'),atmosphere:readString(data,'atmosphere')}};
 }

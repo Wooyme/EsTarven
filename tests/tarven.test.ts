@@ -483,8 +483,10 @@ describe('Tarven DSH Plugin v3 — Mandatory 9-Suite Acceptance Tests', () => {
       themeOverride: '轻松太空日常与冷幽默单元剧',
     });
     assert.equal(game2Init.game.phase, 'co_creation');
-    assert.ok(game2Init.proposals.length === 1);
-    assert.ok(game2Init.proposals[0].title.includes('轻松太空日常与冷幽默单元剧'));
+    assert.equal('proposals' in game2Init, false);
+    assert.equal('proposals' in game2Init.game.coCreation, false);
+    assert.equal(game2Init.game.coCreation.confirmed, false);
+    assert.deepEqual(rt.turns.list(game2Init.game.gameId)[0].toolCallIds, []);
 
     // Negotiate co-creation direction
     const negRes = rt.world.negotiateCoCreation({

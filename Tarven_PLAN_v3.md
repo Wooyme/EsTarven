@@ -58,7 +58,7 @@ Tarven 是一个DSH的长期互动叙事系统Plugin，通过实现一系列的�
 - 唯一负责玩家可见故事的核心 Agent：新游戏共创、演绎人物、生成剧情、更新游戏文件，并自主决定如何融合 Observer 返回的原型与偏好建议。
 - 可写当前游戏共享世界；只读玩家画像与 Observer 公布的偏好摘要；不可修改 Observer 私有记忆或原始玩家反馈。
 - **正式创建新角色前须调用 `design_character`**：提供简洁的当前世界、人物作用、基础约束；CharacterObserver 返回角色模板、候选特征与探索理由。Story Agent 仍负责最终塑造与写入世界。临时、不持久化的背景人物不必创建正式角色卡。
-- 新游戏初始世界观协商、重要世界设定扩展时，可调用 `consult_world`；创建重要场景时可调用 `consult_scene`。使用工具取代一套固定事件分发规则。
+- 新游戏世界观通过共创对话确认并保存；创建重要场景时可调用 `consult_scene`。不预设世界模板或关键词触发规则。
 - 对 Plot/Writing 等高频创作偏好，优先读取 **当前发布的精简摘要**，由 DSH 动态上下文机制注入，而不是每回合调用对应 Observer 或复制它们的长历史。
 - 当特征建议与世界发展发生冲突时，由 Story Agent 自行取舍；除正式创建持久角色前的工具调用约定外，不强制按标签生成剧情。
 
@@ -68,7 +68,7 @@ Tarven 是一个DSH的长期互动叙事系统Plugin，通过实现一系列的�
 |---|---|---|---|
 | `CharacterObserver` | 人物外貌、身份、性格、关系及人物叙事兴趣 | 角色卡评价 | `design_character` 工具；可读角色偏好短摘要 |
 | `PlotObserver` | 剧情走向、冲突、关系推进、转折、节奏倾向 | 每段文本的“剧情”评价 | 发布简短 Plot 偏好，追加到生成上下文；复杂规划可按需咨询 |
-| `WorldObserver` | 世界背景、题材、制度、文化、设定偏好 | 世界设定卡、新游戏共创反馈 | 新游戏/重大设定创作时 `consult_world`；发布世界观摘要 |
+| `WorldObserver` | 世界背景、题材、制度、文化、设定偏好 | 世界设定卡、新游戏共创反馈 | 根据显式反馈维护并发布世界观偏好摘要 |
 | `SceneObserver` | 地点、场合、情境、氛围及场景组合 | 地点卡、场景评价 | 重要场景 `consult_scene`，或注入场景偏好短摘要 |
 | `WritingObserver` | 文字详略、描写重心、语气、视角、表达节奏 | 每段文本的“文风”评价 | 发布短而有条件的 Writing 偏好，追加到生成上下文 |
 
@@ -188,14 +188,14 @@ workspace/
 1. Story Agent 在**正式创建新角色前**调用 `design_character`，输入少量当前世界信息、剧情角色需求和基础约束；CharacterObserver 可检索角色库或自有素材，结合偏好与探索比例提出关键词和人物模板。
 2. CharacterObserver 返回结构化外层（模板、关键词、适用理由、假设/来源引用）+ 自由文本内容；不得自行写入当前故事或改变世界事实。
 3. Story Agent 自主融入人物、设定与关系，创建角色文件，生成文本；Runtime 保留工具调用 ID 与最终人物/文本引用，允许 Observer 后续检查哪些特征真正呈现。
-4. 世界观、重要场景可类比 `consult_world`、`consult_scene`；**Plot/Writing 的常态消费不需要额外调用工具**，优先阅读最新已发布的精简偏好上下文。
+4. 世界观在共创对话中确认，重要场景通过 `consult_scene` 设计；**Plot/Writing 的常态消费不需要额外调用工具**，优先阅读最新已发布的精简偏好上下文。
 5. `Hypothesis → Exposure → Feedback → Inference` 不要求在一个回合内闭合。即使建议被忽略、玩家不评价、计划特征未实际出现，也都属于合法状态。
 
 ### DSH 工具注册与缓存友好的上下文追加
 
 - 优先采用 DSH 自带的 `ctx.tools.register()` / `defineTool` 类机制注册 `design_character` 等领域工具；真实参数和结果以本机安装版为准，不要重新实现通用子 Agent 工具框架。
 - 工具内部可创建/恢复该领域 Observer 自己的短期 Session；其 Prompt、工具权限和持久记忆独立于 Story Agent。Story Agent 只接收本次工具调用结果，不继承 Observer 的内部上下文。
-- **必须提供 `design_character`**；`consult_world`、`consult_scene` 可按实际需要提供。`PlotObserver` 和 `WritingObserver` 不必为了被读取而做成每轮调用的工具。
+- **必须提供 `design_character`**；`consult_scene` 可按实际需要提供。`PlotObserver` 和 `WritingObserver` 不必为了被读取而做成每轮调用的工具。
 - 将已发布的 Plot/Writing 偏好、当前局的 `DIRECTION.md` 与相关场景偏好制成**短小、稳定、带版本号的上下文快照**，优先通过 DSH 动态 `PromptContext` 或等价能力，在保留会话历史之后追加到本次生成上下文中。
 - **不要在每一轮重写 System Prompt 前部或重排工具定义**。DeepSeek 的缓存基于相同请求前缀；把频繁变化的偏好附加在相对靠后的位置，可提高保留稳定前缀的机会，但缓存命中必须实测，不能假定对所有模型/适配器都成立。
 - 缓存的是模型请求的稳定前缀，不是 Observer 的长期记忆；短摘要有变化时发布新版本，旧版本不应被误当当前偏好。需要检查 DSH `ctx.systemPrompt.context()` 的历史快照/更新行为，防止上下文反复累积或旧摘要与新摘要同时被误解。
@@ -278,7 +278,7 @@ result: updated | no_update | needs_more_evidence | failed
 ### 阶段 D：偏好反馈、关键词探索和推断闭环
 
 - 实现角色卡、地点卡、世界设定卡、每段文本的剧情/文风独立评价和回退可选反馈；UI 绑定稳定目标引用，直接交给相应 Observer。
-- 为 Story Agent 注册 `design_character`（正式创建新角色前必须调用），可按需添加 `consult_world`、`consult_scene`；对 Plot/Writing 提供发布摘要的动态上下文追加。事后实际特征由相关反馈触发的 Observer 按需归纳，不要求每回合额外分析。
+- 为 Story Agent 注册 `design_character`（正式创建新角色前必须调用），可按需添加 `consult_scene`；对 Plot/Writing 提供发布摘要的动态上下文追加。事后实际特征由相关反馈触发的 Observer 按需归纳，不要求每回合额外分析。
 - 五个 Observer 能提出 Hypothesis、根据 Exposure + Feedback 输出带不确定性的 Inference，独立维护各自的 `MEMORY.md`、`HYPOTHESES.md`、`SUMMARY.md`。
 - 让 Story Agent 通过工具获取角色/世界/场景模板，并从缓存友好的后置上下文读取最新 Plot/Writing 偏好；保留对模板内容和探索建议的创作取舍权。
 
@@ -287,7 +287,7 @@ result: updated | no_update | needs_more_evidence | failed
 ### 阶段 E：跨游戏画像与新游戏多轮共创
 
 - 汇集五领域发布的摘要到精简 `PROFILE.md`/索引；提供玩家纠正入口并保留纠正的来源。
-- 新游戏读取跨局画像，可在协商世界观时使用 `consult_world`；提出多个可能的世界观与开场，支持多轮协商、混合、否定、重新选择及明确确认。
+- 新游戏读取跨局画像，通过开放自然的共创对话了解玩家想要的世界、角色和开场，支持多轮协商及明确确认；只保存玩家确认的设定。
 - 只有确认后正式初始化 `WORLD.md`、`DIRECTION.md`、首批角色与第一幕。本局偏好优先保存在 `DIRECTION.md`；长期更改应是明确表达或充分证据的更新。
 
 **验收**：游戏 A 的人物/情节/文风偏好影响游戏 B 的开场建议；玩家要求换题材后 B 遵从新方向且保留长期画像。

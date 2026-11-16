@@ -3,6 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { TarvenService } from './service';
 
+type ConsultationTool = 'design_character' | 'consult_scene';
+const supportedTool = (tool: string): tool is ConsultationTool => ['design_character', 'consult_scene'].includes(tool);
+
 type Action = 'accept' | 'retry' | 'reject';
 interface Review {
   id: string; sessionId: string; callId: string; tool: string; gameId: string;
@@ -32,7 +35,7 @@ export class ConsultationReviews {
   }
   state(input: any) {
     this.service.resolve(input.dshSessionId);
-    return this.records.filter(r => r.sessionId === input.dshSessionId).map(r => ({
+    return this.records.filter(r => r.sessionId === input.dshSessionId && supportedTool(r.tool)).map(r => ({
       id: r.id, sessionId: r.sessionId, callId: r.callId, tool: r.tool,
       version: r.version, status: r.status, output: r.output, error: r.error,
       history: r.history, preference: r.preference, processingPreference: this.retryTasks.has(r.id),
@@ -40,15 +43,15 @@ export class ConsultationReviews {
   }
   private recordFeedback(r: Review, action: Action, preference: string) {
     return this.service.runtime.store.recordFeedback({ gameId: r.gameId,
-      target: { type: r.tool === 'design_character' ? 'character' : r.tool === 'consult_scene' ? 'location' : 'world_fact', id: `${r.id}:${r.version}` },
-      uiEntry: r.tool === 'design_character' ? 'character_card' : r.tool === 'consult_scene' ? 'location_card' : 'world_fact_card',
+      target: { type: r.tool === 'design_character' ? 'character' : 'location', id: `${r.id}:${r.version}` },
+      uiEntry: r.tool === 'design_character' ? 'character_card' : 'location_card',
       polarity: 'undetermined', scope: 'long_term', freeText: `本次操作：${action}。操作不等于喜恶。玩家明确偏好：${preference}` });
   }
 
   decide(input: any, preferenceProcessed = false): any {
     const binding = this.service.resolve(input.dshSessionId);
     const r = this.records.find(r => r.id === input.id && r.sessionId === input.dshSessionId);
-    if (!r || r.gameId !== binding.gameId) throw new Error('构思不存在');
+    if (!r || !supportedTool(r.tool) || r.gameId !== binding.gameId) throw new Error('构思不存在');
     if (!['accept', 'retry', 'reject'].includes(input.action) || (input.preference !== undefined && typeof input.preference !== 'string')) throw new Error('无效选择');
     const preference = (input.preference || '').trim();
     const previous = r.history.find(h => h.version === input.version);
@@ -89,15 +92,8 @@ export class ConsultationReviews {
     const runtime = this.service.runtime;
     if (input.action === 'accept') {
       const args = { ...r.request, gameId: r.gameId, expectedSceneRevision:r.output.expectedSceneRevision };
-      if (r.tool === 'design_character') runtime.world.persistCharacterDesign(args as any, r.output);
+      if (r.tool === 'design_character') runtime.world.persistCharacterDesign({...args,subjectId:r.output.subjectId,subjectSnapshot:r.output.subjectSnapshot,entityId:r.output.characterId,knownFacts:r.output.knownFacts} as any, r.output);
       else if (r.tool === 'consult_scene') runtime.world.persistSceneConsultation(args as any, r.output);
-      else {
-        const p = r.output.proposals[0];
-        const content = `# ${p.title}\n\n${p.genre}\n\n${p.coreConflict}\n\n${p.openingHook}\n\n${p.explorationElement}\n`;
-        const rel = `world-${r.id}.md`;
-        fs.writeFileSync(path.join(runtime.world.getWorldDir(r.gameId), rel), content);
-        runtime.world.upsertEntityCardRecord(r.gameId, { id: r.id, type: 'world_fact', name: p.title, filePath: rel, summary: p.coreConflict, keywords: p.matchedKeywords, content });
-      }
     }
     const gameId = runtime.world.getGame(r.gameId).gameId;
     if (r.exposureId) runtime.store.updateExposure({ gameId, exposureId: r.exposureId, status: input.action === 'accept' ? 'accepted' : input.action === 'retry' ? 'superseded' : 'rejected' });
@@ -112,7 +108,8 @@ export class ConsultationReviews {
     const settle = this.waiters.get(r.id)!; this.waiters.delete(r.id); settle(input.action);
     return { ok: true };
   }
-  async run(tool: string, input: any, generate: (a: any) => Promise<any>) {
+  async run(tool: ConsultationTool, input: any, generate: (a: any) => Promise<any>) {
+    if (!supportedTool(tool)) throw new Error('未知构思工具');
     const r: Review = { id: crypto.randomUUID(), sessionId: input.parentSessionId, callId: input.nativeCallId, tool,
       gameId: input.gameId, request: Object.fromEntries(Object.entries(input).filter(([k])=>k!=='signal')), version: 1, status: 'generating', history: [] };
     this.records.push(r); this.save();
@@ -130,16 +127,17 @@ export class ConsultationReviews {
                 version: h.version,
                 action: h.action,
                 ...(h.output?.template?.suggestedName ? { suggestedName: h.output.template.suggestedName } : {}),
+                ...(tool==='consult_scene' && h.output ? {previousScene:{sceneTemplate:h.output.sceneTemplate,ownerId:h.output.ownerId,newSubject:h.output.newSubject}} : {}),
                 ...(h.preference ? { preference: h.preference } : {}),
               })))
             : undefined;
           r.output = await generate({ ...input, signal, deferPersistence: true, revisionContext });
           signal.throwIfAborted();
-          const domain = tool === 'design_character' ? 'character' : tool === 'consult_scene' ? 'scene' : 'world';
+          const domain = tool === 'design_character' ? 'character' : 'scene';
           r.exposureId = this.service.runtime.store.recordExposure({
             domain, gameId: r.gameId, turnId: input.nativeCallId, messageId: r.callId,
             contentVersion: `${r.id}:${r.version}`, contentExcerpt: JSON.stringify(r.output), status: 'shown',
-            target: { type: domain === 'scene' ? 'location' : domain === 'world' ? 'world_fact' : 'character', id: `${r.id}:${r.version}` } }).payload.exposureId;
+            target: { type: domain === 'scene' ? 'location' : 'character', id: `${r.id}:${r.version}` } }).payload.exposureId;
           r.status = 'pending';
         } catch (error) { signal.throwIfAborted(); r.status = 'failed'; r.error = '构思生成失败，请重试或拒绝。'; }
         this.save();

@@ -333,7 +333,8 @@ test('turn projection shows only successful design results and deduplicates repl
   state = definition.update({ state }, result);
   assert.equal(state.cards.length, 1);
   assert.equal(slots.has('tarven-characters'), false);
-  for (const name of ['design_character', 'consult_world', 'consult_scene']) assert.equal(typeof slots.get(name), 'function');
+  for (const name of ['design_character', 'consult_scene']) assert.equal(typeof slots.get(name), 'function');
+  assert.equal(slots.has('consult_world'), false);
 });
 
 function testContext(ctx = new Context()) {
@@ -351,4 +352,55 @@ test('binding a Story keeps the native opening flow free of session writes', asy
     await f.service.bind({gameId:f.game.gameId,dshSessionId:'native-opening'});
     assert.equal(f.service.resolve('native-opening').phase,'playing');
   } finally { fs.rmSync(f.dir,{recursive:true,force:true}); }
+});
+
+test('native co-creation saves settings directly without a world consultation tool', async () => {
+  const f = await fixture();
+  const ctx = new Context();
+  try {
+    await f.service.bind({ gameId: f.game.gameId, dshSessionId: 'guide' });
+    const tools = new Map<string, any>();
+    const conditions = new Map<string, any>();
+    ctx.provide('workspaceRegistry' as any, { initializeDefault: async () => {} } as any);
+    ctx.provide('tools' as any, { register: (tool: any, options: any) => {
+      tools.set(tool.name, tool);
+      conditions.set(tool.name, options.when);
+    } } as any);
+    ctx.provide('typert' as any, { register() {} } as any);
+    const { apply } = await import('../plugins/dsh-tarven-plugin/src/index.ts');
+    await apply(ctx, { workspaceDirectory: f.dir, personaCapsDirectory: f.dir });
+    const service: TarvenService = (ctx as any).tarven;
+    const attach = async (id: string) => {
+      let preStep: any;
+      const restrictions = new Set<any>();
+      const agent = { session: { id, header: {}, snapshotEvents: () => [] }, ctx: {
+        on: (event: string, handler: any) => { if (event === 'agent/pre-step') preStep = handler; },
+        systemPrompt: { suppressRuntimeContext() {}, section() {}, context() {} },
+        tools: { restrict: (policy: any) => { restrictions.add(policy); return () => restrictions.delete(policy); } },
+      } };
+      await ctx.parallel('agent/created' as any, { agent });
+      const allowed = [...restrictions][0].allow.filter((name: string) => conditions.get(name)({ agent }));
+      await preStep({}, async () => ({ kind: 'reject' }));
+      assert.equal(restrictions.size, 1);
+      return { agent, allowed };
+    };
+    const guide = await attach('guide');
+    assert.equal(tools.has('consult_world'), false);
+    assert.deepEqual(guide.allowed, ['save_co_creation_draft', 'complete_co_creation']);
+    assert.equal(guide.allowed.includes('consult_scene'), false);
+    assert.equal(guide.allowed.includes('design_character'), false);
+    const exec = { agent: guide.agent, callId: 'draft', signal: new AbortController().signal };
+    await tools.get('save_co_creation_draft').execute({ worldSummary: '世界', playerName: '阿舟', protagonistSummary: '信使', openingSummary: '开场' }, exec);
+    await tools.get('complete_co_creation').execute({}, exec);
+    assert.match(service.runtime.world.readWorldFiles(f.game.gameId)['WORLD.md'], /世界/);
+    await service.bind({ gameId: f.game.gameId, dshSessionId: 'story' });
+    const story = await attach('story');
+    assert.equal(story.allowed.includes('consult_world'), false);
+    assert.ok(story.allowed.includes('consult_scene'));
+    assert.ok(story.allowed.includes('design_character'));
+    assert.equal((await attach('guide')).allowed.includes('consult_world'), false);
+  } finally {
+    await ctx.parallel('dispose' as any);
+    fs.rmSync(f.dir, { recursive: true, force: true });
+  }
 });

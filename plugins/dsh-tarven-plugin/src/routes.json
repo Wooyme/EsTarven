@@ -18,5 +18,6 @@
   "/workspace/games": "workspaceGames",
   "/consultations/state": "consultationsState",
   "/consultations/decide": "consultationsDecide",
-  "/player-character/update": "playerCharacterUpdate"
+  "/player-character/update": "playerCharacterUpdate",
+  "/archives/source": "archivesSource"
 }

@@ -277,28 +277,16 @@ export class TarvenRuntime {
     gameId?: string;
     worldSettingSummary?: string;
     openingSceneTitle?: string;
-    selectedOptionId?: string;
   }) {
     const targetGameId = input?.gameId || this.getActiveGameId();
     if (!targetGameId) {
       throw new Error('请先开启新篇共创对话');
     }
-    const game = this.world.getGame(targetGameId);
     const trailing = this.promptContext.buildTrailingContext(targetGameId);
-    const selectedProposal =
-      input?.selectedOptionId && game.coCreation.proposals.length > 0
-        ? game.coCreation.proposals.find((p) => p.id === input.selectedOptionId)
-        : undefined;
-
     const out = await this.world.confirmCoCreationAndStartActOne({
       gameId: targetGameId,
-      worldSettingSummary:
-        input?.worldSettingSummary ||
-        (selectedProposal
-          ? `${selectedProposal.coreConflict}\n\n${selectedProposal.openingHook}`
-          : undefined),
-      openingSceneTitle:
-        input?.openingSceneTitle || (selectedProposal ? selectedProposal.title : undefined),
+      worldSettingSummary: input?.worldSettingSummary,
+      openingSceneTitle: input?.openingSceneTitle,
       systemPromptPrefix: this.promptContext.getStableSystemPromptPrefix(),
       trailingPreferenceContext: trailing.renderedText,
     });
@@ -317,10 +305,6 @@ export class TarvenRuntime {
       narrativeNeed: string;
       constraints?: string;
       actualStoryParagraph?: string;
-    };
-    consultWorldTopic?: {
-      context: string;
-      themeOverride?: string;
     };
     consultSceneAtmosphere?: import('./types.ts').ConsultSceneInput;
     customNarrativeText?: string;
@@ -381,42 +365,12 @@ export class TarvenRuntime {
     const toolCallIds: string[] = [];
     const toolOutputs: string[] = [];
 
-    if (input.consultWorldTopic) {
-      const worldRes = await this.observers.consultWorld({
-        gameId,
-        context: input.consultWorldTopic.context,
-        themeOverride: input.consultWorldTopic.themeOverride,
-      });
-      invokedTools.push('consult_world');
-      toolCallIds.push(worldRes.toolCallId);
-
-      const factFileId = `fact_t${nextTurnNumber}`;
-      const factTargetPath = path.join(worldDir, 'world_facts', `${factFileId}.md`);
-      assertFilePermission(this.workspaceRoot, storyActor, factTargetPath, 'write');
-      const factContent = [
-        `# ${input.consultWorldTopic.context}`,
-        '',
-        worldRes.proposals[0]?.coreConflict || input.consultWorldTopic.context,
-        '',
-      ].join('\n');
-      fs.writeFileSync(factTargetPath, factContent, 'utf-8');
-      this.world.upsertEntityCardRecord(gameId, {
-        id: factFileId,
-        name: input.consultWorldTopic.context,
-        type: 'world_fact',
-        filePath: `world_facts/${factFileId}.md`,
-        summary: worldRes.proposals[0]?.coreConflict || input.consultWorldTopic.context,
-        keywords: worldRes.proposals[0]?.matchedKeywords || [input.consultWorldTopic.context],
-        content: factContent,
-      });
-      toolOutputs.push(`世界设定参考：${worldRes.proposals[0]?.coreConflict || ''}`);
-    }
-
     if (input.consultSceneAtmosphere) {
       const sceneRes = await this.observers.consultScene({
         ...input.consultSceneAtmosphere,
         gameId,
         sceneState:this.world.scenes.context(gameId,'standalone',input.consultSceneAtmosphere.parentSceneId),
+        ownershipContext:this.world.sceneOwnershipContext(gameId),
       });
       invokedTools.push('consult_scene');
       toolCallIds.push(sceneRes.toolCallId);

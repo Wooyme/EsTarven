@@ -17,8 +17,6 @@ import {
   OBSERVER_DOMAINS,
   type ConsultSceneInput,
   type ConsultSceneOutput,
-  type ConsultWorldInput,
-  type ConsultWorldOutput,
   type DesignCharacterInput,
   type DesignCharacterOutput,
   type ExposurePayload,
@@ -547,32 +545,6 @@ export class ObserverManager {
       const output = { toolCallId, exposureId: exposureEnv.payload.exposureId, ...llmRes };
       if (!input.deferPersistence) this.options.onCharacterDesigned?.(input, output);
       return output;
-    });
-  }
-
-  async consultWorld(input: ConsultWorldInput): Promise<ConsultWorldOutput> {
-    const gameId = input.gameId;
-    return this.enqueueDomainTask(gameId, 'world', async () => {
-      this.ensurePlayerInitialized(gameId);
-      const files = this.readObserverFiles(gameId, 'world');
-      const charSummary = this.readObserverFiles(gameId, 'character').summaryMd;
-      const plotSummary = this.readObserverFiles(gameId, 'plot').summaryMd;
-      const toolCallId = `call-world-${crypto.randomUUID().slice(0, 8)}`;
-
-      const llmRes = await (this.options.consultationRunners ?? this.llmDriver).consultWorld({
-        agentPrompt: OBSERVER_AGENT_PROMPTS.world,
-        worldSummary: files.summaryMd,
-        characterSummary: charSummary,
-        plotSummary,
-        input,
-      });
-
-      this.rotateSessionIfNeeded(gameId, 'world', 512);
-
-      return {
-        toolCallId,
-        ...llmRes,
-      };
     });
   }
 

@@ -5,17 +5,9 @@ import { PromptDrivenLlmDriver } from '../src/tarven/llm-driver.ts';
 const driver = new PromptDrivenLlmDriver();
 const cases = [
   {
-    name: 'world', json: true,
-    run: () => driver.consultWorld({ agentPrompt: '', worldSummary: '', characterSummary: '',
-      plotSummary: '', input: { gameId: 'game', context: '世界' } }),
-    response: { proposals: [{ id: 'p1', title: '港湾', genre: '调查', coreConflict: '契约纠纷',
-      openingHook: '收到来信', matchedKeywords: ['契约'], explorationElement: '旧港' }],
-      rationale: '符合当前情境', freeformNotes: '' },
-  },
-  {
     name: 'scene', json: true,
-    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { gameId:'game', name:'栈桥',spaceType:'栈桥',owner:'港务局',parentSceneId:null } }),
-    response: {structure:'木质栈桥',atmosphere:'阴冷'},
+    run: () => driver.consultScene({ agentPrompt: '', sceneSummary: '', input: { gameId:'game', name:'栈桥',spaceType:'栈桥',parentSceneId:null } }),
+    response: {structure:'木质栈桥',atmosphere:'阴冷',newSubject:{name:'港务局',kind:'collective',knownFacts:'管理渡口'}},
   },
   {
     name: 'co-creation', json: true,

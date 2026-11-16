@@ -34,7 +34,7 @@ test('native plugin form persists all role routes and updates live consumers wit
     ctx = await start();
     const form = ctx.settings.describe().find((row: any) => row.ns === 'tarven');
     assert.equal(form.autoGenerate, true);
-    assert.equal(Object.keys(form.schema.refs[form.schema.refs[form.schema.uid].dict.models].dict).length, 11);
+    assert.equal(Object.keys(form.schema.refs[form.schema.refs[form.schema.uid].dict.models].dict).length, 10);
     const originalConfig = config;
     const routes = Object.fromEntries(Object.keys(MODEL_ROLES).map(role => [role, { provider: 'test', model: role }]));
     await ctx.settings.update('tarven', { models: routes });
@@ -59,22 +59,22 @@ test('native turns select separate guide, story and archive routes and read live
   installAgentModels(ctx, service, { models: { get: () => models } });
   for (const id of ['guide', 'story', 'archive', 'unbound']) listener({ id }, { type: 'turn/start' });
   assert.deepEqual(selected.map(r => r.model), ['guide', 'story', 'archive']);
-  models.world = { model: 'restored-world' };
-  listener({ id: 'unbound', header: { agentPreset: 'tarven-world' } }, { type: 'turn/start' });
-  assert.equal(selected.at(-1).model, 'restored-world');
+  models.scene = { model: 'restored-scene' };
+  listener({ id: 'unbound', header: { agentPreset: 'tarven-scene' } }, { type: 'turn/start' });
+  assert.equal(selected.at(-1).model, 'restored-scene');
   models.story.model = 'changed';
   listener({ id: 'story' }, { type: 'turn/start' });
   assert.deepEqual(selected.at(-1), { provider: 'native', model: 'changed' });
 });
 
 test('each managed SubAgent receives its own live route and inherits the parent when empty', async () => {
-  let routes: any = { character: { provider: 'other', model: 'design' }, world: { model: 'world' } };
+  let routes: any = { character: { provider: 'other', model: 'design' }, scene: { model: 'scene' } };
   const specs: any[] = [];
   const ctx = { on() {}, agents: { get: () => ({ model: { current: () => ({ provider: 'native', model: 'parent' }) } }) },
     subagents: { startActivation: async (spec: any) => { specs.push(spec); return { result: Promise.resolve({ stopReason: 'completed', structured: {} }), dispose: async () => {} }; } } };
   const run = createManagedTaskRunner(ctx, 1000, { models: { get: () => routes } });
-  for (const role of ['character', 'world', 'scene']) await run({ input: { parentSessionId: 'parent', signal: new AbortController().signal }, namePrefix: role, taskName: role, label: role, preset: 'tarven-' + role, prompt: '', schema: { type: 'object', properties: {} } });
-  assert.deepEqual(specs.map(s => s.agentOptions), [{ provider: 'other', model: 'design' }, { provider: 'native', model: 'world' }, { provider: 'native', model: 'parent' }]);
+  for (const role of ['character', 'scene', 'archive']) await run({ input: { parentSessionId: 'parent', signal: new AbortController().signal }, namePrefix: role, taskName: role, label: role, preset: 'tarven-' + role, prompt: '', schema: { type: 'object', properties: {} } });
+  assert.deepEqual(specs.map(s => s.agentOptions), [{ provider: 'other', model: 'design' }, { provider: 'native', model: 'scene' }, { provider: 'native', model: 'parent' }]);
 });
 
 test('all five preference domains use DSH routes and reject interrupted completion', async () => {

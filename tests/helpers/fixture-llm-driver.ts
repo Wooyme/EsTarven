@@ -36,20 +36,8 @@ export class FixtureLlmDriver implements LlmDriver {
     };
   }
 
-  async consultWorld(params: Parameters<LlmDriver['consultWorld']>[0]) {
-    const topic = params.input.themeOverride || params.input.context;
-    return {
-      proposals: [1].map((i) => ({
-        id: `proposal-${i}`, title: `${topic} ${i}`, genre: topic,
-        coreConflict: `测试冲突 ${i}`, openingHook: `测试开场 ${i}`,
-        matchedKeywords: [topic], explorationElement: `测试探索 ${i}`,
-      })),
-      rationale: '世界构思测试结果', freeformNotes: '',
-    };
-  }
-
   async consultScene(params: Parameters<LlmDriver['consultScene']>[0]) {
-    return {sceneTemplate:{structure:'常见空间结构',atmosphere:'测试氛围'}};
+    return {sceneTemplate:{structure:'常见空间结构',atmosphere:'测试氛围'},newSubject:{name:'公会',kind:'collective',knownFacts:'管理公共空间'}};
   }
 
   async runCoCreationTurn(params: Parameters<LlmDriver['runCoCreationTurn']>[0]) {
