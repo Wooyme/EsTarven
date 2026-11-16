@@ -293,6 +293,7 @@ export class ObserverManager {
     const gameId = feedbackEnvelope.gameId;
 
     return this.enqueueDomainTask(gameId, domain, async () => {
+      execution.signal?.throwIfAborted();
       this.ensurePlayerInitialized(gameId);
       const stateBefore = this.getSessionState(gameId, domain);
 

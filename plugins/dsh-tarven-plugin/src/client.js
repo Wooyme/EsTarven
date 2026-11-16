@@ -755,6 +755,11 @@ window.__ModuleLoader__.load({
               sessionGameMap[effectiveSessionId] = data.game.gameId;
             }
             if (effectiveSessionId && currentDshSessionId && effectiveSessionId !== currentDshSessionId) return data;
+            (data.feedbackFailures || []).forEach(function(failure) {
+              if (seenFeedbackFailures.has(failure.feedbackEventId)) return;
+              seenFeedbackFailures.add(failure.feedbackEventId);
+              showToast(failure.message, 'error');
+            });
             sharedStore.state = data;
             sharedStore.notify();
             return data;
@@ -768,6 +773,7 @@ window.__ModuleLoader__.load({
       },
     };
 
+    var seenFeedbackFailures = new Set();
     function postTarven(endpoint, body) {
       if (['/entities/upsert', '/feedback', '/preference-correction'].includes(endpoint)) body = Object.assign({}, body, { dshSessionId: currentDshSessionId });
       return remoteCall(endpoint, body);
@@ -994,11 +1000,12 @@ window.__ModuleLoader__.load({
           freeText: freeText.trim() || '',
         })
           .then(function () {
-            showToast('已保存你对「' + targetName + '」的设定偏好与要求', 'success');
+            showToast('已记录你对「' + targetName + '」的设定偏好与要求', 'success');
             setStance(null);
             setFreeText('');
             return sharedStore.refresh(activeGame.gameId);
           })
+          .catch(function (error) { showToast(error.message || '提交失败，请重试', 'error'); })
           .finally(function () {
             setBusy(false);
           });
@@ -1511,9 +1518,10 @@ window.__ModuleLoader__.load({
         })
           .then(function () {
             setLongTermNote('');
-            showToast('已更新阅读偏好', 'success');
+            showToast('已记录阅读偏好要求', 'success');
             return sharedStore.refresh(activeGame.gameId);
           })
+          .catch(function (error) { showToast(error.message || '提交失败，请重试', 'error'); })
           .finally(function () {
             setBusy(false);
           });
@@ -1726,6 +1734,7 @@ window.__ModuleLoader__.load({
             sharedStore.closeModal();
             return sharedStore.refresh(activeGame.gameId);
           })
+          .catch(function (error) { showToast(error.message || '提交失败，请重试', 'error'); })
           .finally(function () {
             setBusy(false);
           });
@@ -2190,7 +2199,7 @@ window.__ModuleLoader__.load({
       var rows = useReviews(sessionId);
       var r = rows.find(function(row) { return row.status === 'pending' || row.status === 'failed'; });
       var pref = useState(''), busyState=useState(false), errorState=useState('');
-      var busy=busyState[0];
+      var busy=busyState[0] || Boolean(r && r.processingPreference);
       useEffect(function(){pref[1]('');errorState[1]('');},[r && r.id,r && r.version]);
       if (!r) return null;
       function decide(action) {
@@ -2203,7 +2212,7 @@ window.__ModuleLoader__.load({
         h('label',null,'偏好或改进要求（可选）',h('textarea',{className:'tv-textarea',rows:3,value:pref[0],disabled:busy,placeholder:'选填；会纳入长期阅读偏好',onChange:function(e){pref[1](e.target.value);}})),
         h('div',{style:{display:'flex',gap:8}},
           renderActionButton('接受',function(){decide('accept');},'primary',busy || r.status!=='pending'),
-          renderActionButton('重试',function(){decide('retry');},'ghost',busy),
+          renderActionButton(busy ? '正在处理…' : '重试',function(){decide('retry');},'ghost',busy),
           renderActionButton('拒绝',function(){decide('reject');},'ghost',busy)),
         errorState[0] ? h('p',{role:'alert'},errorState[0]) : null);
     }

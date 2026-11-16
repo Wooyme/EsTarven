@@ -113,9 +113,12 @@ test('native analysis commits only validated results and deduplicates durable ev
 test('observer presets isolate tools and guard malformed results', async () => {
   for (const domain of OBSERVER_DOMAINS) {
     let created: any, guard: any;
-    await apply({ plugin: async () => {}, systemPrompt: { suppressRuntimeContext() {}, section: (s: any) => assert.match(s.text, /归属/) }, on: (_: any, fn: any) => { created = fn; } }, { domain });
+    const readers = domain === 'character' ? ['read_story_message', 'read_character'] : domain === 'scene' ? ['read_story_message', 'read_scene'] : domain === 'world' ? ['read_story_message', 'read_world_setting'] : ['read_story_message'];
+    const registered: string[] = [];
+    await apply({ tools: { register: (tool: any) => registered.push(tool.name) }, plugin: async () => {}, systemPrompt: { suppressRuntimeContext() {}, section: (s: any) => assert.match(s.text, /归属/) }, on: (_: any, fn: any) => { created = fn; } }, { domain });
+    assert.deepEqual(registered, readers);
     created({ agent: { session: { append: (_: any, data: any) => assert.equal(data.mode, 'workspace-write') }, ctx: { tools: {
-      restrict: (policy: any) => assert.deepEqual(policy, { allow: ['bash', 'read', 'write', 'edit', 'apply_patch'] }), guard: (fn: any) => { guard = fn; },
+      restrict: (policy: any) => assert.deepEqual(policy, { allow: ['bash', 'read', 'write', 'edit', 'apply_patch', ...readers] }), guard: (fn: any) => { guard = fn; },
     } } } });
     assert.ok(guard({ name: 'structured_output', arguments: {} }));
   }
@@ -127,8 +130,9 @@ test('feedback and long-term correction validate the session and pass its native
   const service: any = Object.create(TarvenService.prototype);
   service.host = { agents: { get: (id: string) => id === 'parent' ? {} : undefined } };
   service.resolve = (id: string) => { if (!id) throw new Error('未绑定'); return { gameId: 'game' }; };
-  service.runtime = { submitExplicitUiFeedback: async (input: any) => { calls.push(input); return {}; },
-    world: { applyPreferenceCorrection: async (input: any) => { calls.push(input); return {}; } } };
+  service.enqueueFeedback = () => ({ accepted: true });
+  service.runtime = { recordExplicitUiFeedback: (input: any) => { calls.push(input); return {}; },
+    world: { recordPreferenceCorrection: (input: any) => { calls.push(input); return {}; } } };
   for (const method of ['feedback', 'preferenceCorrection']) {
     await service[method]({ dshSessionId: 'parent', gameId: 'game', scope: 'long_term' });
     assert.deepEqual(calls.at(-1).execution, { parentSessionId: 'parent' });
@@ -136,4 +140,29 @@ test('feedback and long-term correction validate the session and pass its native
     await assert.rejects(service[method]({ dshSessionId: 'offline', gameId: 'game', scope: 'long_term' }));
   }
   assert.equal(calls.length, 2);
+});
+
+test('domain queue serializes through runner teardown, isolates games and recovers from rejection', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'observer-queue-'));
+  const pending: { domain: string; finish: (fail?: boolean) => void }[] = [];
+  const driver = new FixtureLlmDriver();
+  const runtime = new TarvenRuntime(root, { feedbackAnalysisRunner: async params => {
+    await new Promise<void>((resolve, reject) => pending.push({ domain: params.domain, finish: fail => fail ? reject(Error('failed')) : resolve() }));
+    return { analysis: await driver.analyzeFeedback(params), nativeSessionId: 'child' };
+  } });
+  const event = (gameId: string, domain: any) => runtime.store.recordFeedback({ gameId, target: { type: 'game', id: gameId },
+    uiEntry: 'preference_correction', explicitDomain: domain, polarity: 'like', freeText: '慢一点' });
+  try {
+    const first = assert.rejects(runtime.observers.processFeedback(event('a', 'plot')), /failed/);
+    const second = runtime.observers.processFeedback(event('a', 'plot'));
+    const otherDomain = runtime.observers.processFeedback(event('a', 'writing'));
+    const otherGame = runtime.observers.processFeedback(event('b', 'plot'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(pending.map(p => p.domain), ['plot', 'writing', 'plot']);
+    pending[0].finish(true); await first;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pending.length, 4);
+    for (const task of pending.slice(1)) task.finish();
+    await Promise.all([second, otherDomain, otherGame]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -34,7 +34,7 @@ export async function apply(ctx: any, config: any) {
   });
   await runtime.ensureDefaultDemoGameSeeded();
   const service = new TarvenService(ctx, runtime);
-  ctx.on('dispose', () => service.reviews.dispose());
+  ctx.on('dispose', () => service.dispose());
   installChapterSessions(ctx, service, config);
   installAgentModels(ctx, service, config);
   ctx.typert.register({

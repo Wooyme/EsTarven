@@ -698,6 +698,19 @@ export class WorldStore {
     return { game, checkpoint, actOneNarrative };
   }
 
+  public recordPreferenceCorrection(input: PreferenceCorrectionInput) {
+    this.getGame(input.gameId);
+    return this.store.recordFeedback({
+      gameId: input.gameId,
+      target: { type: 'game', id: input.gameId },
+      uiEntry: 'preference_correction',
+      explicitDomain: input.domain,
+      polarity: input.action === 'delete' ? 'dislike' : 'like',
+      freeText: `[玩家长期画像手动纠偏:${input.action}] ${input.directive}`,
+      scope: 'long_term',
+    });
+  }
+
   public async applyPreferenceCorrection(input: PreferenceCorrectionInput): Promise<{
     scope: 'current_game' | 'long_term';
     updatedFile: string;
@@ -728,15 +741,7 @@ export class WorldStore {
         content: updated,
       };
     } else {
-      const fbEnv = this.store.recordFeedback({
-        gameId: input.gameId,
-        target: { type: 'game', id: input.gameId },
-        uiEntry: 'preference_correction',
-        explicitDomain: input.domain,
-        polarity: input.action === 'delete' ? 'dislike' : 'like',
-        freeText: `[玩家长期画像手动纠偏:${input.action}] ${input.directive}`,
-        scope: 'long_term',
-      });
+      const fbEnv = this.recordPreferenceCorrection(input);
       const result = await this.observers.processFeedback(fbEnv, input.execution);
       if (result?.result === 'failed') throw new Error('反馈分析失败，请重试');
       const profileMd = this.observers.rebuildProfileIndex(gameId);

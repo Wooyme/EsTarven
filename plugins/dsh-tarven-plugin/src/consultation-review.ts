@@ -8,7 +8,6 @@ interface Review {
   id: string; sessionId: string; callId: string; tool: string; gameId: string;
   version: number; status: string; output?: any; error?: string;
   request?: any; history: any[]; preference?: string; action?: Action; exposureId?: string;
-  feedbackQueue?: any[];
 }
 /** Durable proposals; live waiters are deliberately never restored after a host restart. */
 export class ConsultationReviews {
@@ -17,7 +16,9 @@ export class ConsultationReviews {
   private waiters = new Map<string, (action: Action) => void>();
   private shutdown = new AbortController();
   dispose() { this.shutdown.abort(new Error('构思确认已停止')); }
-  private feedbackTasks = new Set<string>();
+  private retryTasks = new Map<string, { key: string; promise: Promise<any> }>();
+  private retryFeedback = new Map<string, any>();
+  private signals = new Map<string, AbortSignal>();
   constructor(private service: TarvenService) {
     this.file = path.join(service.runtime.workspaceRoot, 'consultation-reviews.json');
     this.records = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : [];
@@ -31,23 +32,20 @@ export class ConsultationReviews {
   }
   state(input: any) {
     this.service.resolve(input.dshSessionId);
-    for (const r of this.records) this.processFeedback(r);
     return this.records.filter(r => r.sessionId === input.dshSessionId).map(r => ({
       id: r.id, sessionId: r.sessionId, callId: r.callId, tool: r.tool,
       version: r.version, status: r.status, output: r.output, error: r.error,
-      history: r.history, preference: r.preference,
+      history: r.history, preference: r.preference, processingPreference: this.retryTasks.has(r.id),
     }));
   }
-  private processFeedback(r: Review) {
-    if (!r.feedbackQueue?.length || this.feedbackTasks.has(r.id)) return;
-    this.feedbackTasks.add(r.id);
-    const feedback = r.feedbackQueue[0];
-    void this.service.runtime.observers.processFeedback(feedback, { parentSessionId: r.sessionId, signal: this.shutdown.signal }).then(result => {
-      if (result?.result !== 'failed') { r.feedbackQueue!.shift(); this.save(); }
-    }).catch(() => {}).finally(() => this.feedbackTasks.delete(r.id));
+  private recordFeedback(r: Review, action: Action, preference: string) {
+    return this.service.runtime.store.recordFeedback({ gameId: r.gameId,
+      target: { type: r.tool === 'design_character' ? 'character' : r.tool === 'consult_scene' ? 'location' : 'world_fact', id: `${r.id}:${r.version}` },
+      uiEntry: r.tool === 'design_character' ? 'character_card' : r.tool === 'consult_scene' ? 'location_card' : 'world_fact_card',
+      polarity: 'undetermined', scope: 'long_term', freeText: `本次操作：${action}。操作不等于喜恶。玩家明确偏好：${preference}` });
   }
 
-  decide(input: any) {
+  decide(input: any, preferenceProcessed = false): any {
     const binding = this.service.resolve(input.dshSessionId);
     const r = this.records.find(r => r.id === input.id && r.sessionId === input.dshSessionId);
     if (!r || r.gameId !== binding.gameId) throw new Error('构思不存在');
@@ -59,6 +57,33 @@ export class ConsultationReviews {
     if (binding.chapterId) {
       const chapter = this.service.chapters.get(binding.gameId, binding.chapterId);
       if (chapter.status !== 'playing' || chapter.summarySessionId) throw new Error('章节已暂停或结束');
+    }
+    const key = JSON.stringify([r.id, r.version, input.action, preference]);
+    if (!preferenceProcessed) {
+      const pending = this.retryTasks.get(r.id);
+      if (pending) {
+        if (pending.key === key) return pending.promise;
+        throw new Error('正在处理本次修改，请稍候');
+      }
+      if (input.action === 'retry' && preference) {
+        let feedback = this.retryFeedback.get(key);
+        if (!feedback) {
+          feedback = this.recordFeedback(r, 'retry', preference);
+          this.retryFeedback.set(key, feedback);
+        }
+        const signal = this.signals.get(r.id) ?? this.shutdown.signal;
+        const promise = this.service.runtime.observers.processFeedback(feedback, { parentSessionId: r.sessionId, signal })
+          .then(result => {
+            signal.throwIfAborted();
+            if (result?.result === 'failed') throw new Error('偏好更新未完成，请重试');
+            return this.decide(input, true);
+          }).catch(error => {
+            if (!signal.aborted) { r.error = '偏好更新未完成，请重试'; this.save(); }
+            throw error;
+          }).finally(() => { this.retryTasks.delete(r.id); });
+        this.retryTasks.set(r.id, { key, promise });
+        return promise;
+      }
     }
     if (input.action === 'accept' && !r.output) throw new Error('尚无有效构思');
     const runtime = this.service.runtime;
@@ -76,18 +101,14 @@ export class ConsultationReviews {
     }
     const gameId = runtime.world.getGame(r.gameId).gameId;
     if (r.exposureId) runtime.store.updateExposure({ gameId, exposureId: r.exposureId, status: input.action === 'accept' ? 'accepted' : input.action === 'retry' ? 'superseded' : 'rejected' });
-    if (preference) {
-      const feedback = runtime.store.recordFeedback({ gameId: r.gameId,
-        target: { type: r.tool === 'design_character' ? 'character' : r.tool === 'consult_scene' ? 'location' : 'world_fact', id: `${r.id}:${r.version}` },
-        uiEntry: r.tool === 'design_character' ? 'character_card' : r.tool === 'consult_scene' ? 'location_card' : 'world_fact_card',
-        polarity: 'undetermined', scope: 'long_term', freeText: `本次操作：${input.action}。操作不等于喜恶。玩家明确偏好：${preference}` });
-      (r.feedbackQueue ??= []).push(feedback);
+    if (preference && !preferenceProcessed) {
+      this.service.enqueueFeedback(this.recordFeedback(r, input.action, preference), r.sessionId);
     }
+    r.error = undefined;
     r.preference = preference; r.action = input.action;
     r.status = input.action === 'accept' ? 'accepted' : input.action === 'reject' ? 'rejected' : 'generating';
     r.history.push({ version: r.version, output: r.output, action: input.action, preference });
     this.save();
-    this.processFeedback(r);
     const settle = this.waiters.get(r.id)!; this.waiters.delete(r.id); settle(input.action);
     return { ok: true };
   }
@@ -96,6 +117,7 @@ export class ConsultationReviews {
       gameId: input.gameId, request: Object.fromEntries(Object.entries(input).filter(([k])=>k!=='signal')), version: 1, status: 'generating', history: [] };
     this.records.push(r); this.save();
     const signal = AbortSignal.any([input.signal, this.shutdown.signal]);
+    this.signals.set(r.id, signal);
     const cancel = () => { if (['accepted', 'rejected'].includes(r.status)) return; r.status = 'cancelled'; this.save(); this.waiters.get(r.id)?.('reject'); this.waiters.delete(r.id); };
     signal.addEventListener('abort', cancel, { once: true });
     try {
@@ -127,6 +149,8 @@ export class ConsultationReviews {
         const preference = r.history.map(h => h.preference).filter(Boolean).join('\n');
         return action === 'accept' ? { ...r.output, reviewStatus: 'accepted', preference } : { reviewStatus: 'rejected', preference, instruction: '玩家拒绝了本次构思；不得采用或自动重新调用相同构思。' };
       }
-    } finally { signal.removeEventListener('abort', cancel); this.waiters.delete(r.id);  }
+    } finally { signal.removeEventListener('abort', cancel); this.waiters.delete(r.id); this.signals.delete(r.id);
+      for (const key of this.retryFeedback.keys()) if (JSON.parse(key)[0] === r.id) this.retryFeedback.delete(key);
+    }
   }
 }

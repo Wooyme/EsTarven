@@ -8,7 +8,6 @@ import {
   type FeedbackPayload,
   type ObservationTarget,
   type ObservationEnvelope,
-  type ObserverRunResult,
   type ExposurePayload,
 } from './types.ts';
 import {
@@ -569,7 +568,7 @@ export class TarvenRuntime {
     fs.writeFileSync(targetPath, input.content, 'utf-8');
   }
 
-  public async submitExplicitUiFeedback(input: {
+  public recordExplicitUiFeedback(input: {
     gameId?: string;
     turnId?: string;
     uiEntry: FeedbackPayload['uiEntry'];
@@ -581,14 +580,11 @@ export class TarvenRuntime {
     scope?: FeedbackPayload['scope'];
     explicitDomain?: ObserverDomain;
     execution?: ObserverExecutionContext;
-  }): Promise<{
-    feedbackEnvelope: ObservationEnvelope<FeedbackPayload>;
-    observerResult: ObserverRunResult | null;
-  }> {
+  }): ObservationEnvelope<FeedbackPayload> {
     const gameId = input.gameId || this.getActiveGameId();
     this.world.getGame(gameId);
 
-    const fbEnv = this.store.recordFeedback({
+    return this.store.recordFeedback({
       gameId,
       turnId: input.turnId ?? 'turn-latest',
       target: input.target,
@@ -600,7 +596,10 @@ export class TarvenRuntime {
       freeText: input.freeText ?? '',
       scope: input.scope,
     });
+  }
 
+  public async submitExplicitUiFeedback(input: Parameters<TarvenRuntime['recordExplicitUiFeedback']>[0]) {
+    const fbEnv = this.recordExplicitUiFeedback(input);
     const observerResult = await this.observers.processFeedback(fbEnv, input.execution);
     return { feedbackEnvelope: fbEnv, observerResult };
   }

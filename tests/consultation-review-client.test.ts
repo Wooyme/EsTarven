@@ -34,6 +34,15 @@ test('native review cards render public fields and composer submits optional pre
  await new Promise(r=>setImmediate(r));
  assert.equal(requests[0].action,'accept');assert.equal(requests[0].preference,'希望更开阔');assert.equal(requests[0].version,1);
  values.length=0;effects.length=0;
+ (row as any).processingPreference=true;
+ composer=render(slots.get('conversation.composer'),{sessionId:'story',matched:published});
+ assert.equal(find(composer,(n:any)=>n.type==='textarea').props.disabled,true);
+ const waiting=find(composer,(n:any)=>n.children?.includes('正在处理…'));
+ assert.equal(waiting.props.disabled,true);
+ (row as any).processingPreference=false;
+ composer=render(slots.get('conversation.composer'),{sessionId:'story',matched:published});
+ assert.equal(find(composer,(n:any)=>n.type==='textarea').props.disabled,false);
+ values.length=0;effects.length=0;
  const legacy=render(slots.get('design_character'),{sessionId:'old',callId:'old',toolName:'design_character',phase:'result',block:{content:[{type:'text',text:JSON.stringify({template:{suggestedName:'旧人物'}})}]}});
  assert.match(JSON.stringify(legacy),/旧人物/);
 });

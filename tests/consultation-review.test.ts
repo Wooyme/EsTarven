@@ -84,3 +84,72 @@ test('preferences persist with the exact proposal, and restored waits are inert'
   const stopped=assert.rejects(next);f.service.reviews.dispose();await stopped;
  }finally{f.cleanup();}
 });
+
+test('preference retry waits for success, retains proposal on failure and reuses feedback', async () => {
+  const f = await fixture();
+  try {
+    let generated = 0, release!: (result: any) => void;
+    const seen: string[] = [];
+    f.runtime.observers.processFeedback = async event => {
+      seen.push(event.eventId);
+      return new Promise(resolve => { release = resolve; });
+    };
+    const run = f.service.reviews.run('consult_scene', f.input, a => { generated++; return f.service.consultScene(a); });
+    const original = await f.ready();
+    const retry = f.decide('retry', '更开阔');
+    assert.equal(f.decide('retry', '更开阔'), retry);
+    assert.equal(f.state().processingPreference, true);
+    assert.equal(generated, 1);
+    const failure = assert.rejects(retry, /偏好/);
+    release({ result: 'failed' }); await failure;
+    assert.equal(f.state().version, 1);
+    assert.deepEqual(f.state().output, original.output);
+    assert.equal(f.state().processingPreference, false);
+    const next = f.decide('retry', '更开阔');
+    release({ result: 'updated' }); await next;
+    await f.ready();
+    assert.equal(generated, 2);
+    assert.equal(seen[0], seen[1]);
+    f.decide('reject'); await run;
+  } finally { f.cleanup(); }
+});
+
+test('background feedback acknowledges before analysis and failures remain session-local without replay', async () => {
+  const f = await fixture();
+  try {
+    (f.service as any).host.agents = { get: () => ({}) };
+    const releases: ((result: any) => void)[] = [];
+    let calls = 0;
+    f.runtime.observers.processFeedback = async () => { calls++; return new Promise(resolve => releases.push(resolve)); };
+    const ack = await f.service.feedback({ dshSessionId: 'story', gameId: f.input.gameId, freeText: '更开阔' });
+    assert.equal(ack.accepted, true);
+    assert.ok(f.runtime.store.listEvents(f.input.gameId, { kind: 'Feedback' }).some(e => e.eventId === ack.feedbackEventId));
+    const correction = await f.service.preferenceCorrection({ dshSessionId: 'story', gameId: f.input.gameId, scope: 'long_term', directive: '更细腻' });
+    assert.ok('accepted' in correction && correction.accepted);
+    releases[0]({ result: 'failed' }); releases[1]({ result: 'updated' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.service.state({ dshSessionId: 'story' })).feedbackFailures.length, 1);
+    assert.equal((await f.service.state({ dshSessionId: 'guide' })).feedbackFailures.length, 0);
+    f.state(); f.state(); assert.equal(calls, 2);
+    const restored = new TarvenService(new Context(), f.runtime);
+    assert.equal((await restored.state({ dshSessionId: 'story' })).feedbackFailures.length, 0);
+    assert.equal(calls, 2);
+    await assert.rejects(f.service.feedback({ dshSessionId: 'story', gameId: 'wrong' }));
+    assert.equal(calls, 2);
+  } finally { f.cleanup(); }
+});
+
+test('accept and reject with preferences settle while their background analysis is pending', async () => {
+  for (const action of ['accept', 'reject']) {
+    const f = await fixture();
+    try {
+      let release!: (value: any) => void;
+      f.runtime.observers.processFeedback = async () => new Promise(resolve => { release = resolve; });
+      const run = f.service.reviews.run('consult_scene', f.input, a => f.service.consultScene(a));
+      await f.ready(); f.decide(action, '更开阔');
+      assert.equal((await run).reviewStatus, action === 'accept' ? 'accepted' : 'rejected');
+      release({ result: 'updated' });
+      await new Promise(resolve => setImmediate(resolve));
+    } finally { f.cleanup(); }
+  }
+});

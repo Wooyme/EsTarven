@@ -5,9 +5,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { TarvenRuntime } from '../../../src/tarven/runtime.ts';
-import type { ObserverDomain } from '../../../src/tarven/types.ts';
+import type { FeedbackPayload, ObservationEnvelope, ObserverDomain } from '../../../src/tarven/types.ts';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 export class TarvenService extends TypertRemoteService {
+  private feedbackFailures: { feedbackEventId: string; gameId: string; sessionId: string; message: string }[] = [];
+  private feedbackShutdown = new AbortController();
+  dispose() { this.feedbackShutdown.abort(); this.reviews.dispose(); }
+  enqueueFeedback(feedback: ObservationEnvelope<FeedbackPayload>, sessionId: string) {
+    void this.runtime.observers.processFeedback(feedback, { parentSessionId: sessionId, signal: this.feedbackShutdown.signal })
+      .then(result => { if (result?.result === 'failed') throw new Error('偏好更新未完成'); })
+      .catch(() => {
+        if (this.feedbackShutdown.signal.aborted) return;
+        this.feedbackFailures.push({ feedbackEventId: feedback.eventId, gameId: feedback.gameId, sessionId,
+          message: '偏好更新未完成，请重新提交' });
+        this.feedbackFailures = this.feedbackFailures.slice(-100);
+      });
+    return { accepted: true, feedbackEventId: feedback.eventId };
+  }
   runtime: TarvenRuntime;
   chapters: ChapterStore;
   reviews: ConsultationReviews;
@@ -72,9 +86,11 @@ export class TarvenService extends TypertRemoteService {
     const binding = input.dshSessionId
       ? this.resolve(input.dshSessionId)
       : undefined;
-    const state = this.runtime.getDashboardState(
+    const dashboard = this.runtime.getDashboardState(
       binding?.gameId || input.gameId,
     );
+    const state = { ...dashboard, feedbackFailures: this.feedbackFailures.filter(f =>
+      f.gameId === dashboard.game?.gameId && f.sessionId === input.dshSessionId) };
     if (!state.game || !this.chapters.exists(state.game.gameId)) return state;
     const chapters = this.chapters.list(state.game.gameId);
     const chapter = chapters.find(c => c.id === binding?.chapterId);
@@ -208,7 +224,7 @@ export class TarvenService extends TypertRemoteService {
   async feedback(input: any) {
     if (input?.target?.type === 'character' && input.target.id === 'protagonist') throw new Error('玩家资料请直接编辑，不记录人物偏好');
     const context = this.feedbackExecution(input);
-    const out = await this.runtime.submitExplicitUiFeedback({
+    const feedback = this.runtime.recordExplicitUiFeedback({
       ...context,
       turnId: input?.turnId,
       uiEntry: input?.uiEntry || 'message_plot',
@@ -220,8 +236,7 @@ export class TarvenService extends TypertRemoteService {
       scope: input?.scope,
       explicitDomain: input?.explicitDomain,
     });
-    if (out.observerResult?.result === 'failed') throw new Error('反馈分析失败，请重试');
-    return out;
+    return this.enqueueFeedback(feedback, input.dshSessionId);
   }
   async entitiesUpsert(input: any) {
     if (input.dshSessionId) Object.assign(input, this.resolve(input.dshSessionId));
@@ -263,15 +278,19 @@ export class TarvenService extends TypertRemoteService {
   }
   async preferenceCorrection(input: any) {
     const context = input?.scope === 'long_term' ? this.feedbackExecution(input) : { gameId: input?.gameId };
-    const out = await this.runtime.world.applyPreferenceCorrection({
+    const correction = {
       ...context,
       domain: (input?.domain || 'plot') as ObserverDomain,
-      scope: input?.scope === 'long_term' ? 'long_term' : 'current_game',
+      scope: input?.scope === 'long_term' ? 'long_term' as const : 'current_game' as const,
       action: input?.action || 'modify',
       directive: input?.directive || '',
-    });
-    return out;
+    };
+    if (correction.scope === 'long_term') {
+      return this.enqueueFeedback(this.runtime.world.recordPreferenceCorrection(correction), input.dshSessionId);
+    }
+    return this.runtime.world.applyPreferenceCorrection(correction);
   }
+
   async gamesCoCreateStart(input: any) {
     const out = await this.runtime.startCoCreationSession({
       gameId: input?.gameId,
