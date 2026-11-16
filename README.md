@@ -25,7 +25,8 @@ src/
    - 全部 10 个角色统一继承自 `src/agents/base.ts` 的抽象基类 `TarvenAgent`，各自声明模型角色（`role`）、沙箱权限（`sandboxMode`）、是否启用内置工作区工具（`useBuiltinWorkspaceTools`）、专属工作目录（`resolveCwd`）、提示词组装、跨层工具与回合结束校验钩子（`validateTurnStop`）。
    - `dsh-tarven-plugin/preset` 提供统一的预设桥接入口，将 `cordis.patch.yml` 中的 8 个子会话预设直接委托给对应的 `TarvenAgent` 实例。
 2. **受限 `cwd` 下的自主 Markdown 持久化与最小工具面**
-   - 9 个负责持久化维护或提案生成的 Agent（`CoCreationAgent`、`CharacterDesignerAgent`、`SceneDesignerAgent`、`ArchiveAgent` 及 5 个 `ObserverAgent`）默认启用 DSH 内置 `bash` 与文件编辑工具（`read`、`write`、`edit`、`apply_patch`），并通过 `workspace-write` 沙箱严格限制在各自专属 `cwd` 目录内。
+   - 8 个负责直接文件编辑维护或提案生成的 Agent（`CoCreationAgent`、`CharacterDesignerAgent`、`SceneDesignerAgent` 及 5 个 `ObserverAgent`）启用 DSH 内置 `bash` 与文件编辑工具（`read`、`write`、`edit`、`apply_patch`），并通过 `workspace-write` 沙箱严格限制在各自专属 `cwd` 目录内。
+   - **`ArchiveAgent` 采用单事件结构化工具拼装 Markdown 草稿**：通过 `read_chapter_source`、`update_archive_overview`、`record_archive_event`（一次录入单条 EventLog 并即时校验行号范围与主体归属）及 `remove_archive_event` 由程序精确拼装 `draft/ARCHIVE_DRAFT.md`（及可选 `draft/changes/*.md`），避免手写 Markdown / YAML 格式错误导致的返工循环。
    - **`StoryAgent` 保持纯粹对话叙事模式**：不挂载 `bash` 或文件编辑工具，仅使用 `src/tools/story-tools.ts` 按需查阅已归档资料或发起人物/场景构思委托；其提示词、动态上下文与工具返回完全使用平实自然的叙事语言，不注入底层存储归属术语，避免引导模型走向宏大叙事。
 3. **拒绝长线规划与伏笔预设**
    - 所有 Agent 均不做跨章节主线规划、命运剧本或刻意埋设伏笔，专注当下的具体场景细节、人物即时反应与自然互动，随时顺应玩家的任意行动。
@@ -81,7 +82,7 @@ games/<gameId>/
    - **状态底栏（`conversation.input.dock`）**：按阶段提供「开启第一幕 / 进入故事」「结束章节 / 继续整理章节」「确认归档 / 返回正文」「开启新主线章节 / 进入下一个主线章节」。
    - **单幕消息操作（`conversation.chat.assistant-actions`）**：每条回复下方提供「情节感受」「文笔感受」轻量反馈弹窗（均含可选输入框）；最新有效轮次额外提供「撤回上一次操作」（即时回退对话与空间位置并恢复输入草稿，不触发 Observer）与「按反馈重新生成」（选择反馈领域并可填写要求，等待对应 Observer 更新摘要后重生成）。
    - **人物与场景提案确认（`tool.call.toolview` + `conversation.composer`）**：`design_character` 与 `consult_scene` 在暂存目录生成 `PROPOSAL.md` 后，在聊天流展示候选卡片并在输入区等待「接受 / 重试 / 拒绝」（附可选偏好输入框）。仅在点击「接受」后才正式写入 `world/`（若基于已有简单主体深化，自动迁移既往事迹与归属引用并清理原简单记录）。
-   - **章节整理会话**：点击「结束章节」后生成不可变原文快照并启动可多轮对话的 `ArchiveAgent` 维护 `draft/ARCHIVE_DRAFT.md`，玩家点击「确认归档」后正式发布至 `CHAPTER.md` 与 `world/`。
+   - **章节整理会话**：点击「结束章节」后生成不可变原文快照并启动可多轮对话的 `ArchiveAgent`，通过单事件工具 `record_archive_event` 与概览工具 `update_archive_overview` 程序化拼装 `draft/ARCHIVE_DRAFT.md`，玩家点击「确认归档」后正式发布至 `CHAPTER.md` 与 `world/`。
 4. **10 角色模型独立配置**
    - 在 DSH「插件」页面打开 `dsh-tarven-plugin` 设置，可分别为开篇共创、故事正文、章节整理、人物设计、场景构思及五类偏好分析（共 10 个角色）选择已配置供应商的模型或沿用默认模型。
 

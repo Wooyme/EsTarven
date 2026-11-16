@@ -75,6 +75,10 @@ export interface ChapterSourceSnapshot {
   ranges: { role: 'user' | 'assistant'; messageId?: string; seq?: number; startLine: number; endLine: number }[];
 }
 
+export interface ArchiveDraftState extends ArchiveDraftData {
+  title?: string;
+}
+
 function assertSafeId(id: string, label = 'ID'): string {
   const trimmed = id.trim();
   if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\0]/.test(trimmed)) {
@@ -1739,19 +1743,21 @@ export class GameWorkspace {
     };
   }
 
-  writeArchiveDraft(gameId: string, chapterId: string, draft: ArchiveDraftData): string {
+  writeArchiveDraft(gameId: string, chapterId: string, draft: ArchiveDraftState): string {
     const dir = this.chapterDraftDir(gameId, chapterId);
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'ARCHIVE_DRAFT.md');
+    const customTitle = draft.title?.trim();
     writeFileAtomic(
       file,
       serializeMarkdownDocument({
         frontmatter: {
           sourceId: draft.sourceId,
+          ...(customTitle ? { chapterTitle: customTitle } : {}),
           subjects: draft.subjects,
           eventTransfers: draft.eventTransfers,
         },
-        title: '章节归档草稿',
+        title: customTitle || '章节归档草稿',
         sections: [
           ['事件记录', formatEventsSection(draft.events)],
           ['接续状态', draft.continuation.trim()],
@@ -1788,12 +1794,112 @@ export class GameWorkspace {
     return file;
   }
 
-  parseArchiveDraft(gameId: string, chapterId: string): ArchiveDraftData {
+  private readDraftSettingChanges(gameId: string, draftDir: string): ArchiveSettingChange[] {
+    const changes: ArchiveSettingChange[] = [];
+    const changesDir = path.join(draftDir, 'changes');
+    if (!fs.existsSync(changesDir)) return changes;
+    for (const entry of fs.readdirSync(changesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const cDoc = parseMarkdownDocument(fs.readFileSync(path.join(changesDir, entry.name), 'utf-8'));
+      const type = String(cDoc.frontmatter.type ?? '').trim() as ArchiveSettingChange['type'];
+      const id = String(cDoc.frontmatter.id ?? '').trim();
+      if (!['world', 'character', 'location', 'world_setting'].includes(type) || !id) {
+        throw new Error(`设定变更文件 ${entry.name} 缺少合法的 type 或 id`);
+      }
+      if (type === 'location') {
+        const structure = sectionOf(cDoc, ['空间结构']).trim();
+        const atmosphere = sectionOf(cDoc, ['氛围与细节', '氛围与风物']).trim();
+        if (!structure || !atmosphere) {
+          throw new Error(`场景设定变更 ${id} 必须同时包含「## 空间结构」与「## 氛围与细节」`);
+        }
+        if (!fs.existsSync(path.join(this.scenesDir(gameId), `${id}.md`))) {
+          throw new Error(`待更新的场景不存在：${id}`);
+        }
+        changes.push({ type, id, structure, atmosphere });
+      } else {
+        const content = (sectionOf(cDoc, ['设定内容', '设定说明']) || cDoc.body).trim();
+        if (!content) throw new Error(`设定变更 ${id} 内容不能为空`);
+        if (type === 'world' && id !== 'world') throw new Error('世界总览变更的 id 必须为 world');
+        if (type === 'character' && !this.hasCharacter(gameId, id)) throw new Error(`待更新的人物不存在：${id}`);
+        const title = typeof cDoc.frontmatter.title === 'string' ? cDoc.frontmatter.title.trim() : cDoc.title || id;
+        const ownerIds = asStringArray(cDoc.frontmatter.ownerIds);
+        changes.push({ type, id, title, ...(ownerIds.length > 0 ? { ownerIds } : {}), content });
+      }
+    }
+    return changes;
+  }
+
+  /**
+   * Read an in-progress `ARCHIVE_DRAFT.md` (allowing empty `events` or `continuation` while tools assemble it).
+   * Returns `null` when `ARCHIVE_DRAFT.md` does not exist yet or belongs to an older `sourceId`.
+   */
+  readArchiveDraftState(gameId: string, chapterId: string): ArchiveDraftState | null {
+    const chapter = this.readChapter(gameId, chapterId);
+    const draftDir = this.chapterDraftDir(gameId, chapterId);
+    const file = path.join(draftDir, 'ARCHIVE_DRAFT.md');
+    if (!fs.existsSync(file)) return null;
+    const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
+    const sourceId = typeof doc.frontmatter.sourceId === 'string' ? doc.frontmatter.sourceId.trim() : '';
+    if (!sourceId || sourceId !== chapter.sourceId) return null;
+
+    const fmTitle = typeof doc.frontmatter.chapterTitle === 'string' ? doc.frontmatter.chapterTitle.trim() : '';
+    const h1Title = doc.title && doc.title !== '章节归档草稿' ? doc.title.trim() : '';
+    const title = fmTitle || h1Title || undefined;
+
+    const rawSubjects = Array.isArray(doc.frontmatter.subjects) ? doc.frontmatter.subjects : [];
+    const subjects: SubjectRecord[] = [];
+    for (const item of rawSubjects) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = String(rec.id ?? '').trim();
+      const name = String(rec.name ?? '').trim();
+      const kind = String(rec.kind ?? 'individual').trim() as SubjectKind;
+      const knownFacts = String(rec.knownFacts ?? '').trim();
+      const heldItemsAndInfo = typeof rec.heldItemsAndInfo === 'string' ? rec.heldItemsAndInfo.trim() : '';
+      if (!id || !name || !(SUBJECT_KINDS as readonly string[]).includes(kind) || !knownFacts) continue;
+      subjects.push({ id, name, kind, knownFacts, ...(heldItemsAndInfo ? { heldItemsAndInfo } : {}) });
+    }
+
+    const rawTransfers = Array.isArray(doc.frontmatter.eventTransfers) ? doc.frontmatter.eventTransfers : [];
+    const eventTransfers: ArchiveEventTransfer[] = [];
+    for (const item of rawTransfers) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const fromSubjectId = String(rec.fromSubjectId ?? '').trim();
+      const toCharacterId = String(rec.toCharacterId ?? '').trim();
+      if (fromSubjectId && toCharacterId && fromSubjectId !== toCharacterId) {
+        eventTransfers.push({ fromSubjectId, toCharacterId });
+      }
+    }
+
+    const events = parseEventsSection(sectionOf(doc, ['事件记录']), chapterId);
+    const continuation = sectionOf(doc, ['接续状态']).trim();
+    let changes: ArchiveSettingChange[] = [];
+    try {
+      changes = this.readDraftSettingChanges(gameId, draftDir);
+    } catch {
+      changes = [];
+    }
+
+    return {
+      sourceId,
+      ...(title ? { title } : {}),
+      continuation,
+      events,
+      subjects,
+      eventTransfers,
+      changes,
+    };
+  }
+
+  parseArchiveDraft(gameId: string, chapterId: string): ArchiveDraftState {
     const chapter = this.readChapter(gameId, chapterId);
     const draftDir = this.chapterDraftDir(gameId, chapterId);
     const file = path.join(draftDir, 'ARCHIVE_DRAFT.md');
     if (!fs.existsSync(file)) {
-      throw new Error('未找到章节归档草稿 ARCHIVE_DRAFT.md，请先在当前目录写入 ARCHIVE_DRAFT.md');
+      throw new Error(
+        '尚未生成章节归档草稿 ARCHIVE_DRAFT.md，请先调用 record_archive_event 登记事件并调用 update_archive_overview 填写接续状态',
+      );
     }
     const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
     const sourceId = typeof doc.frontmatter.sourceId === 'string' ? doc.frontmatter.sourceId.trim() : '';
@@ -1802,17 +1908,24 @@ export class GameWorkspace {
     }
     const source = this.readChapterSource(gameId, chapterId, sourceId);
 
+    const fmTitle = typeof doc.frontmatter.chapterTitle === 'string' ? doc.frontmatter.chapterTitle.trim() : '';
+    const h1Title = doc.title && doc.title !== '章节归档草稿' ? doc.title.trim() : '';
+    const title = fmTitle || h1Title || undefined;
+
     const rawSubjects = Array.isArray(doc.frontmatter.subjects) ? doc.frontmatter.subjects : [];
     const subjects: SubjectRecord[] = rawSubjects.map((item) => {
-      const rec = item as Record<string, unknown>;
+      const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
       const id = assertSafeId(String(rec.id ?? ''), '主体 ID');
       if (id === 'protagonist') throw new Error('章节整理不能修改玩家自身角色资料 (protagonist)');
       const name = String(rec.name ?? '').trim();
       const kind = String(rec.kind ?? 'individual').trim() as SubjectKind;
       const knownFacts = String(rec.knownFacts ?? '').trim();
       const heldItemsAndInfo = typeof rec.heldItemsAndInfo === 'string' ? rec.heldItemsAndInfo.trim() : '';
-      if (!name || !(SUBJECT_KINDS as readonly string[]).includes(kind) || !knownFacts) {
-        throw new Error(`主体变更项 ${id} 缺少有效的 name、kind 或 knownFacts`);
+      if (!name || !knownFacts) {
+        throw new Error(`主体变更项 ${id} 缺少有效的 name 或 knownFacts`);
+      }
+      if (!(SUBJECT_KINDS as readonly string[]).includes(kind)) {
+        throw new Error(`主体变更项 ${id} 的 kind (${kind}) 无效，允许值为：${SUBJECT_KINDS.join(' / ')}`);
       }
       return { id, name, kind, knownFacts, ...(heldItemsAndInfo ? { heldItemsAndInfo } : {}) };
     });
@@ -1820,7 +1933,7 @@ export class GameWorkspace {
     const rawTransfers = Array.isArray(doc.frontmatter.eventTransfers) ? doc.frontmatter.eventTransfers : [];
     const seenFrom = new Set<string>();
     const eventTransfers: ArchiveEventTransfer[] = rawTransfers.map((item) => {
-      const rec = item as Record<string, unknown>;
+      const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
       const fromSubjectId = String(rec.fromSubjectId ?? '').trim();
       const toCharacterId = String(rec.toCharacterId ?? '').trim();
       if (!fromSubjectId || !toCharacterId || fromSubjectId === toCharacterId) {
@@ -1839,38 +1952,7 @@ export class GameWorkspace {
       return { fromSubjectId, toCharacterId };
     });
 
-    const changes: ArchiveSettingChange[] = [];
-    const changesDir = path.join(draftDir, 'changes');
-    if (fs.existsSync(changesDir)) {
-      for (const entry of fs.readdirSync(changesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-        const cDoc = parseMarkdownDocument(fs.readFileSync(path.join(changesDir, entry.name), 'utf-8'));
-        const type = String(cDoc.frontmatter.type ?? '').trim() as ArchiveSettingChange['type'];
-        const id = String(cDoc.frontmatter.id ?? '').trim();
-        if (!['world', 'character', 'location', 'world_setting'].includes(type) || !id) {
-          throw new Error(`设定变更文件 ${entry.name} 缺少合法的 type 或 id`);
-        }
-        if (type === 'location') {
-          const structure = sectionOf(cDoc, ['空间结构']).trim();
-          const atmosphere = sectionOf(cDoc, ['氛围与细节', '氛围与风物']).trim();
-          if (!structure || !atmosphere) {
-            throw new Error(`场景设定变更 ${id} 必须同时包含「## 空间结构」与「## 氛围与细节」`);
-          }
-          if (!fs.existsSync(path.join(this.scenesDir(gameId), `${id}.md`))) {
-            throw new Error(`待更新的场景不存在：${id}`);
-          }
-          changes.push({ type, id, structure, atmosphere });
-        } else {
-          const content = (sectionOf(cDoc, ['设定内容', '设定说明']) || cDoc.body).trim();
-          if (!content) throw new Error(`设定变更 ${id} 内容不能为空`);
-          if (type === 'world' && id !== 'world') throw new Error('世界总览变更的 id 必须为 world');
-          if (type === 'character' && !this.hasCharacter(gameId, id)) throw new Error(`待更新的人物不存在：${id}`);
-          const title = typeof cDoc.frontmatter.title === 'string' ? cDoc.frontmatter.title.trim() : cDoc.title || id;
-          const ownerIds = asStringArray(cDoc.frontmatter.ownerIds);
-          changes.push({ type, id, title, ...(ownerIds.length > 0 ? { ownerIds } : {}), content });
-        }
-      }
-    }
+    const changes = this.readDraftSettingChanges(gameId, draftDir);
 
     if (chapter.kind === 'episode' && (subjects.length > 0 || eventTransfers.length > 0 || changes.length > 0)) {
       throw new Error('单元剧不能新增或修改主体、转移事迹或发布设定变更');
@@ -1905,9 +1987,13 @@ export class GameWorkspace {
 
     this.validateEventsAgainstSource(events, effectiveSubjectIds, source.lineCount);
     const continuation = sectionOf(doc, ['接续状态']).trim();
+    if (!continuation) {
+      throw new Error('章节归档草稿缺少「接续状态」，请调用 update_archive_overview 填写本章收尾时的即时处境');
+    }
 
     return {
       sourceId,
+      ...(title ? { title } : {}),
       continuation,
       events,
       subjects,
@@ -2032,6 +2118,7 @@ export class GameWorkspace {
     const latest = this.readChapter(gameId, chapterId);
     const archived = this.saveChapterRecord(gameId, {
       ...latest,
+      ...(draft.title?.trim() ? { title: draft.title.trim() } : {}),
       status: 'archived',
       revision: latest.revision + 1,
       summarySessionId: undefined,

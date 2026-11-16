@@ -841,3 +841,421 @@ eventTransfers: []
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per call with immediate validation, interactive edits, and zero-rework confirmArchive', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-archive-tools-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g-arch' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g-arch'), 'WORLD.md'), '# 卡兰镇\n\n边坡山谷集镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-arch'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 乔伊\n---\n\n外乡旅人。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g-arch'), 'OPENING.md'), '# 开篇情境\n\n坡道酒馆清晨。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g-arch');
+
+    // Seed an existing simple subject (`subj-mystery`), innkeeper (`subj-innkeeper`), full character (`char-taren`), and scene (`scene-guild`)
+    h.workspace.upsertSubject('g-arch', {
+      id: 'subj-innkeeper',
+      name: '坡道酒馆店主',
+      kind: 'individual',
+      knownFacts: '经营主街坡道边的酒馆兼旅店。',
+    });
+    h.workspace.upsertSubject('g-arch', {
+      id: 'subj-mystery',
+      name: '长桌旁转木钉的青年',
+      kind: 'individual',
+      knownFacts: '常坐在公会角落摆弄木钉。',
+      heldItemsAndInfo: '一枚野猪牙护身符',
+    });
+    h.workspace.writeCharacterProposal('g-arch', 'rev-taren', {
+      name: '泰伦·奥克利',
+      gender: '男',
+      identity: '熟悉后山兽道的本地猎手',
+      appearance: '挂着野猪牙护身符',
+      personality: '健谈精明',
+      affiliations: [],
+      content: '',
+      candidateKeywords: [],
+      explorationKeywords: [],
+      rationale: '日常猎手',
+    });
+    h.workspace.promoteCharacterProposal('g-arch', 'rev-taren', { charId: 'char-taren' });
+
+    h.workspace.writeSceneProposal('g-arch', 'rev-guild', {
+      name: '卡兰冒险者公会',
+      spaceType: '室内',
+      parentSceneId: null,
+      structure: '矮石阶下的木梁大厅，左墙挂满委托板。',
+      atmosphere: '光线斜照，纸张微旧。',
+      ownerId: 'protagonist',
+    });
+    h.workspace.promoteSceneProposal('g-arch', 'rev-guild', {
+      chapterId: chapter.id,
+      sceneId: 'scene-guild',
+      operationSeq: 0,
+    });
+
+    // Verify ArchiveAgent tool surface & system prompt rules
+    assert.equal(h.archiveAgent.useBuiltinWorkspaceTools, false);
+    assert.equal(h.archiveAgent.sandboxMode, 'read-only');
+    const sysPrompt = h.archiveAgent.buildSystemPrompt();
+    assert.match(sysPrompt, /record_archive_event/);
+    assert.match(sysPrompt, /update_archive_overview/);
+    assert.match(sysPrompt, /remove_archive_event/);
+    assert.match(sysPrompt, /严禁长线规划/);
+    assert.match(sysPrompt, /严禁暴露内部文件名/);
+
+    const archiveTools = new Map(h.archiveAgent.extraTools(h.ctx).map((t) => [t.name, t]));
+    assert.deepEqual([...archiveTools.keys()], [
+      'read_chapter_source',
+      'update_archive_overview',
+      'record_archive_event',
+      'remove_archive_event',
+    ]);
+
+    // Populate multi-turn story dialogue
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g-arch',
+      chapterId: chapter.id,
+    });
+    const storySession = h.agentsMap.get(sessionId)!.session;
+
+    const appendTurn = (turn: number, userText: string, asstText: string) => {
+      storySession.append('turn/start', { turn });
+      storySession.append(
+        'user/message',
+        createUserMessage({ content: [{ type: 'text', text: userText }], source: { kind: 'user' } as any }),
+        { surfaceOp: 'append' },
+      );
+      storySession.append(
+        'assistant/message',
+        {
+          turn,
+          message: { id: `m-${turn}`, role: 'assistant', content: [{ type: 'text', text: asstText }] },
+        },
+        { surfaceOp: 'append' },
+      );
+      storySession.append('turn/end', { turn, reason: { kind: 'completed' } });
+    };
+
+    appendTurn(1, '下楼去酒堂打碗热汤，顺便向店主打听近况。', '店主盛了热汤，说后山菜地被拱，还听说领主府前两日请外人修旧渠却没留饭。');
+    appendTurn(2, '走上坡道去公会看看委托板。', '委托板最上头贴着后山菜地委托，角落里转木钉的青年看了过来。');
+    appendTurn(3, '问问有没有人愿意组队去后山。', '那青年挪凳凑近，自报姓名泰伦·奥克利，先问分成、担责与定钱三件事。');
+
+    const opened = await h.archiveAgent.openOrResumeArchiveSession({
+      gameId: 'g-arch',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+    });
+    const archiveLive = h.agentsMap.get(opened.summarySessionId)!;
+
+    // 1. Read chapter source
+    const srcOut = JSON.parse(
+      String(await archiveTools.get('read_chapter_source')!.execute({ offset: 1 } as any, { agent: archiveLive } as any)),
+    );
+    const totalLines: number = srcOut.lineCount;
+    assert.ok(totalLines >= 10);
+    assert.equal(srcOut.draft, null);
+
+    // 2. Immediate validation in `update_archive_overview`:
+    //    - Rejects invalid subject `kind` (e.g. "organization" from real session transcript!) with explicit allowed values
+    await assert.rejects(
+      () =>
+        archiveTools.get('update_archive_overview')!.execute(
+          {
+            newSubjects: [
+              {
+                id: 'subj-lord',
+                name: '领主府',
+                kind: 'organization' as any,
+                knownFacts: '据店主说请人修旧渠。',
+              },
+            ],
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      /individual.*collective.*mystic.*construct/,
+    );
+
+    //    - Rejects modifying `protagonist`
+    await assert.rejects(
+      () =>
+        archiveTools.get('update_archive_overview')!.execute(
+          {
+            newSubjects: [
+              {
+                id: 'protagonist',
+                name: '乔伊',
+                kind: 'individual',
+                knownFacts: '试图覆盖主角',
+              },
+            ],
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      /protagonist/,
+    );
+
+    //    - Valid `update_archive_overview` registering `领主府` (auto-ID or explicit ID), transfer, setting change, title & continuation
+    const overviewOut = JSON.parse(
+      String(
+        await archiveTools.get('update_archive_overview')!.execute(
+          {
+            title: '坡道热汤与公会三问',
+            continuation: '乔伊站在卡兰冒险者公会柜台前尚未揭下委托，泰伦·奥克利刚提出分成、担责与定钱三问等待回答。',
+            newSubjects: [
+              {
+                name: '领主府',
+                kind: 'collective',
+                knownFacts: '卡兰镇领主府；据酒馆店主说法，前两日请外人来看旧渠但未在镇上用饭。',
+              },
+            ],
+            transfers: [{ fromSubjectId: 'subj-mystery', toCharacterId: 'char-taren' }],
+            changes: [
+              {
+                type: 'location',
+                id: 'scene-guild',
+                structure: '矮石阶下的木梁大厅，左手整面墙挂满新旧委托木牌，长条桌位于里侧。',
+                atmosphere: '高窗漏下斜光，空气里有旧纸与木头气味。',
+              },
+            ],
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      ),
+    );
+    assert.equal(overviewOut.ok, true);
+    assert.equal(overviewOut.newSubjects.length, 1);
+    const lordHallSubjectId: string = overviewOut.newSubjects[0].id;
+    assert.match(lordHallSubjectId, /^subj-/);
+
+    // Turn-stop safety net still catches 0 events before any EventLog is recorded
+    assert.match(h.archiveAgent.validateTurnStop(archiveLive as any) ?? '', /事件记录不能为空/);
+    assert.equal(h.archiveAgent.getDraftView('g-arch', chapter.id)?.ready, false);
+
+    // 3. Immediate per-call validation in `record_archive_event`:
+    //    - Out-of-range line numbers (`end > totalLines` and `start > end` and `start < 1`)
+    await assert.rejects(
+      () =>
+        archiveTools.get('record_archive_event')!.execute(
+          {
+            owners: ['protagonist'],
+            lines: [{ start: 1, end: totalLines + 5 }],
+            text: '越界行号事件。',
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(`1 <= start <= end <= ${totalLines}`),
+    );
+    await assert.rejects(
+      () =>
+        archiveTools.get('record_archive_event')!.execute(
+          {
+            owners: ['protagonist'],
+            lines: [{ start: 6, end: 3 }],
+            text: '起止颠倒事件。',
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      /超出有效范围/,
+    );
+
+    //    - Unknown owner ID immediately returns actionable list of valid IDs (including protagonist & staged subjects)
+    await assert.rejects(
+      () =>
+        archiveTools.get('record_archive_event')!.execute(
+          {
+            owners: ['subj-nonexistent'],
+            lines: [{ start: 1, end: 4 }],
+            text: '未知归属主体事件。',
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(`未知主体 ID：subj-nonexistent[\\s\\S]*protagonist（乔伊）[\\s\\S]*${lordHallSubjectId}（领主府）`),
+    );
+
+    // 4. Single-event-at-a-time recording (including concurrent batch calls in the same step!)
+    const [r1, r2, r3] = await Promise.all([
+      archiveTools.get('record_archive_event')!.execute(
+        {
+          owners: ['subj-innkeeper'],
+          participants: ['protagonist', lordHallSubjectId],
+          lines: [{ start: 1, end: 4 }],
+          text: '乔伊下楼喝热汤，店主谈起后山菜地被拱及领主府请外人修旧渠的传闻（均为店家说法）。',
+        } as any,
+        { agent: archiveLive } as any,
+      ),
+      archiveTools.get('record_archive_event')!.execute(
+        {
+          owners: ['protagonist'],
+          lines: [{ start: 5, end: 8 }],
+          text: '乔伊前往公会查看委托板上的后山菜地委托。',
+        } as any,
+        { agent: archiveLive } as any,
+      ),
+      archiveTools.get('record_archive_event')!.execute(
+        {
+          // Passing transferred `subj-mystery` automatically maps to `char-taren`
+          owners: ['subj-mystery'],
+          participants: ['protagonist'],
+          lines: [{ start: 9, end: totalLines }],
+          text: '泰伦·奥克利挪凳凑近自报姓名，向乔伊提出分成、担责与预支定钱三问。',
+        } as any,
+        { agent: archiveLive } as any,
+      ),
+    ]);
+
+    assert.equal(JSON.parse(String(r1)).event.eventId, 'evt-1');
+    assert.equal(JSON.parse(String(r2)).event.eventId, 'evt-2');
+    const evt3Parsed = JSON.parse(String(r3));
+    assert.equal(evt3Parsed.event.eventId, 'evt-3');
+    assert.deepEqual(evt3Parsed.event.owners, ['char-taren']);
+
+    // Turn-stop passes on the VERY FIRST check with zero rework!
+    assert.equal(h.archiveAgent.validateTurnStop(archiveLive as any), undefined);
+    const initialView = h.archiveAgent.getDraftView('g-arch', chapter.id);
+    assert.equal(initialView?.ready, true);
+    assert.equal(initialView?.draft?.events.length, 3);
+
+    // 5. Interactive conversational follow-up adjustments:
+    //    - Update `evt-2` in-place via `record_archive_event({ eventId: 'evt-2', ... })`
+    //    - Add a temporary `evt-4` and then delete it via `remove_archive_event({ eventId: 'evt-4' })`
+    const updatedEvt2 = JSON.parse(
+      String(
+        await archiveTools.get('record_archive_event')!.execute(
+          {
+            eventId: 'evt-2',
+            owners: ['protagonist'],
+            lines: [{ start: 6, end: 9 }],
+            text: '乔伊走入卡兰冒险者公会，端详委托板顶端的后山菜地委托。',
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      ),
+    );
+    assert.equal(updatedEvt2.action, 'updated');
+    assert.equal(updatedEvt2.eventCount, 3);
+
+    const addedEvt4 = JSON.parse(
+      String(
+        await archiveTools.get('record_archive_event')!.execute(
+          {
+            owners: ['protagonist'],
+            lines: [{ start: 1, end: 2 }],
+            text: '待删减的冗余细节。',
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      ),
+    );
+    assert.equal(addedEvt4.event.eventId, 'evt-4');
+
+    await assert.rejects(
+      () =>
+        archiveTools.get('remove_archive_event')!.execute(
+          { eventId: 'evt-99' } as any,
+          { agent: archiveLive } as any,
+        ),
+      /evt-1, evt-2, evt-3, evt-4/,
+    );
+
+    const removedOut = JSON.parse(
+      String(
+        await archiveTools.get('remove_archive_event')!.execute(
+          { eventId: 'evt-4' } as any,
+          { agent: archiveLive } as any,
+        ),
+      ),
+    );
+    assert.deepEqual(removedOut.remainingEventIds, ['evt-1', 'evt-2', 'evt-3']);
+
+    // Verify `ARCHIVE_DRAFT.md` on disk is clean Markdown and version advanced
+    const draftMd = fs.readFileSync(
+      path.join(h.workspace.chapterDraftDir('g-arch', chapter.id), 'ARCHIVE_DRAFT.md'),
+      'utf-8',
+    );
+    assert.match(draftMd, /# 坡道热汤与公会三问/);
+    assert.match(draftMd, /### \[evt-2\] owners: protagonist \| lines: 6:9/);
+    assert.doesNotMatch(draftMd, /evt-4/);
+
+    const finalView = h.archiveAgent.getDraftView('g-arch', chapter.id)!;
+    assert.equal(finalView.ready, true);
+    assert.notEqual(finalView.version, initialView!.version);
+
+    // 6. Publish archive cleanly with zero rework
+    const published = await h.archiveAgent.confirmArchive({
+      gameId: 'g-arch',
+      chapterId: chapter.id,
+      version: finalView.version,
+    });
+    assert.equal(published.status, 'archived');
+    assert.equal(published.title, '坡道热汤与公会三问');
+    assert.equal(published.events.length, 3);
+    assert.equal(published.events[1].text, '乔伊走入卡兰冒险者公会，端详委托板顶端的后山菜地委托。');
+    assert.equal(h.workspace.getSubject('g-arch', lordHallSubjectId).kind, 'collective');
+    assert.equal(h.workspace.hasSubject('g-arch', 'subj-mystery'), false);
+    assert.match(h.workspace.getSubject('g-arch', 'char-taren').heldItemsAndInfo ?? '', /野猪牙护身符/);
+    assert.match(h.workspace.getScene('g-arch', 'scene-guild').structure, /长条桌位于里侧/);
+
+    // 7. Episode (`单元剧`) archive session forbids `newSubjects` / `transfers` / `changes` immediately on tool call
+    const ep = h.workspace.createChapter('g-arch', {
+      kind: 'episode',
+      characterIds: ['char-taren'],
+      locationId: 'scene-guild',
+      opening: '公会角落闲聊。',
+    });
+    const { sessionId: epStoryId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g-arch',
+      chapterId: ep.id,
+    });
+    const epSession = h.agentsMap.get(epStoryId)!.session;
+    epSession.append('turn/start', { turn: 1 });
+    epSession.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '递给泰伦半块干粮。' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    epSession.append(
+      'assistant/message',
+      { turn: 1, message: { id: 'ep-a1', role: 'assistant', content: [{ type: 'text', text: '泰伦接过干粮道谢。' }] } },
+      { surfaceOp: 'append' },
+    );
+    epSession.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    const epOpened = await h.archiveAgent.openOrResumeArchiveSession({
+      gameId: 'g-arch',
+      chapterId: ep.id,
+      parentSessionId: epStoryId,
+    });
+    const epArchiveLive = h.agentsMap.get(epOpened.summarySessionId)!;
+
+    await assert.rejects(
+      () =>
+        archiveTools.get('record_archive_event')!.execute(
+          {
+            owners: ['protagonist'],
+            lines: [{ start: 1, end: 2 }],
+            text: '递干粮。',
+            newSubjects: [{ name: '路人', kind: 'individual', knownFacts: '不应允许' }],
+          } as any,
+          { agent: epArchiveLive } as any,
+        ),
+      /单元剧不能新增或修改主体/,
+    );
+    await assert.rejects(
+      () =>
+        archiveTools.get('update_archive_overview')!.execute(
+          {
+            continuation: '闲聊结束。',
+            newSubjects: [{ name: '路人', kind: 'individual', knownFacts: '不应允许' }],
+          } as any,
+          { agent: epArchiveLive } as any,
+        ),
+      /单元剧不能新增或修改主体/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

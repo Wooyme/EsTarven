@@ -40,6 +40,24 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
   const activeFailures = (dashboard?.feedbackFailures ?? []).filter(
     (f) => !dismissedFailures.has(f.feedbackEventId),
   );
+  const showSummaryDock = !isCoCreationSession && isSummarySession && Boolean(chapter);
+  const showPlayingDock =
+    !isCoCreationSession && !isSummarySession && Boolean(chapter && chapter.status === 'playing');
+  const showArchivedMainlineDock =
+    !isCoCreationSession &&
+    !isSummarySession &&
+    Boolean(chapter && chapter.status === 'archived' && chapter.kind === 'mainline');
+  const hasVisibleDock =
+    Boolean(toastError) ||
+    activeFailures.length > 0 ||
+    isCoCreationSession ||
+    showSummaryDock ||
+    showPlayingDock ||
+    showArchivedMainlineDock;
+
+  if (!hasVisibleDock) {
+    return null;
+  }
 
   const runAction = async (fn: () => Promise<void>) => {
     if (busy) return;
@@ -55,7 +73,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+    <div className="tarven-dock-container">
       {toastError && (
         <div className="tv-dock-banner-error" role="alert">
           <span>{toastError}</span>
@@ -79,7 +97,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
       ))}
 
       {isCoCreationSession && (
-        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
           <span>
             《{game.title}》 · 共创引导会话
           </span>
@@ -104,8 +122,8 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
         </div>
       )}
 
-      {!isCoCreationSession && isSummarySession && chapter && (
-        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+      {showSummaryDock && chapter && (
+        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
           <span>《{chapter.title}》 · 章节整理确认</span>
           <div className="tv-chip-row">
             <Button
@@ -148,8 +166,8 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
         </div>
       )}
 
-      {!isCoCreationSession && !isSummarySession && chapter && chapter.status === 'playing' && (
-        <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
+      {showPlayingDock && chapter && (
+        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
           <span>
             《{chapter.title}》 · 第 {Math.max(1, (dashboard?.checkpoints ?? []).length)} 幕
           </span>
@@ -177,40 +195,36 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
         </div>
       )}
 
-      {!isCoCreationSession &&
-        !isSummarySession &&
-        chapter &&
-        chapter.status === 'archived' &&
-        chapter.kind === 'mainline' && (() => {
-          const nextMainline = (dashboard?.chapters ?? []).find(
-            (c) => c.kind === 'mainline' && c.number > chapter.number,
-          );
-          return (
-            <div className="tv-dock-bar" data-testid="tarven-quiet-dock">
-              <span>《{chapter.title}》 · 已归档</span>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={busy}
-                onClick={() =>
-                  void runAction(async () => {
-                    if (nextMainline?.sessionId) {
-                      controller.openSessionInMain(nextMainline.sessionId);
-                      await controller.refreshSessionState(nextMainline.sessionId);
-                      return;
-                    }
-                    await controller.launchOrEnterNextMainlineChapter(
-                      game.gameId,
-                      game.workspaceId,
-                    );
-                  })
-                }
-              >
-                {nextMainline ? '进入下一个主线章节' : '开启新主线章节'}
-              </Button>
-            </div>
-          );
-        })()}
+      {showArchivedMainlineDock && chapter && (() => {
+        const nextMainline = (dashboard?.chapters ?? []).find(
+          (c) => c.kind === 'mainline' && c.number > chapter.number,
+        );
+        return (
+          <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
+            <span>《{chapter.title}》 · 已归档</span>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runAction(async () => {
+                  if (nextMainline?.sessionId) {
+                    controller.openSessionInMain(nextMainline.sessionId);
+                    await controller.refreshSessionState(nextMainline.sessionId);
+                    return;
+                  }
+                  await controller.launchOrEnterNextMainlineChapter(
+                    game.gameId,
+                    game.workspaceId,
+                  );
+                })
+              }
+            >
+              {nextMainline ? '进入下一个主线章节' : '开启新主线章节'}
+            </Button>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -167,30 +167,55 @@ export const TARVEN_STYLES_CSS = `
   resize: vertical;
 }
 
+.tarven-dock-container {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dsh-composer-stack-gap, 6px);
+  width: 100%;
+  padding: 0 var(--dsh-composer-side-clearance, 16px);
+}
+
+.tarven-dock,
 .tv-dock-bar {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 36px;
-  padding: 4px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.2));
-  background: var(--dsw-alias-bg-surface, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width, 952px);
+  min-height: 38px;
+  margin: 0 auto;
+  padding: 5px 14px;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+  border-radius: var(--dsw-radius-lg, 16px);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.06)));
+  box-shadow: var(--dsw-elevation-panel, inset 0 0 0 0.5px rgba(128, 128, 128, 0.2));
+  font-size: 13px;
+  line-height: 20px;
   color: var(--dsw-alias-label-secondary, inherit);
 }
 
 .tv-dock-banner-error {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--dsw-alias-status-error, #ef4444);
-  color: var(--dsw-alias-status-error, #ef4444);
+  border-radius: var(--dsw-radius-md, 12px);
+  border: 1px solid var(--dsw-alias-state-error-primary, var(--dsw-alias-status-error, #ef4444));
+  color: var(--dsw-alias-state-error-primary, var(--dsw-alias-status-error, #ef4444));
   font-size: 12px;
+}
+
+.tarven-dock-container > .tv-dock-banner-error {
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width, 952px);
+  margin: 0 auto;
 }
 
 .tv-event-card {
@@ -227,15 +252,77 @@ export const TARVEN_STYLES_CSS = `
   background: var(--dsw-alias-accent-bg, rgba(59, 130, 246, 0.15));
 }
 
-.tv-consultation-card,
-.tv-consultation-composer {
+.tv-consultation-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--dsw-alias-border-default, rgba(128, 128, 128, 0.28));
-  background: var(--dsw-alias-bg-surface, rgba(128, 128, 128, 0.06));
+  border-radius: var(--dsw-radius-md, 12px);
+  border: 1px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-default, rgba(128, 128, 128, 0.28)));
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-surface, rgba(128, 128, 128, 0.06)));
+}
+
+.tv-consultation-composer {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px));
+  max-width: var(--dsh-composer-card-max-width, 952px);
+  margin: 0 auto 8px;
+  padding: 14px 16px;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+  border-radius: var(--dsw-radius-xl, 20px);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.06)));
+  box-shadow: var(--dsw-elevation-panel, inset 0 0 0 0.5px rgba(128, 128, 128, 0.28));
+}
+
+.tv-consultation-generating-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08));
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.tv-consultation-generating-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-business-primary, #4176e6);
+  animation: tv-pulse-dot 1s ease-in-out infinite alternate;
+}
+
+@keyframes tv-pulse-dot {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.tv-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
+
+.tv-consultation-actions button:disabled,
+.tv-approval-btn:disabled {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
+  filter: grayscale(1);
+  color: var(--dsw-alias-label-tertiary, rgba(128, 128, 128, 0.7)) !important;
+  background: var(--dsw-alias-button-primary-dimmed, rgba(128, 128, 128, 0.14)) !important;
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22)) !important;
 }
 
 .tv-md-body {

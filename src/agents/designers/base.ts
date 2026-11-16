@@ -137,7 +137,7 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
           const savedRow = doc.frontmatter.row as ConsultationReviewRow | undefined;
           if (savedRow && savedRow.id) {
             const interrupted: ConsultationReviewRow =
-              savedRow.status === 'pending'
+              savedRow.status === 'pending' || savedRow.status === 'generating'
                 ? { ...savedRow, status: 'failed', error: '服务已重启，先前未完成的构思确认已中断' }
                 : savedRow;
             this.entries.set(interrupted.id, {
@@ -268,7 +268,7 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
       callId: task.callId,
       tool: task.kind,
       version: 1,
-      status: 'pending',
+      status: 'generating',
       output: null,
       history: [],
     };
@@ -280,9 +280,14 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
       signal: combinedSignal,
     };
     this.entries.set(reviewId, entry);
+    this.persistReviewSnapshot(entry);
 
     const onAbort = () => {
-      if (entry.row.status === 'pending' || entry.row.status === 'failed') {
+      if (
+        entry.row.status === 'generating' ||
+        entry.row.status === 'pending' ||
+        entry.row.status === 'failed'
+      ) {
         entry.row.status = 'failed';
         entry.row.error = '调用已取消';
         fs.rmSync(this.runtime().workspace.stagingDir(task.gameId, reviewId), { recursive: true, force: true });
@@ -303,6 +308,10 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
     const ws = this.runtime().workspace;
     const proposalPath = path.join(ws.stagingDir(entry.row.gameId, entry.row.id), 'PROPOSAL.md');
     fs.rmSync(proposalPath, { force: true });
+    entry.row.status = 'generating';
+    entry.row.output = null;
+    delete entry.row.error;
+    this.persistReviewSnapshot(entry);
 
     try {
       if (entry.task.kind === 'design_character') {
@@ -354,6 +363,9 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
     const entry = this.entries.get(input.id);
     if (!entry || entry.row.sessionId !== input.dshSessionId) {
       throw new Error('未找到对应的构思确认记录');
+    }
+    if (entry.row.status === 'generating') {
+      throw new Error('正在生成候选设定，请稍候再操作');
     }
     if (entry.row.version !== input.version) {
       throw new Error('提案版本已更新，请查看最新内容后操作');
@@ -473,9 +485,16 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
       });
     }
     entry.row.preference = prefText || undefined;
-
+    entry.row.version += 1;
+    entry.row.status = 'generating';
+    entry.row.output = null;
+    delete entry.row.error;
     if (prefText) {
       entry.row.processingPreference = true;
+    }
+    this.persistReviewSnapshot(entry);
+
+    if (prefText) {
       const domain = entry.task.kind === 'design_character' ? 'character' : 'scene';
       const fb = ws.recordFeedback({
         gameId: entry.row.gameId,
@@ -494,12 +513,17 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
           parentSessionId: input.dshSessionId,
           signal: entry.signal,
         });
-      } finally {
+      } catch (error) {
         entry.row.processingPreference = false;
+        entry.row.status = 'failed';
+        entry.row.output = null;
+        entry.row.error = (error as Error).message;
+        this.persistReviewSnapshot(entry);
+        return structuredClone(entry.row);
       }
+      entry.row.processingPreference = false;
     }
 
-    entry.row.version += 1;
     if (entry.task.kind === 'consult_scene') {
       entry.task.expectedSceneRevision = ws.sceneRevision(entry.row.gameId);
     }

@@ -231,7 +231,7 @@ export interface SceneProposalPublic {
 }
 
 export type ConsultationToolName = 'design_character' | 'consult_scene';
-export type ConsultationStatus = 'pending' | 'accepted' | 'rejected' | 'failed';
+export type ConsultationStatus = 'generating' | 'pending' | 'accepted' | 'rejected' | 'failed';
 
 export interface ConsultationHistoryItem {
   version: number;

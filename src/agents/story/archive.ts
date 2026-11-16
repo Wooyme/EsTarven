@@ -5,55 +5,125 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import type { ChapterRecord, SummaryDraftView } from '../../ui/remote.ts';
+import {
+  SUBJECT_KINDS,
+  type ArchiveEventTransfer,
+  type ArchiveSettingChange,
+  type ChapterRecord,
+  type EventLogRecord,
+  type SourceRange,
+  type SubjectKind,
+  type SubjectRecord,
+  type SummaryDraftView,
+} from '../../ui/remote.ts';
 import {
   TarvenAgent,
   resolveModelRoute,
   type AgentRunTarget,
   type TarvenHostRuntime,
 } from '../base.ts';
+import type { ArchiveDraftState } from '../workspace.ts';
 import { extractChapterTranscript } from './story.ts';
 
-const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的章节对话整理为结构化事件记录草稿，并与玩家沟通微调，直至玩家在界面点击「确认归档」。
+const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting'] as const;
 
-整理与持久化规则：
-1. 必须先完整阅读原文：调用 \`read_chapter_source\` 从第 1 行起分页读取本章全部有效对话，获取准确的 \`sourceId\`、总行数 \`lineCount\`、现有主体目录与档案目录。
-2. 在当前工作目录（\`draft/\`）直接使用 write / edit 工具维护 \`ARCHIVE_DRAFT.md\`：
-   \`\`\`markdown
-   ---
-   sourceId: "<read_chapter_source 返回的 sourceId>"
-   subjects: []
-   eventTransfers: []
-   ---
+const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的章节对话整理为结构化归档草稿，并与玩家沟通微调，直至玩家在界面点击「确认归档」。
 
-   # 章节归档草稿
+整理流程与工具规范：
+1. 完整阅读原文：首先调用 \`read_chapter_source\`（从 \`offset: 1\` 开始；若返回的 \`next\` 不为空则继续按页读取，直至读完本章全部有效对话），获取总行数 \`lineCount\`、章节类型 \`kind\` 以及当前已有主体与档案目录。
+2. 登记概览与变更（调用 \`update_archive_overview\`）：
+   - 主线章节（\`kind: "mainline"\`）若正文中出现了尚未登记的人物、店铺、家庭、组织、造物或自然事物等，可通过 \`newSubjects\` 平实登记简单记录（\`kind\` 仅限 \`individual\` / \`collective\` / \`mystic\` / \`construct\`；严禁向宏大叙事夸大，且不得修改玩家角色 \`protagonist\`）。
+   - 主线章节若正文明确揭示某个已有简单记录其实就是某位已有完整人物，可在 \`transfers\` 中提交归并关系；若有已确立的设定细节更新，可在 \`changes\` 中提交。
+   - 若本章为单元剧（\`kind: "episode"\`），不得提交 \`newSubjects\`、\`transfers\` 或 \`changes\`。
+   - 必填 \`continuation\`（接续状态），也可按需填写贴合本章实际内容的章节标题 \`title\`。
+3. 逐条登记事件（每次调用 \`record_archive_event\` 登记一条事件）：
+   - 按时间顺序逐条调用 \`record_archive_event\`，系统会自动拼装持久化草稿并即时校验行号与主体归属。
+   - \`lines\` 填写从 1 开始、双端包含的真实原文行号范围（如 \`[{"start": 1, "end": 12}]\`），严禁超出 \`lineCount\`。
+   - \`owners\` 填写主导或承受该事迹的主体编号（可多人共享），可选填写 \`participants\`；对话中的传闻、猜测须写明是发言者的说法并归在该发言者名下，不得写成已证实的客观事实。
+4. 对话微调：
+   - 若玩家要求修改某条事件，调用 \`record_archive_event\` 并传入原 \`eventId\`（如 \`evt-2\`）直接覆盖更新；若要求删除某条事件，调用 \`remove_archive_event\`；若要求修改接续状态、标题或主体/设定变更，调用 \`update_archive_overview\`。
+5. 严禁长线规划：\`continuation\`（接续状态）只记录本章结束时在场人物的当下位置与即时处境，绝不编写下一章大纲、伏笔或未来剧情预测。
+6. 面向玩家的回复规范：完成整理或修改后，用自然清晰的语言向玩家展示本章标题、事件摘要、新增或更新记录与接续状态，等待玩家提出修改意见或点击「确认归档」。回复中请使用人物与场所的自然名称，严禁暴露内部文件名、哈希值、内部编号（如 \`subj-...\`、\`char-...\`）或工具参数名。`;
 
-   ## 事件记录
+const NEW_SUBJECT_ITEM_SCHEMA = {
+  type: 'object' as const,
+  additionalProperties: false,
+  properties: {
+    id: {
+      type: 'string' as const,
+      description: '主体编号（可选；留空自动分配 subj-xxxx，更新已有非玩家主体时填原编号）',
+    },
+    name: {
+      type: 'string' as const,
+      description: '主体名称',
+      required: true as const,
+    },
+    kind: {
+      type: 'string' as const,
+      enum: SUBJECT_KINDS,
+      description: '主体类别：individual（个人/生物）、collective（店铺/家庭/公会/领主府/组织等群体）、mystic（自然/神明/神秘力量）、construct（智慧造物）',
+      required: true as const,
+    },
+    knownFacts: {
+      type: 'string' as const,
+      description: '正文中已出现的平实已知信息（传闻须注明说法来源）',
+      required: true as const,
+    },
+    heldItemsAndInfo: {
+      type: 'string' as const,
+      description: '相关线索与随身物品（可选）',
+    },
+  },
+};
 
-   ### [evt-1] owners: protagonist | lines: 1:12
+interface NewSubjectInput {
+  id?: string;
+  name: string;
+  kind: SubjectKind;
+  knownFacts: string;
+  heldItemsAndInfo?: string;
+}
 
-   简明客观地记录已发生的事件正文。
+function sanitizeDraftProse(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^#{1,3}\s+/, ''))
+    .join('\n')
+    .trim();
+}
 
-   ## 接续状态
+function assertValidCustomId(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\0[\]|:\r\n]/.test(trimmed)) {
+    throw new Error(`非法${label}：${raw}`);
+  }
+  return trimmed;
+}
 
-   简短记录本章结束时在场人物的当下位置与即时处境。
-   \`\`\`
-3. 事件与记录规范：
-   - 每条事件标题格式为 \`### [<唯一事件编号>] owners: <主体ID列表> | participants: <可选参与主体ID列表> | lines: <start:end, ...>\`（无额外参与者时可省略 \`participants\` 段）。
-   - \`lines\` 填写从 1 开始、双端包含的真实原文行号范围（如 \`1:16, 22:30\`），严禁超出 \`lineCount\`。
-   - \`owners\` 填写该事迹的主导或承受记录 ID（可多人共享）；对话中的传闻、猜测须写明是发言者的说法并归在该发言者名下，不得写成已证实的客观事实。
-   - 主线章节如在正文中出现尚未登记的人物、店铺、家庭、组织或自然事物等，可在 frontmatter 的 \`subjects\` 数组中平实登记简单记录（\`{"id":"subj-...","name":"...","kind":"individual","knownFacts":"..."}\`，严禁向宏大叙事夸大，且不得修改 \`protagonist\`）。
-   - 主线章节若正文明确揭示某个已有简单记录其实就是某位已有完整人物档案（\`char-...\`），可在 \`eventTransfers\` 中填写 \`{"fromSubjectId":"...","toCharacterId":"..."}\`。
-   - 主线章节若有已确立的设定细节更新，可在 \`draft/changes/\` 下编写变更 Markdown 文件（frontmatter 含 \`type\` 与 \`id\`；场所变更含 \`## 空间结构\` 与 \`## 氛围与细节\`，其他含 \`## 设定内容\`）。
-   - 若本章 \`kind\` 为 \`episode\`（单元剧）：\`subjects\` 必须为空数组 \`[]\`，\`eventTransfers\` 必须为空数组 \`[]\`，且不得创建 \`changes/\` 文件。
-4. 严禁长线规划：\`## 接续状态\` 只记录本章收尾时的即时状态，绝不编写下一章大纲、伏笔或未来剧情预测。
-5. 写入或修改 \`ARCHIVE_DRAFT.md\` 后，向玩家清晰展示本次整理的事件、记录变更与接续状态摘要，等待玩家提出修改意见或点击「确认归档」。`;
+function nextAutoEventId(existingEvents: readonly EventLogRecord[]): string {
+  const taken = new Set(existingEvents.map((e) => e.id));
+  let maxNum = 0;
+  for (const evt of existingEvents) {
+    const m = /^evt-(\d+)$/.exec(evt.id);
+    if (m) {
+      maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
+    }
+  }
+  let candidateNum = Math.max(1, maxNum + 1);
+  while (taken.has(`evt-${candidateNum}`)) {
+    candidateNum += 1;
+  }
+  return `evt-${candidateNum}`;
+}
 
 export class ArchiveAgent extends TarvenAgent {
   readonly role = 'archive' as const;
   readonly presetId = 'tarven-archive' as const;
-  readonly useBuiltinWorkspaceTools = true;
-  readonly sandboxMode = 'workspace-write' as const;
+  readonly useBuiltinWorkspaceTools = false;
+  readonly sandboxMode = 'read-only' as const;
+
+  private readonly draftLocks = new Map<string, Promise<void>>();
 
   constructor(runtime: () => TarvenHostRuntime) {
     super(runtime);
@@ -71,14 +141,157 @@ export class ArchiveAgent extends TarvenAgent {
   }
 
   override extraTools(_ctx: Context): ToolDefinition[] {
-    return [this.createReadChapterSourceTool()];
+    return [
+      this.createReadChapterSourceTool(),
+      this.createUpdateArchiveOverviewTool(),
+      this.createRecordArchiveEventTool(),
+      this.createRemoveArchiveEventTool(),
+    ];
+  }
+
+  private async withDraftLock<T>(gameId: string, chapterId: string, fn: () => Promise<T> | T): Promise<T> {
+    const key = `${gameId}:${chapterId}`;
+    const prev = this.draftLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => current);
+    this.draftLocks.set(key, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.draftLocks.get(key) === chained) {
+        this.draftLocks.delete(key);
+      }
+    }
+  }
+
+  private resolveActiveArchiveSession(exec: any): {
+    host: TarvenHostRuntime;
+    gameId: string;
+    chapter: ChapterRecord;
+    source: ReturnType<TarvenHostRuntime['workspace']['readChapterSource']>;
+  } {
+    const host = this.runtime();
+    const sessionId: string | undefined = exec?.agent?.session?.id ?? exec?.agent?.id;
+    if (!sessionId) {
+      throw new Error('缺少当前整理会话标识');
+    }
+    const binding = host.resolveSession(sessionId);
+    if (!binding.chapterId) {
+      throw new Error('当前会话未绑定章节');
+    }
+    const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
+    if (chapter.summarySessionId !== sessionId || chapter.status === 'archived') {
+      throw new Error('当前章节整理会话已失效或章节已归档');
+    }
+    const source = host.workspace.readChapterSource(binding.gameId, chapter.id);
+    return { host, gameId: binding.gameId, chapter, source };
+  }
+
+  private loadOrInitDraft(
+    host: TarvenHostRuntime,
+    gameId: string,
+    chapterId: string,
+    sourceId: string,
+  ): ArchiveDraftState {
+    const existing = host.workspace.readArchiveDraftState(gameId, chapterId);
+    if (existing) return existing;
+    return {
+      sourceId,
+      continuation: '',
+      events: [],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+    };
+  }
+
+  private normalizeSubjectEntry(
+    input: NewSubjectInput,
+    existingStaged: readonly SubjectRecord[],
+    usedIds: Set<string>,
+  ): SubjectRecord {
+    const name = String(input.name ?? '').trim();
+    if (!name) {
+      throw new Error('新增或更新的主体必须提供非空 name');
+    }
+    const kind = String(input.kind ?? '').trim() as SubjectKind;
+    if (!(SUBJECT_KINDS as readonly string[]).includes(kind)) {
+      throw new Error(
+        `主体「${name}」的 kind (${kind || '空'}) 无效，必须为 ${SUBJECT_KINDS.join(' / ')} 之一`,
+      );
+    }
+    const knownFacts = sanitizeDraftProse(String(input.knownFacts ?? ''));
+    if (!knownFacts) {
+      throw new Error(`主体「${name}」必须提供非空 knownFacts`);
+    }
+    const heldItemsAndInfo =
+      typeof input.heldItemsAndInfo === 'string' ? sanitizeDraftProse(input.heldItemsAndInfo) : '';
+
+    let id = typeof input.id === 'string' ? input.id.trim() : '';
+    if (id) {
+      id = assertValidCustomId(id, '主体 ID');
+      if (id === 'protagonist') {
+        throw new Error('章节整理不能修改玩家自身角色资料 (protagonist)');
+      }
+      if (usedIds.has(id)) {
+        throw new Error(`同一草稿中重复声明了主体 ID：${id}`);
+      }
+    } else {
+      const matched = existingStaged.find((s) => s.name === name && !usedIds.has(s.id));
+      id = matched?.id ?? `subj-${crypto.randomUUID().slice(0, 8)}`;
+      while (usedIds.has(id)) {
+        id = `subj-${crypto.randomUUID().slice(0, 8)}`;
+      }
+    }
+    usedIds.add(id);
+
+    return {
+      id,
+      name,
+      kind,
+      knownFacts,
+      ...(heldItemsAndInfo ? { heldItemsAndInfo } : {}),
+    };
+  }
+
+  private buildEffectiveSubjectCatalog(
+    host: TarvenHostRuntime,
+    gameId: string,
+    draft: ArchiveDraftState,
+  ): {
+    byId: Map<string, { id: string; name: string; kind: SubjectKind }>;
+    transferMap: Map<string, string>;
+  } {
+    const byId = new Map<string, { id: string; name: string; kind: SubjectKind }>();
+    for (const s of host.workspace.listSubjects(gameId)) {
+      byId.set(s.id, { id: s.id, name: s.name, kind: s.kind });
+    }
+    for (const s of draft.subjects) {
+      byId.set(s.id, { id: s.id, name: s.name, kind: s.kind });
+    }
+    const transferMap = new Map<string, string>();
+    for (const t of draft.eventTransfers) {
+      transferMap.set(t.fromSubjectId, t.toCharacterId);
+      byId.delete(t.fromSubjectId);
+    }
+    return { byId, transferMap };
+  }
+
+  private formatAvailableSubjects(byId: ReadonlyMap<string, { id: string; name: string }>): string {
+    if (byId.size === 0) return '（无）';
+    return [...byId.values()].map((s) => `${s.id}（${s.name}）`).join(', ');
   }
 
   private createReadChapterSourceTool(): ToolDefinition {
-    const getRuntime = this.runtime;
+    const self = this;
     return defineTool({
       name: 'read_chapter_source',
-      description: '分页读取当前待整理章节的有效对话原文（每次最多 200 行，行号从 1 开始）及现有主体与档案目录。',
+      description: '分页读取当前待整理章节的有效对话原文（每次最多 200 行，行号从 1 开始）、现有主体与档案目录，以及当前草稿状态。',
       parameters: {
         offset: {
           type: 'number',
@@ -90,39 +303,578 @@ export class ArchiveAgent extends TarvenAgent {
         render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
       },
       async execute(args: { offset?: number }, exec: any) {
-        const host = getRuntime();
-        const sessionId: string | undefined = exec?.agent?.session?.id ?? exec?.agent?.id;
-        if (!sessionId) {
-          throw new Error('缺少当前整理会话标识');
-        }
-        const binding = host.resolveSession(sessionId);
-        if (!binding.chapterId) {
-          throw new Error('当前会话未绑定章节');
-        }
-        const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
-        if (chapter.summarySessionId !== sessionId || chapter.status === 'archived') {
-          throw new Error('当前章节整理会话已失效或章节已归档');
-        }
-        const source = host.workspace.readChapterSource(binding.gameId, chapter.id);
+        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
         const start = Math.max(1, Math.floor(args.offset ?? 1));
         const allLines = source.text.split('\n');
         const lines = allLines.slice(start - 1, start + 199).map((text, idx) => ({
           line: start + idx,
           text,
         }));
+        const currentDraft = host.workspace.readArchiveDraftState(gameId, chapter.id);
         return JSON.stringify({
           chapterId: chapter.id,
           kind: chapter.kind,
+          title: currentDraft?.title ?? chapter.title,
           sourceId: source.id,
           lineCount: source.lineCount,
-          subjects: host.workspace.listSubjects(binding.gameId),
-          cards: host.workspace.listEntityCards(binding.gameId).map((c) => ({
+          subjects: host.workspace.listSubjects(gameId),
+          cards: host.workspace.listEntityCards(gameId).map((c) => ({
             id: c.id,
             type: c.type,
             name: c.name,
           })),
+          draft: currentDraft
+            ? {
+                ...(currentDraft.title ? { title: currentDraft.title } : {}),
+                continuation: currentDraft.continuation,
+                events: currentDraft.events.map((e) => ({
+                  eventId: e.id,
+                  owners: e.ownerIds,
+                  ...(e.participantIds ? { participants: e.participantIds } : {}),
+                  lines: e.sourceRanges.map((r) => ({ start: r.startLine, end: r.endLine })),
+                  text: e.text,
+                })),
+                newSubjects: currentDraft.subjects,
+                transfers: currentDraft.eventTransfers,
+                changesCount: currentDraft.changes.length,
+              }
+            : null,
           lines,
           next: start + 200 <= source.lineCount ? start + 200 : null,
+        });
+      },
+    });
+  }
+
+  private createUpdateArchiveOverviewTool(): ToolDefinition {
+    const self = this;
+    return defineTool({
+      name: 'update_archive_overview',
+      description:
+        '设置或更新章节归档草稿的概览信息（接续状态 continuation、可选章节标题 title，以及主线章节可选的新增/更新简单主体 newSubjects、主体归并 transfers、设定变更 changes），由系统自动生成规范的草稿文件。未传入的可选字段保持原草稿内容不变。',
+      isConcurrencySafe: () => false,
+      parameters: {
+        title: {
+          type: 'string',
+          description: '章节标题（可选；留空沿用原章节标题）',
+        },
+        continuation: {
+          type: 'string',
+          description: '接续状态：简短记录本章结束时在场人物的当下位置与即时处境（严禁编写下一章大纲或伏笔）',
+        },
+        newSubjects: {
+          type: 'array',
+          description: '主线章节新增或更新的简单主体列表（可选；传入时替换草稿中的新增主体列表，单元剧禁止使用）',
+          items: NEW_SUBJECT_ITEM_SCHEMA,
+        },
+        transfers: {
+          type: 'array',
+          description: '主线章节将已有简单主体事迹归并至已有完整人物的映射列表（可选；单元剧禁止使用）',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              fromSubjectId: {
+                type: 'string',
+                description: '待归并的已有简单主体编号（subj-...）',
+                required: true,
+              },
+              toCharacterId: {
+                type: 'string',
+                description: '目标完整人物编号（char-...）',
+                required: true,
+              },
+            },
+          },
+        },
+        changes: {
+          type: 'array',
+          description: '主线章节已确立的设定细节更新列表（可选；单元剧禁止使用）',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              type: {
+                type: 'string',
+                enum: SETTING_CHANGE_TYPES,
+                description: '变更类型：world（世界总览，id 固定为 world）、character（已有人物档案）、location（已有场所档案）、world_setting（世界设定条目）',
+                required: true,
+              },
+              id: {
+                type: 'string',
+                description: '目标设定编号（world 填 "world"，character/location 填已有档案编号，world_setting 填设定编号）',
+                required: true,
+              },
+              title: {
+                type: 'string',
+                description: '设定标题（world_setting 适用）',
+              },
+              ownerIds: {
+                type: 'array',
+                description: '关联主体编号列表（world_setting 新增时必填）',
+                items: { type: 'string' },
+              },
+              content: {
+                type: 'string',
+                description: '更新后的完整 Markdown 正文（world / character / world_setting 必填）',
+              },
+              structure: {
+                type: 'string',
+                description: '更新后的空间结构内容（location 必填）',
+              },
+              atmosphere: {
+                type: 'string',
+                description: '更新后的氛围与细节内容（location 必填）',
+              },
+            },
+          },
+        },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+      },
+      async execute(args, exec: any) {
+        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
+        return self.withDraftLock(gameId, chapter.id, () => {
+          if (
+            args.title === undefined &&
+            args.continuation === undefined &&
+            args.newSubjects === undefined &&
+            args.transfers === undefined &&
+            args.changes === undefined
+          ) {
+            throw new Error('请至少提供 title、continuation、newSubjects、transfers 或 changes 中的一项');
+          }
+
+          const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
+
+          if (
+            chapter.kind === 'episode' &&
+            ((args.newSubjects && args.newSubjects.length > 0) ||
+              (args.transfers && args.transfers.length > 0) ||
+              (args.changes && args.changes.length > 0))
+          ) {
+            throw new Error('单元剧不能新增或修改主体、转移事迹或发布设定变更');
+          }
+
+          if (args.title !== undefined) {
+            const trimmedTitle = sanitizeDraftProse(args.title).replace(/\n+/g, ' ').trim();
+            if (trimmedTitle) {
+              draft.title = trimmedTitle;
+            } else {
+              delete draft.title;
+            }
+          }
+
+          if (args.continuation !== undefined) {
+            const cleaned = sanitizeDraftProse(args.continuation);
+            if (!cleaned) {
+              throw new Error('continuation（接续状态）不能为空，请简短记录本章收尾时的即时处境');
+            }
+            draft.continuation = cleaned;
+          }
+
+          if (args.newSubjects !== undefined) {
+            const usedIds = new Set<string>();
+            draft.subjects = args.newSubjects.map((item) =>
+              self.normalizeSubjectEntry(item, draft.subjects, usedIds),
+            );
+          }
+
+          if (args.transfers !== undefined) {
+            const worldSubjects = host.workspace.listSubjects(gameId);
+            const simpleSubjects = worldSubjects.filter(
+              (s) => s.id !== 'protagonist' && !host.workspace.hasCharacter(gameId, s.id),
+            );
+            const fullChars = host.workspace
+              .listEntityCards(gameId)
+              .filter((c) => c.type === 'character');
+            const seenFrom = new Set<string>();
+            const nextTransfers: ArchiveEventTransfer[] = [];
+
+            for (const item of args.transfers) {
+              const fromSubjectId = String(item.fromSubjectId ?? '').trim();
+              const toCharacterId = String(item.toCharacterId ?? '').trim();
+              if (!fromSubjectId || !toCharacterId || fromSubjectId === toCharacterId) {
+                throw new Error('transfers 每项必须提供不同的 fromSubjectId 与 toCharacterId');
+              }
+              if (seenFrom.has(fromSubjectId)) {
+                throw new Error(`重复的主体归并来源：${fromSubjectId}`);
+              }
+              seenFrom.add(fromSubjectId);
+              if (
+                fromSubjectId === 'protagonist' ||
+                !host.workspace.hasSubject(gameId, fromSubjectId) ||
+                host.workspace.hasCharacter(gameId, fromSubjectId)
+              ) {
+                const simpleHint = simpleSubjects.length
+                  ? simpleSubjects.map((s) => `${s.id}（${s.name}）`).join(', ')
+                  : '（当前无已有简单主体）';
+                throw new Error(
+                  `归并来源必须是已有简单主体（收到 "${fromSubjectId}"）。可选简单主体：${simpleHint}`,
+                );
+              }
+              if (!host.workspace.hasCharacter(gameId, toCharacterId)) {
+                const charHint = fullChars.length
+                  ? fullChars.map((c) => `${c.id}（${c.name}）`).join(', ')
+                  : '（当前无已有完整人物）';
+                throw new Error(
+                  `归并目标必须是已有完整人物（收到 "${toCharacterId}"）。可选完整人物：${charHint}`,
+                );
+              }
+              nextTransfers.push({ fromSubjectId, toCharacterId });
+            }
+
+            draft.eventTransfers = nextTransfers;
+            if (nextTransfers.length > 0 && draft.events.length > 0) {
+              const map = new Map(nextTransfers.map((t) => [t.fromSubjectId, t.toCharacterId]));
+              draft.events = draft.events.map((evt) => {
+                const nextOwners = [...new Set(evt.ownerIds.map((id) => map.get(id) ?? id))];
+                const nextParticipants = evt.participantIds
+                  ? [
+                      ...new Set(
+                        evt.participantIds
+                          .map((id) => map.get(id) ?? id)
+                          .filter((id) => !nextOwners.includes(id)),
+                      ),
+                    ]
+                  : undefined;
+                return {
+                  ...evt,
+                  ownerIds: nextOwners,
+                  ...(nextParticipants && nextParticipants.length > 0
+                    ? { participantIds: nextParticipants }
+                    : {}),
+                };
+              });
+            }
+          }
+
+          const { byId: effectiveSubjects } = self.buildEffectiveSubjectCatalog(host, gameId, draft);
+
+          if (args.changes !== undefined) {
+            const nextChanges: ArchiveSettingChange[] = [];
+            for (const item of args.changes) {
+              const type = item.type;
+              const id = assertValidCustomId(String(item.id ?? ''), '设定 ID');
+              if (type === 'location') {
+                if (!fs.existsSync(path.join(host.workspace.scenesDir(gameId), `${id}.md`))) {
+                  throw new Error(`待更新的场景不存在：${id}`);
+                }
+                const structure = sanitizeDraftProse(String(item.structure ?? ''));
+                const atmosphere = sanitizeDraftProse(String(item.atmosphere ?? ''));
+                if (!structure || !atmosphere) {
+                  throw new Error(`场景设定变更 ${id} 必须同时提供非空的 structure 与 atmosphere`);
+                }
+                nextChanges.push({ type, id, structure, atmosphere });
+              } else {
+                const content = String(item.content ?? '').trim();
+                if (!content) {
+                  throw new Error(`设定变更 ${id} 的 content 不能为空`);
+                }
+                if (type === 'world' && id !== 'world') {
+                  throw new Error('世界总览变更（type="world"）的 id 必须固定为 "world"');
+                }
+                if (type === 'character' && !host.workspace.hasCharacter(gameId, id)) {
+                  throw new Error(`待更新的人物档案不存在：${id}`);
+                }
+                const ownerIds = item.ownerIds
+                  ? [...new Set(item.ownerIds.map((o) => o.trim()).filter(Boolean))]
+                  : undefined;
+                if (type === 'world_setting') {
+                  const settingExists = fs.existsSync(
+                    path.join(host.workspace.settingsDir(gameId), `${id}.md`),
+                  );
+                  if (!settingExists && (!ownerIds || ownerIds.length === 0)) {
+                    throw new Error(
+                      `新建世界设定条目 ${id} 必须提供至少一个 ownerIds。当前可用主体：${self.formatAvailableSubjects(effectiveSubjects)}`,
+                    );
+                  }
+                  for (const oid of ownerIds ?? []) {
+                    if (!effectiveSubjects.has(oid)) {
+                      throw new Error(
+                        `设定变更 ${id} 的 ownerIds 包含未知主体 ${oid}。当前可用主体：${self.formatAvailableSubjects(effectiveSubjects)}`,
+                      );
+                    }
+                  }
+                }
+                const title = item.title?.trim() || id;
+                nextChanges.push({
+                  type,
+                  id,
+                  title,
+                  ...(ownerIds && ownerIds.length > 0 ? { ownerIds } : {}),
+                  content,
+                });
+              }
+            }
+            draft.changes = nextChanges;
+          }
+
+          const warnings: string[] = [];
+          for (const evt of draft.events) {
+            const missing = [...evt.ownerIds, ...(evt.participantIds ?? [])].filter(
+              (id) => !effectiveSubjects.has(id),
+            );
+            if (missing.length > 0) {
+              warnings.push(
+                `事件 ${evt.id} 仍引用不在当前有效主体目录中的编号（${missing.join(', ')}），请更新或删除该事件后再结束本轮`,
+              );
+            }
+          }
+
+          host.workspace.writeArchiveDraft(gameId, chapter.id, draft);
+
+          return JSON.stringify({
+            ok: true,
+            title: draft.title ?? chapter.title,
+            hasContinuation: Boolean(draft.continuation),
+            newSubjects: draft.subjects.map((s) => ({ id: s.id, name: s.name, kind: s.kind })),
+            transfers: draft.eventTransfers,
+            changesCount: draft.changes.length,
+            eventCount: draft.events.length,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          });
+        });
+      },
+    });
+  }
+
+  private createRecordArchiveEventTool(): ToolDefinition {
+    const self = this;
+    return defineTool({
+      name: 'record_archive_event',
+      description:
+        '登记或更新单条章节事件记录（EventLog）。每次调用只处理一条事件：省略 eventId 时自动分配 evt-1、evt-2…；传入已有 eventId 时原地替换更新该事件。工具会即时校验行号范围与主体编号并自动拼装草稿。',
+      isConcurrencySafe: () => false,
+      parameters: {
+        eventId: {
+          type: 'string',
+          description: '事件编号（可选；新增时可省略由系统自动分配 evt-1、evt-2…，修改已有事件时传入对应编号如 "evt-2"）',
+        },
+        owners: {
+          type: 'array',
+          description: '主导或承受该事件的主体编号列表（如 ["protagonist"] 或 ["char-..."]，至少 1 个）',
+          items: { type: 'string' },
+          required: true,
+        },
+        participants: {
+          type: 'array',
+          description: '其他在场或参与该事件的主体编号列表（可选）',
+          items: { type: 'string' },
+        },
+        lines: {
+          type: 'array',
+          description: '事件对应的原文起止行号范围列表（从 1 开始、双端包含，如 [{"start": 1, "end": 12}]）',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              start: {
+                type: 'integer',
+                description: '起始行号（>= 1）',
+                required: true,
+              },
+              end: {
+                type: 'integer',
+                description: '结束行号（>= start 且 <= lineCount）',
+                required: true,
+              },
+            },
+          },
+          required: true,
+        },
+        text: {
+          type: 'string',
+          description: '简明客观的事件摘要正文（传闻与猜测须注明发言者说法）',
+          required: true,
+        },
+        newSubjects: {
+          type: 'array',
+          description: '可选：若主线章节该事件涉及尚未登记的新简单主体，可在此一并登记（单元剧禁止使用）',
+          items: NEW_SUBJECT_ITEM_SCHEMA,
+        },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+      },
+      async execute(args, exec: any) {
+        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
+        return self.withDraftLock(gameId, chapter.id, () => {
+          const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
+
+          // Optional inline simple-subject registration for mainline convenience
+          if (args.newSubjects && args.newSubjects.length > 0) {
+            if (chapter.kind === 'episode') {
+              throw new Error('单元剧不能新增或修改主体');
+            }
+            const usedIds = new Set<string>();
+            for (const item of args.newSubjects) {
+              const normalized = self.normalizeSubjectEntry(item, draft.subjects, usedIds);
+              const existingIdx = draft.subjects.findIndex((s) => s.id === normalized.id);
+              if (existingIdx >= 0) {
+                draft.subjects[existingIdx] = normalized;
+              } else {
+                draft.subjects.push(normalized);
+              }
+            }
+          }
+
+          // Validate eventId
+          let eventId = typeof args.eventId === 'string' ? args.eventId.trim() : '';
+          if (eventId) {
+            if (!/^[A-Za-z0-9_-]+$/.test(eventId)) {
+              throw new Error(
+                `事件编号 "${eventId}" 格式无效：仅允许字母、数字、下划线或连字符（如 evt-1），也可省略由系统自动分配`,
+              );
+            }
+          } else {
+            eventId = nextAutoEventId(draft.events);
+          }
+
+          // Validate text
+          const cleanedText = sanitizeDraftProse(String(args.text ?? ''));
+          if (!cleanedText) {
+            throw new Error(`事件 ${eventId} 的正文摘要 text 不能为空`);
+          }
+
+          // Validate lines immediately against source.lineCount
+          if (!Array.isArray(args.lines) || args.lines.length === 0) {
+            throw new Error(`事件 ${eventId} 必须提供至少一段原文行号范围 lines`);
+          }
+          const sourceRanges: SourceRange[] = args.lines.map((range) => {
+            const start = Number((range as any)?.start ?? (range as any)?.startLine);
+            const end = Number((range as any)?.end ?? (range as any)?.endLine);
+            if (
+              !Number.isInteger(start) ||
+              !Number.isInteger(end) ||
+              start < 1 ||
+              end < start ||
+              end > source.lineCount
+            ) {
+              throw new Error(
+                `事件 ${eventId} 的原文行号范围 ${start}:${end} 超出有效范围：必须为整数且满足 1 <= start <= end <= ${source.lineCount}（本章有效原文共 ${source.lineCount} 行）`,
+              );
+            }
+            return { startLine: start, endLine: end };
+          });
+
+          // Validate owners & participants immediately against world + staged subjects
+          const { byId: effectiveSubjects, transferMap } = self.buildEffectiveSubjectCatalog(
+            host,
+            gameId,
+            draft,
+          );
+          const rawOwners = Array.isArray(args.owners)
+            ? args.owners.map((o) => String(o ?? '').trim()).filter(Boolean)
+            : [];
+          const mappedOwners = [...new Set(rawOwners.map((id) => transferMap.get(id) ?? id))];
+          if (mappedOwners.length === 0) {
+            throw new Error(
+              `事件 ${eventId} 必须至少指定一个归属主体 owners。当前可用主体：${self.formatAvailableSubjects(effectiveSubjects)}`,
+            );
+          }
+
+          const rawParticipants = Array.isArray(args.participants)
+            ? args.participants.map((p) => String(p ?? '').trim()).filter(Boolean)
+            : [];
+          const mappedParticipants = [
+            ...new Set(
+              rawParticipants
+                .map((id) => transferMap.get(id) ?? id)
+                .filter((id) => !mappedOwners.includes(id)),
+            ),
+          ];
+
+          const unknownIds = [...mappedOwners, ...mappedParticipants].filter(
+            (id) => !effectiveSubjects.has(id),
+          );
+          if (unknownIds.length > 0) {
+            const registerHint =
+              chapter.kind === 'mainline'
+                ? '；若为正文中新出现的简单主体，请先通过 update_archive_overview 的 newSubjects 或本工具的 newSubjects 登记'
+                : '';
+            throw new Error(
+              `事件 ${eventId} 引用了未知主体 ID：${unknownIds.join(', ')}。当前可用主体 ID：${self.formatAvailableSubjects(effectiveSubjects)}${registerHint}`,
+            );
+          }
+
+          const eventRecord: EventLogRecord = {
+            id: eventId,
+            chapterId: chapter.id,
+            text: cleanedText,
+            ownerIds: mappedOwners,
+            ...(mappedParticipants.length > 0 ? { participantIds: mappedParticipants } : {}),
+            sourceRanges,
+          };
+
+          const existingIdx = draft.events.findIndex((e) => e.id === eventId);
+          const action = existingIdx >= 0 ? 'updated' : 'created';
+          if (existingIdx >= 0) {
+            draft.events[existingIdx] = eventRecord;
+          } else {
+            draft.events.push(eventRecord);
+          }
+
+          host.workspace.writeArchiveDraft(gameId, chapter.id, draft);
+
+          return JSON.stringify({
+            ok: true,
+            action,
+            event: {
+              eventId: eventRecord.id,
+              owners: eventRecord.ownerIds,
+              ...(eventRecord.participantIds ? { participants: eventRecord.participantIds } : {}),
+              lines: eventRecord.sourceRanges.map((r) => ({ start: r.startLine, end: r.endLine })),
+              text: eventRecord.text,
+            },
+            eventCount: draft.events.length,
+            hasContinuation: Boolean(draft.continuation),
+          });
+        });
+      },
+    });
+  }
+
+  private createRemoveArchiveEventTool(): ToolDefinition {
+    const self = this;
+    return defineTool({
+      name: 'remove_archive_event',
+      description: '从当前章节归档草稿中按编号删除一条事件记录（适用于根据玩家意见删减或合并事件）。',
+      isConcurrencySafe: () => false,
+      parameters: {
+        eventId: {
+          type: 'string',
+          description: '待删除的事件编号（如 "evt-3"）',
+          required: true,
+        },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+      },
+      async execute(args: { eventId: string }, exec: any) {
+        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
+        return self.withDraftLock(gameId, chapter.id, () => {
+          const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
+          const targetId = String(args.eventId ?? '').trim();
+          const idx = draft.events.findIndex((e) => e.id === targetId);
+          if (idx === -1) {
+            const existingList = draft.events.length
+              ? draft.events.map((e) => e.id).join(', ')
+              : '（当前草稿尚无事件）';
+            throw new Error(`未找到待删除的事件编号 "${targetId}"。当前已有事件：${existingList}`);
+          }
+          draft.events.splice(idx, 1);
+          host.workspace.writeArchiveDraft(gameId, chapter.id, draft);
+          return JSON.stringify({
+            ok: true,
+            removedEventId: targetId,
+            remainingEventIds: draft.events.map((e) => e.id),
+            eventCount: draft.events.length,
+          });
         });
       },
     });
@@ -265,7 +1017,7 @@ export class ArchiveAgent extends TarvenAgent {
       });
 
       const initialPrompt =
-        '请调用 read_chapter_source 分页读取本章全部有效记录，在当前目录写入 ARCHIVE_DRAFT.md 整理章节事件与接续状态，并向玩家展示草稿摘要等待确认或调整。';
+        '请完整阅读本章有效对话原文，逐条登记章节事件记录并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
 
       try {
         if (parentAgent && ctx.subagents?.startActivation) {

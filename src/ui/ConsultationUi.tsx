@@ -100,6 +100,7 @@ export interface ConsultationCardProps {
 }
 
 const STATUS_LABELS: Record<ConsultationReviewRow['status'], string> = {
+  generating: '正在生成候选设定…',
   pending: '等待确认',
   accepted: '已接受',
   rejected: '已拒绝',
@@ -117,10 +118,18 @@ export function ConsultationCard({
   const callId = String(propCallId || block?.callId || '');
   const resolvedToolName = String(propToolName || block?.name || '');
   const liveRow = rows.find((r) => r.callId === callId);
+  const inFlight =
+    (!block || !('kind' in block)) &&
+    (!liveRow || liveRow.status === 'generating' || Boolean(liveRow.processingPreference));
 
   useEffect(() => {
     void controller.refreshConsultations(sessionId);
-  }, [controller, sessionId, callId]);
+    if (!inFlight) return undefined;
+    const poll = setInterval(() => {
+      void controller.refreshConsultations(sessionId);
+    }, 500);
+    return () => clearInterval(poll);
+  }, [controller, sessionId, callId, inFlight]);
 
   const toolTitle = resolvedToolName === 'design_character' ? '人物构思提案' : '场景构思提案';
   const settled = parseSettledResult(block);
@@ -130,6 +139,12 @@ export function ConsultationCard({
       : STATUS_LABELS[liveRow.status]
     : settled.statusLabel;
   const output = liveRow?.output ?? settled.proposal;
+  const waitingForProposal =
+    !output &&
+    !liveRow?.error &&
+    (liveRow?.status === 'generating' ||
+      Boolean(liveRow?.processingPreference) ||
+      (!liveRow && (!block || !('kind' in block))));
 
   return (
     <div className="tv-consultation-card" data-testid="tarven-consultation-card">
@@ -139,6 +154,13 @@ export function ConsultationCard({
       </div>
 
       {liveRow?.error && <div className="tv-dock-banner-error">{liveRow.error}</div>}
+
+      {waitingForProposal && (
+        <div className="tv-consultation-generating-hint" role="status">
+          <span className="tv-consultation-generating-dot" aria-hidden="true" />
+          <span>正在生成候选设定，请稍候…</span>
+        </div>
+      )}
 
       {renderProposalSummary(output)}
 
@@ -174,42 +196,83 @@ export function ConsultationComposer({
   matched,
   controller,
 }: ConsultationComposerProps) {
-  const review = matched.review;
+  const liveRows = useTarvenStore(controller, (s) => s.consultations.get(sessionId));
+  const review = liveRows?.find((r) => r.id === matched.review.id) ?? matched.review;
   const [preference, setPreference] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<'accept' | 'retry' | 'reject' | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
 
+  const hasProposalPayload = Boolean(review.output);
+  const isGenerating =
+    review.status === 'generating' ||
+    Boolean(review.processingPreference) ||
+    (review.status === 'pending' && !hasProposalPayload);
+  const busy = submittingAction !== null || isGenerating;
+
   const decide = async (action: 'accept' | 'retry' | 'reject') => {
-    if (submitting || review.processingPreference) return;
-    setSubmitting(true);
+    if (busy) return;
+    if (action === 'accept' && (review.status !== 'pending' || !hasProposalPayload)) return;
+    const trimmedPreference = preference.trim();
+    const submittedVersion = review.version;
+    setSubmittingAction(action);
     setError(null);
+    if (action === 'retry') {
+      controller.markConsultationGenerating(sessionId, review.id, Boolean(trimmedPreference));
+    }
     try {
       await controller.call('consultationsDecide', {
         dshSessionId: sessionId,
         id: review.id,
-        version: review.version,
+        version: submittedVersion,
         action,
-        ...(preference.trim() ? { preference: preference.trim() } : {}),
+        ...(trimmedPreference ? { preference: trimmedPreference } : {}),
       });
       setPreference('');
       await controller.refreshConsultations(sessionId);
-      await controller.refreshSessionState(sessionId);
+      if (action !== 'retry') {
+        await controller.refreshSessionState(sessionId);
+      }
     } catch (err) {
+      await controller.refreshConsultations(sessionId);
       setError(err instanceof Error ? err.message : '提交审核决定失败');
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const label = review.tool === 'design_character' ? '确认新登场人物设定' : '确认新场景设定';
-  const locked = submitting || Boolean(review.processingPreference);
+  const showGeneratingHint = isGenerating || submittingAction === 'retry';
+  const disableRejectAndRetry = busy;
+  const disableAccept = busy || !hasProposalPayload || review.status !== 'pending';
 
   return (
-    <div className="tv-consultation-composer" data-testid="tarven-consultation-composer">
+    <div
+      className="tv-consultation-composer"
+      data-testid="tarven-consultation-composer"
+      data-status={review.status}
+      data-busy={busy ? 'true' : 'false'}
+    >
       <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
         <strong style={{ fontSize: 13 }}>{label}</strong>
         <span className="tv-badge">第 {review.version} 版</span>
       </div>
+
+      {showGeneratingHint && (
+        <div
+          className="tv-consultation-generating-hint"
+          data-testid="tarven-consultation-generating-hint"
+          role="status"
+        >
+          <span className="tv-consultation-generating-dot" aria-hidden="true" />
+          <span>
+            {review.processingPreference
+              ? '正在更新阅读偏好并重新生成候选设定，请稍候…'
+              : '正在生成候选设定，请稍候…'}
+          </span>
+        </div>
+      )}
 
       {error && <div className="tv-dock-banner-error">{error}</div>}
 
@@ -218,21 +281,37 @@ export function ConsultationComposer({
         data-testid="tarven-consultation-optional-input"
         placeholder="补充偏好或修改意见（可选；点击重试会据此重新构思，点击接受/拒绝也会记入长期偏好）"
         value={preference}
-        disabled={locked}
+        disabled={busy}
         onChange={(e) => setPreference(e.target.value)}
       />
 
-      <div className="tv-chip-row" style={{ justifyContent: 'flex-end' }}>
-        <Button variant="ghost" size="sm" disabled={locked} onClick={() => void decide('reject')}>
+      <div
+        className="tv-chip-row tv-consultation-actions"
+        style={{ justifyContent: 'flex-end' }}
+      >
+        <Button
+          className="tv-approval-btn"
+          variant="ghost"
+          size="sm"
+          disabled={disableRejectAndRetry}
+          onClick={() => void decide('reject')}
+        >
           拒绝
         </Button>
-        <Button variant="outline" size="sm" disabled={locked} onClick={() => void decide('retry')}>
-          {review.processingPreference ? '重新构思中…' : '重试'}
+        <Button
+          className="tv-approval-btn"
+          variant="outline"
+          size="sm"
+          disabled={disableRejectAndRetry}
+          onClick={() => void decide('retry')}
+        >
+          重试
         </Button>
         <Button
+          className="tv-approval-btn"
           variant="primary"
           size="sm"
-          disabled={locked || review.status === 'failed'}
+          disabled={disableAccept}
           onClick={() => void decide('accept')}
         >
           接受

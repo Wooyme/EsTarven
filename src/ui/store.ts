@@ -205,11 +205,39 @@ export class TarvenUiController {
     }
   }
 
+  markConsultationGenerating(
+    sessionId: string,
+    id: string,
+    processingPreference = false,
+  ): void {
+    const current = this.consultations.get(sessionId);
+    if (!current) return;
+    let changed = false;
+    const nextRows = current.map((row) => {
+      if (row.id !== id) return row;
+      changed = true;
+      return {
+        ...row,
+        status: 'generating' as const,
+        output: null,
+        error: undefined,
+        processingPreference,
+      };
+    });
+    if (!changed) return;
+    this.consultations = new Map(this.consultations);
+    this.consultations.set(sessionId, nextRows);
+    this.syncPendingReviewInteraction(sessionId, nextRows);
+    this.emit();
+  }
+
   private syncPendingReviewInteraction(
     sessionId: string,
     rows: readonly ConsultationReviewRow[],
   ): void {
-    const active = rows.find((r) => r.status === 'pending' || r.status === 'failed');
+    const active = rows.find(
+      (r) => r.status === 'generating' || r.status === 'pending' || r.status === 'failed',
+    );
     const existing = this.pendingDisposers.get(sessionId);
     if (!active) {
       if (existing) {
@@ -218,7 +246,8 @@ export class TarvenUiController {
       }
       return;
     }
-    const nextKey = `tarven-review:${active.id}:${active.version}:${active.status}:${active.processingPreference ? '1' : '0'}`;
+    const hasOutput = active.output ? '1' : '0';
+    const nextKey = `tarven-review:${active.id}:${active.version}:${active.status}:${hasOutput}:${active.processingPreference ? '1' : '0'}`;
     if (existing?.key === nextKey) return;
     if (existing) {
       existing.dispose();

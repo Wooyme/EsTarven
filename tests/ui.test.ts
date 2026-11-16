@@ -1610,3 +1610,214 @@ test('Regression: Client bundle activates cleanly inside real @deepseek-ai/cordi
   assert.equal(clientInject.includes('@deepseek-ai/dsh-api-gateway'), true);
   assert.equal(clientInject.includes('@deepseek-ai/dsh-client-ui-renderer'), true);
 });
+
+test('ConsultationComposer & store publish PendingReviewInteraction immediately on status: "generating", disable/gray-out all approval buttons before proposal arrives and during retry, and enable once "pending"', async () => {
+  let currentRows: ConsultationReviewRow[] = [
+    {
+      id: 'rev-gen-1',
+      gameId: 'g-1',
+      sessionId: 'sess-play',
+      callId: 'call-char-gen',
+      tool: 'design_character',
+      version: 1,
+      status: 'generating',
+      output: null,
+      history: [],
+    },
+  ];
+  let decideGate = Promise.withResolvers<ConsultationReviewRow>();
+
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      consultationsState: () => currentRows,
+      consultationsDecide: () => decideGate.promise,
+    },
+  });
+
+  try {
+    // Mount DockBar to trigger initial consultation sync for `sess-play`
+    const dockSlot = env.registeredSlots.get('conversation.input.dock')![0]!;
+    const dockTree = env.harness.mount(dockSlot.component, { sessionId: 'sess-play' });
+    await flushAsync();
+
+    // 1. Initial `status: 'generating'`: PendingReviewInteraction is published immediately!
+    const initialInteraction = env.publishedInteractions.get('sess-play');
+    assert.ok(initialInteraction, 'PendingReviewInteraction must be published during generating');
+    assert.equal(initialInteraction.kind, 'tarven-review');
+    assert.equal(initialInteraction.review.status, 'generating');
+
+    // Mount ConsultationCard & ConsultationComposer while `status === 'generating'`
+    const cardSlot = env.registeredSlots
+      .get('tool.call.toolview')!
+      .find((t) => t.options.key === 'design_character')!;
+    const cardTree = env.harness.mount(cardSlot.component, {
+      sessionId: 'sess-play',
+      block: { callId: 'call-char-gen', name: 'design_character', phase: 'start' },
+    });
+
+    const composerSlot = env.registeredSlots.get('conversation.composer')![0]!;
+    const compTree = env.harness.mount(composerSlot.component, {
+      sessionId: 'sess-play',
+      matched: composerSlot.options.select({ pendingInteraction: initialInteraction }),
+    });
+    await flushAsync();
+    cardTree.rerender();
+    compTree.rerender();
+
+    assert.match(cardTree.text(), /正在生成候选设定/);
+    assert.match(compTree.text(), /正在生成候选设定，请稍候/);
+    assert.ok(compTree.findByTestId('tarven-consultation-generating-hint'));
+
+    // All three approval buttons (`拒绝`, `重试`, `接受`) MUST be disabled and carry `.tv-approval-btn`
+    for (const label of ['拒绝', '重试', '接受']) {
+      const btn = compTree.findButton(label);
+      assert.ok(btn, `expected approval button ${label}`);
+      assert.equal(btn!.props.disabled, true, `${label} must be disabled while generating`);
+      assert.match(String(btn!.props.className ?? ''), /tv-approval-btn/);
+      // Clicking while disabled must NOT invoke consultationsDecide
+      btn!.props.onClick?.();
+    }
+    assert.equal(env.rpcCalls.some((c) => c.method === 'consultationsDecide'), false);
+
+    // Defensive check: even if status is `'pending'` while `output === null`, buttons remain disabled
+    currentRows = [{ ...currentRows[0]!, status: 'pending', output: null }];
+    cardTree.unmount();
+    const cardTreeNullPending = env.harness.mount(cardSlot.component, {
+      sessionId: 'sess-play',
+      block: { callId: 'call-char-gen', name: 'design_character', phase: 'start' },
+    });
+    await flushAsync();
+    compTree.rerender();
+    for (const label of ['拒绝', '重试', '接受']) {
+      assert.equal(compTree.findButton(label)!.props.disabled, true);
+    }
+
+    // 2. Designer finishes writing PROPOSAL.md -> transitions to `status: 'pending'` with payload
+    const v1Output = {
+      name: '温蒂',
+      gender: '女',
+      identity: '灯塔守望学徒',
+      appearance: '粗织羊毛披肩与防风提灯',
+      personality: '细心温和',
+      affiliations: [],
+      content: '',
+    };
+    currentRows = [{ ...currentRows[0]!, status: 'pending', output: v1Output }];
+    cardTreeNullPending.unmount();
+    const cardTreeReady = env.harness.mount(cardSlot.component, {
+      sessionId: 'sess-play',
+      block: { callId: 'call-char-gen', name: 'design_character', phase: 'start' },
+    });
+    await flushAsync();
+    compTree.rerender();
+
+    assert.equal(env.publishedInteractions.get('sess-play')?.review.status, 'pending');
+    assert.equal(compTree.findByTestId('tarven-consultation-generating-hint'), undefined);
+    for (const label of ['拒绝', '重试', '接受']) {
+      assert.equal(compTree.findButton(label)!.props.disabled, false, `${label} must enable once pending`);
+    }
+
+    // 3. Player clicks `重试` with optional preference -> immediately transitions to `generating` & disables buttons
+    const prefArea = compTree.findByTestId('tarven-consultation-optional-input')!;
+    prefArea.props.onChange({ target: { value: '披肩改成深灰色' } });
+    compTree.findButton('重试')!.props.onClick();
+    compTree.rerender();
+
+    assert.equal(env.publishedInteractions.get('sess-play')?.review.status, 'generating');
+    assert.match(compTree.text(), /正在更新阅读偏好并重新生成候选设定，请稍候/);
+    for (const label of ['拒绝', '重试', '接受']) {
+      assert.equal(
+        compTree.findButton(label)!.props.disabled,
+        true,
+        `${label} must disable immediately during retry`,
+      );
+    }
+
+    // Complete retry -> v2 `pending` arrives and buttons re-enable
+    const v2Row: ConsultationReviewRow = {
+      id: 'rev-gen-1',
+      gameId: 'g-1',
+      sessionId: 'sess-play',
+      callId: 'call-char-gen',
+      tool: 'design_character',
+      version: 2,
+      status: 'pending',
+      output: { ...v1Output, appearance: '深灰色粗织羊毛披肩与铜制防风提灯' },
+      history: [{ version: 1, output: v1Output, preference: '披肩改成深灰色' }],
+    };
+    currentRows = [v2Row];
+    decideGate.resolve(v2Row);
+    await flushAsync();
+    compTree.rerender();
+
+    assert.match(compTree.text(), /第 2 版/);
+    assert.equal(compTree.findByTestId('tarven-consultation-generating-hint'), undefined);
+    for (const label of ['拒绝', '重试', '接受']) {
+      assert.equal(compTree.findButton(label)!.props.disabled, false, `${label} must re-enable after v2 ready`);
+    }
+
+    dockTree.unmount();
+    cardTreeReady.unmount();
+    compTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('DockBar & styles align .tarven-dock with DSH composer card width/radius and define unmistakable grayed-out approval button CSS', async () => {
+  const env = await bootUiPlugin();
+  try {
+    const cssText = env.styleElements.get(STYLE_ID)?.textContent ?? '';
+    // Fix #1: `.tarven-dock-container` + `.tarven-dock` match DSH composer width & clearance tokens
+    assert.match(cssText, /\.tarven-dock-container\s*\{[\s\S]*?--dsh-composer-side-clearance/);
+    assert.match(cssText, /\.tarven-dock,\s*\.tv-dock-bar\s*\{[\s\S]*?--dsh-composer-card-max-width/);
+    assert.match(cssText, /\.tarven-dock,\s*\.tv-dock-bar\s*\{[\s\S]*?--dsw-radius-lg/);
+    // Fix #2: unmistakable grayed-out disabled approval buttons
+    assert.match(cssText, /\.tv-approval-btn:disabled\s*\{[\s\S]*?opacity:\s*0\.45/);
+    assert.match(cssText, /\.tv-approval-btn:disabled\s*\{[\s\S]*?cursor:\s*not-allowed/);
+    assert.match(cssText, /\.tv-approval-btn:disabled\s*\{[\s\S]*?--dsw-alias-button-primary-dimmed/);
+
+    const dockSlot = env.registeredSlots.get('conversation.input.dock')![0]!;
+    const dockTree = env.harness.mount(dockSlot.component, { sessionId: 'sess-play' });
+    await flushAsync();
+    dockTree.rerender();
+
+    const quietDock = dockTree.findByTestId('tarven-quiet-dock');
+    assert.ok(quietDock);
+    assert.match(String(quietDock!.props.className ?? ''), /\btarven-dock\b/);
+    assert.equal(dockTree.root()?.props.className, 'tarven-dock-container');
+    dockTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+
+  // Archived episode with no errors renders `null` (no empty wrapper adding phantom gap in composerStack)
+  const archivedEpDash = makeSampleDashboard({
+    chapter: {
+      id: 'ch-ep-done',
+      number: 3,
+      kind: 'episode',
+      title: '单元剧 雨夜修表',
+      status: 'archived',
+      revision: 2,
+      sessionId: 'sess-ep-done',
+      characterIds: ['char-arthur'],
+      locationId: 'scene-shop',
+      continuation: '',
+      events: [],
+    },
+  });
+  const emptyDockEnv = await bootUiPlugin({
+    rpcHandlers: { state: () => archivedEpDash },
+  });
+  try {
+    const dockSlot = emptyDockEnv.registeredSlots.get('conversation.input.dock')![0]!;
+    const dockTree = emptyDockEnv.harness.mount(dockSlot.component, { sessionId: 'sess-ep-done' });
+    await flushAsync();
+    dockTree.rerender();
+    assert.equal(dockTree.root(), null);
+    dockTree.unmount();
+  } finally {
+    emptyDockEnv.disposeAll();
+  }
+});

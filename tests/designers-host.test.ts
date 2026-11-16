@@ -494,6 +494,219 @@ ownerId: protagonist
   }
 });
 
+test('ConsultationReviewGate exposes status: "generating" during both initial Designer run and retry (Observer + Designer), and recovers interrupted generating state', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-generating-gate-test-'));
+  const capsDir = path.join(root, 'caps');
+  fs.mkdirSync(capsDir, { recursive: true });
+
+  try {
+    let generatedVersion = 0;
+    let currentSubagentStarted = Promise.withResolvers<void>();
+    let allowSubagentFinish = Promise.withResolvers<void>();
+    let currentObserverStarted = Promise.withResolvers<void>();
+    let allowObserverFinish = Promise.withResolvers<void>();
+
+    const env = createMockHostEnvironment({
+      workspaceDir: path.join(root, 'ws'),
+      personaCapsDir: capsDir,
+      subagentBehavior: async (spec) => {
+        if (spec.agentPreset === 'tarven-character') {
+          currentSubagentStarted.resolve();
+          await allowSubagentFinish.promise;
+          generatedVersion += 1;
+          writeFileAtomic(
+            path.join(spec.cwd, 'PROPOSAL.md'),
+            `---
+name: 角色候选${generatedVersion}
+gender: 女
+affiliations: []
+candidateKeywords: ["干练"]
+explorationKeywords: ["沉稳"]
+rationale: 生成态校验
+---
+
+# 角色候选${generatedVersion}
+
+## 身份与背景
+
+港务局文书（第 ${generatedVersion} 版）
+
+## 外貌与穿搭
+
+深蓝呢绒短外套
+
+## 性格与处事
+
+言简意赅，做事稳妥
+`,
+          );
+        }
+      },
+    });
+
+    const service = new TarvenService(env.ctx, env.config);
+    (service.observers as any).processFeedback = async () => {
+      currentObserverStarted.resolve();
+      await allowObserverFinish.promise;
+      return { updatedSummary: true };
+    };
+    (service.observers as any).enqueueFeedback = () => ({ accepted: true, feedbackEventId: 'fb-1' });
+
+    const { game } = await service.gamesCoCreateStart({ gameId: 'g-gen' });
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 雾港\n\n海滨小城。\n');
+    writeFileAtomic(
+      path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 顾言\n---\n\n船长。\n',
+    );
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n停靠码头。\n');
+    const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+
+    const storyAgent = env.registerMockAgent('sess-gen-1', { cwd: root });
+    await service.bind({ dshSessionId: storyAgent.id, gameId: game.gameId, chapterId: chapter.id });
+
+    // 1. Initial Designer run: immediately exposes `status: 'generating'` & `output: null` before PROPOSAL.md exists
+    const reviewPromise = service.reviews.runCharacterReview({
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      parentSessionId: storyAgent.id,
+      callId: 'call-gen-1',
+      worldContext: '码头登记',
+      roleInStory: '港务局文书',
+      signal: new AbortController().signal,
+    });
+
+    await currentSubagentStarted.promise;
+    const initialGeneratingState = await service.consultationsState({ dshSessionId: storyAgent.id });
+    assert.equal(initialGeneratingState.length, 1);
+    assert.equal(initialGeneratingState[0]!.status, 'generating');
+    assert.equal(initialGeneratingState[0]!.output, null);
+    assert.equal(initialGeneratingState[0]!.version, 1);
+
+    // Rejects player decisions while Designer is still generating
+    await assert.rejects(
+      () =>
+        service.consultationsDecide({
+          dshSessionId: storyAgent.id,
+          id: initialGeneratingState[0]!.id,
+          version: 1,
+          action: 'accept',
+        }),
+      /正在生成候选设定/,
+    );
+
+    // Allow v1 Designer subagent to write PROPOSAL.md -> transitions to `status: 'pending'`
+    allowSubagentFinish.resolve();
+    for (
+      let i = 0;
+      i < 30 && (await service.consultationsState({ dshSessionId: storyAgent.id }))[0]?.status === 'generating';
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const v1Pending = (await service.consultationsState({ dshSessionId: storyAgent.id }))[0]!;
+    assert.equal(v1Pending.status, 'pending');
+    assert.equal(v1Pending.version, 1);
+    assert.equal((v1Pending.output as any)?.name, '角色候选1');
+
+    // 2. Retry Designer run: immediately transitions to `status: 'generating'` across Observer AND v2 Designer
+    currentSubagentStarted = Promise.withResolvers<void>();
+    allowSubagentFinish = Promise.withResolvers<void>();
+    currentObserverStarted = Promise.withResolvers<void>();
+    allowObserverFinish = Promise.withResolvers<void>();
+
+    const retryPromise = service.consultationsDecide({
+      dshSessionId: storyAgent.id,
+      id: v1Pending.id,
+      version: 1,
+      action: 'retry',
+      preference: '气质更温和一些',
+    });
+
+    // 2a. Paused inside Observer: already `status: 'generating'`, `output: null`, `version: 2`, `processingPreference: true`
+    await currentObserverStarted.promise;
+    const duringObserver = (await service.consultationsState({ dshSessionId: storyAgent.id }))[0]!;
+    assert.equal(duringObserver.status, 'generating');
+    assert.equal(duringObserver.output, null);
+    assert.equal(duringObserver.version, 2);
+    assert.equal(duringObserver.processingPreference, true);
+    assert.equal(duringObserver.history.length, 1);
+
+    // 2b. Finish Observer, pause inside v2 Designer: STILL `status: 'generating'`, `output: null`, `processingPreference: false`
+    allowObserverFinish.resolve();
+    await currentSubagentStarted.promise;
+    const duringDesignerV2 = (await service.consultationsState({ dshSessionId: storyAgent.id }))[0]!;
+    assert.equal(duringDesignerV2.status, 'generating');
+    assert.equal(duringDesignerV2.output, null);
+    assert.equal(duringDesignerV2.version, 2);
+    assert.equal(duringDesignerV2.processingPreference, false);
+
+    // 2c. Finish v2 Designer -> returns to `status: 'pending'` with v2 proposal
+    allowSubagentFinish.resolve();
+    const v2Pending = await retryPromise;
+    assert.equal(v2Pending.status, 'pending');
+    assert.equal(v2Pending.version, 2);
+    assert.equal((v2Pending.output as any)?.name, '角色候选2');
+
+    // Cleanly reject to settle `reviewPromise`
+    await service.consultationsDecide({
+      dshSessionId: storyAgent.id,
+      id: v2Pending.id,
+      version: 2,
+      action: 'reject',
+    });
+    await reviewPromise;
+
+    // 3. Restart recovery: leftover `status: 'generating'` REVIEW.md becomes `status: 'failed'`
+    const leftoverDir = service.workspace.stagingDir(game.gameId, 'rev-leftover-gen');
+    fs.mkdirSync(leftoverDir, { recursive: true });
+    writeFileAtomic(
+      path.join(leftoverDir, 'REVIEW.md'),
+      `---
+row:
+  id: rev-leftover-gen
+  gameId: ${game.gameId}
+  sessionId: ${storyAgent.id}
+  callId: call-leftover
+  tool: consult_scene
+  version: 1
+  status: generating
+  output: null
+  history: []
+task:
+  kind: consult_scene
+  gameId: ${game.gameId}
+  chapterId: ${chapter.id}
+  parentSessionId: ${storyAgent.id}
+  callId: call-leftover
+  name: 旧灯塔
+  spaceType: 建筑
+  parentSceneId: null
+  expectedSceneRevision: 0
+---
+
+# 构思审核 rev-leftover-gen
+`,
+    );
+
+    const restartedEnv = createMockHostEnvironment({
+      workspaceDir: path.join(root, 'ws'),
+      personaCapsDir: capsDir,
+    });
+    const restartedService = new TarvenService(restartedEnv.ctx, restartedEnv.config);
+    const recoveredRows = await restartedService.consultationsState({ dshSessionId: storyAgent.id });
+    const recovered = recoveredRows.find((r) => r.id === 'rev-leftover-gen');
+    assert.ok(recovered);
+    assert.equal(recovered!.status, 'failed');
+    assert.match(recovered!.error ?? '', /服务已重启/);
+
+    await service.dispose();
+    await restartedService.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Host plugin entry, polymorphic 10-role registry, preset bridge, model routing, and all 19 RPC handlers work cleanly', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-host-rpc-test-'));
   const capsDir = path.join(root, 'caps');
