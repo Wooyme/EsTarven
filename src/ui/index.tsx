@@ -2,6 +2,7 @@ import { TarvenChapterSetupView } from './ChapterSetupView.tsx';
 import { TarvenCodexTabView } from './CodexView.tsx';
 import { ConsultationCard, ConsultationComposer } from './ConsultationUi.tsx';
 import { TarvenQuietDockBar } from './DockBar.tsx';
+import { TarvenFlowToolbarButton } from './FlowWishModal.tsx';
 import { TarvenAssistantMessageActions } from './MessageActions.tsx';
 import { ModelSettings } from './ModelSettings.tsx';
 import { TarvenNewStoryLauncherPanel, TarvenNewStorySidebarIcon } from './NewStoryPanel.tsx';
@@ -201,6 +202,15 @@ function mountTarvenUi(uiCtx: any): void {
     'conversation.input.dock',
     { id: 'tarven-story-visibility', order: 16 },
     TarvenStoryVisibility,
+  );
+
+  registerInSlot(
+    uiCtx,
+    'conversation.input.left',
+    { id: 'tarven-flow-wish', order: 20 },
+    (props: any) => (
+      <TarvenFlowToolbarButton sessionId={String(props.sessionId ?? '')} controller={controller} />
+    ),
   );
 
   // 6. Assistant Message Actions (`conversation.chat.assistant-actions`)

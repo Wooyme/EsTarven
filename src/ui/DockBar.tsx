@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { TarvenFlowWishModal } from './FlowWishModal.tsx';
 import { type TarvenUiController, useTarvenStore } from './store.ts';
 
 export interface DockBarProps {
@@ -171,27 +172,39 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
           <span>
             《{chapter.title}》 · 第 {Math.max(1, (dashboard?.checkpoints ?? []).length)} 幕
           </span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() =>
-              void runAction(async () => {
-                if (chapter.summarySessionId) {
-                  controller.openSessionInMain(chapter.summarySessionId);
-                  return;
-                }
-                const ended = await controller.call('chaptersEnd', {
-                  dshSessionId: sessionId,
-                  chapterId: chapter.id,
-                });
-                controller.openSessionInMain(ended.childSessionId);
-                await controller.refreshSessionState(ended.childSessionId);
-              })
-            }
-          >
-            {chapter.summarySessionId ? '继续整理章节' : '结束章节'}
-          </Button>
+          <div className="tv-chip-row">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              data-testid="tarven-dock-wish-btn"
+              onClick={() => controller.openFlowWishModal(sessionId, 'dock')}
+            >
+              {chapter.activeWish?.status === 'active' ? '修改剧情心愿' : '许下心愿'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runAction(async () => {
+                  if (chapter.summarySessionId) {
+                    controller.openSessionInMain(chapter.summarySessionId);
+                    return;
+                  }
+                  const ended = await controller.call('chaptersEnd', {
+                    dshSessionId: sessionId,
+                    chapterId: chapter.id,
+                  });
+                  controller.openSessionInMain(ended.childSessionId);
+                  await controller.refreshSessionState(ended.childSessionId);
+                })
+              }
+            >
+              {chapter.summarySessionId ? '继续整理章节' : '结束章节'}
+            </Button>
+          </div>
+          <TarvenFlowWishModal sessionId={sessionId} controller={controller} source="dock" />
         </div>
       )}
 

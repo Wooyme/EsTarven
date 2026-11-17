@@ -13,3 +13,11 @@ export { PlotObserverAgent } from './plot.ts';
 export { WorldObserverAgent } from './world.ts';
 export { SceneObserverAgent } from './scene.ts';
 export { WritingObserverAgent } from './writing.ts';
+export {
+  FlowObserverAgent,
+  extractCleanFlowSummaryBody,
+  resolveFlowObserverContext,
+  validateFlowObserverDirectory,
+  type FlowTimeoutObservationInput,
+  type FlowTimeoutObservationResult,
+} from './flow.ts';

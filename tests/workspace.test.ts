@@ -374,6 +374,128 @@ test(
     );
     assert.equal(TARVEN_RPC_METHODS.includes('entitiesUpsert' as any), false);
     assert.equal(TARVEN_RPC_METHODS.includes('gamesCoCreateDraft' as any), false);
-    assert.equal(TARVEN_RPC_METHODS.length, 19);
+    assert.equal(TARVEN_RPC_METHODS.includes('flowWishSubmit'), true);
+    assert.equal(TARVEN_RPC_METHODS.length, 20);
+  }),
+);
+
+test(
+  'Chapter-isolated FLOW.md and FLOW_SUMMARY.md support dynamic maxTurns, single-node advancement, timer timeout, and wish replacement',
+  withTempWorkspace((ws) => {
+    ws.createGame({ gameId: 'g-flow', title: '雾港钟楼' });
+    writeFileAtomic(path.join(ws.worldDir('g-flow'), 'WORLD.md'), '# 雾港钟楼\n\n海边小镇。\n');
+    writeFileAtomic(
+      path.join(ws.worldDir('g-flow'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 林深\n---\n\n钟表匠学徒。\n',
+    );
+    writeFileAtomic(path.join(ws.worldDir('g-flow'), 'OPENING.md'), '# 开篇情境\n\n雨夜值守钟楼。\n');
+    const { chapter: ch1 } = ws.confirmCoCreation('g-flow');
+    ws.writeCharacterProposal('g-flow', 'rev-c1', {
+      name: '阿瑟',
+      gender: '男',
+      identity: '- 钟表匠',
+      appearance: '- 银框眼镜',
+      personality: '- 温和',
+      affiliations: [],
+      content: '',
+      candidateKeywords: [],
+      explorationKeywords: [],
+      rationale: '',
+    });
+    const charArthur = ws.promoteCharacterProposal('g-flow', 'rev-c1', { charId: 'char-arthur' });
+    ws.writeSceneProposal('g-flow', 'rev-s1', {
+      name: '钟楼一层',
+      spaceType: '室内',
+      parentSceneId: null,
+      ownerId: 'protagonist',
+      structure: '- 木梯与修表台',
+      atmosphere: '- 钟摆声',
+    });
+    const sceneTower = ws.promoteSceneProposal('g-flow', 'rev-s1', {
+      chapterId: ch1.id,
+      sceneId: 'scene-tower',
+    });
+    const ch2 = ws.createChapter('g-flow', {
+      kind: 'episode',
+      title: '单元剧 晨雾集市',
+      characterIds: [charArthur.id],
+      locationId: sceneTower.id,
+    });
+
+    // Write and parse a staging flow proposal
+    ws.writeFlowProposal('g-flow', 'rev-flow-1', {
+      emotionalComparison: '- 当前雨夜独处偏冷清，心愿希望转为热闹重逢，需先由声响引发好奇再自然相认',
+      logicalComparison: '- 钟楼偏僻，需借海雾浓重、巡夜人避雨敲门契机引入新访客',
+      nodes: [
+        {
+          id: 'node-1',
+          maxTurns: 2,
+          ownerNames: ['林深', '巡夜人老周'],
+          summary: '钟楼下传来避雨敲门声，巡夜人老周带来码头新客问路的消息',
+        },
+        {
+          id: 'node-2',
+          maxTurns: 4,
+          ownerNames: ['林深', '远道修钟师苏瑾'],
+          summary: '远道修钟师苏瑾登楼借宿并出示旧怀表信物',
+        },
+      ],
+    });
+
+    const promoted = ws.promoteFlowProposal('g-flow', ch1.id, 'rev-flow-1', {
+      wish: '希望有一位远道而来的修钟师登门拜访',
+      wishStartSeq: 6,
+      lastDesignSeq: 6,
+    });
+    assert.equal(promoted.status, 'active');
+    assert.equal(promoted.currentNodeIndex, 0);
+    assert.equal(promoted.turnCounter, 0);
+    assert.equal(promoted.designVersion, 1);
+    assert.equal(promoted.nodes.length, 2);
+    assert.equal(promoted.nodes[0]!.maxTurns, 2);
+    assert.equal(promoted.nodes[1]!.maxTurns, 4);
+
+    // Chapter isolation: ch2 has no flow or flow summary
+    assert.equal(ws.readChapterFlow('g-flow', ch2.id), null);
+    assert.equal(ws.readChapterFlowSummary('g-flow', ch2.id), '');
+    assert.equal(ws.readChapter('g-flow', ch1.id).activeWish?.wish, '希望有一位远道而来的修钟师登门拜访');
+    assert.equal(ws.readChapter('g-flow', ch2.id).activeWish, undefined);
+
+    // Turn 1 without advancing: counter becomes 1 (< maxTurns 2 -> not timed out)
+    const tick1 = ws.incrementChapterFlowTurn('g-flow', ch1.id, 8);
+    assert.equal(tick1.timedOut, false);
+    assert.equal(tick1.flow?.turnCounter, 1);
+
+    // Undo decrements counter back to 0
+    assert.equal(ws.decrementChapterFlowTurn('g-flow', ch1.id)?.turnCounter, 0);
+
+    // Two turns without advancing -> counter reaches maxTurns (2) -> timedOut = true
+    assert.equal(ws.incrementChapterFlowTurn('g-flow', ch1.id, 10).timedOut, false);
+    const tick2 = ws.incrementChapterFlowTurn('g-flow', ch1.id, 12);
+    assert.equal(tick2.timedOut, true);
+    assert.equal(tick2.flow?.turnCounter, 2);
+
+    // Reset timer keeps current node index 0 and sets turnCounter = 0
+    const reset = ws.resetChapterFlowTimer('g-flow', ch1.id);
+    assert.equal(reset?.currentNodeIndex, 0);
+    assert.equal(reset?.turnCounter, 0);
+
+    // Advance node 1 -> moves to node 2 (index 1), resets turnCounter = 0, records lastAdvanceSeq = 14
+    const adv1 = ws.advanceChapterFlowNode('g-flow', ch1.id, 14);
+    assert.equal(adv1.status, 'advanced');
+    assert.equal(adv1.currentNode?.id, 'node-2');
+    assert.equal(adv1.flow.currentNodeIndex, 1);
+    assert.equal(adv1.flow.turnCounter, 0);
+
+    // Increment with same userSeq (14) as lastAdvanceSeq is a no-op
+    const sameTurnTick = ws.incrementChapterFlowTurn('g-flow', ch1.id, 14);
+    assert.equal(sameTurnTick.timedOut, false);
+    assert.equal(sameTurnTick.flow?.turnCounter, 0);
+
+    // Advance final node -> status becomes 'completed'
+    const adv2 = ws.advanceChapterFlowNode('g-flow', ch1.id, 16);
+    assert.equal(adv2.status, 'completed');
+    assert.equal(adv2.currentNode, null);
+    assert.equal(ws.readChapterFlow('g-flow', ch1.id)?.status, 'completed');
   }),
 );

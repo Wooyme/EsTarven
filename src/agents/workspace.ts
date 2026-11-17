@@ -9,6 +9,7 @@ import {
   type ArchiveSettingChange,
   type ChapterKind,
   type ChapterRecord,
+  type ChapterWishPublic,
   type CharacterCard,
   type CharacterProposalPublic,
   type DashboardState,
@@ -87,6 +88,39 @@ export interface ChapterSourceSnapshot {
 
 export interface ArchiveDraftState extends ArchiveDraftData {
   title?: string;
+}
+
+export const DEFAULT_FLOW_NODE_MAX_TURNS = 3;
+export const MIN_FLOW_NODE_MAX_TURNS = 1;
+export const MAX_FLOW_NODE_MAX_TURNS = 10;
+
+export interface FlowNodeRecord {
+  id: string;
+  maxTurns: number;
+  ownerNames: string[];
+  summary: string;
+}
+
+export interface FlowProposalRecord {
+  emotionalComparison: string;
+  logicalComparison: string;
+  nodes: FlowNodeRecord[];
+}
+
+export interface ChapterFlowState {
+  wishId: string;
+  wish: string;
+  status: 'active' | 'completed';
+  createdAt: string;
+  wishStartSeq: number;
+  lastDesignSeq: number;
+  lastAdvanceSeq?: number;
+  currentNodeIndex: number;
+  turnCounter: number;
+  designVersion: number;
+  emotionalComparison: string;
+  logicalComparison: string;
+  nodes: FlowNodeRecord[];
 }
 
 export const MIN_EVENT_LOG_CHARS = DEFAULT_MIN_PROPORTIONAL_UNITS;
@@ -516,6 +550,76 @@ function formatSceneTrail(entries: readonly SceneTrailEntry[]): string {
   return entries.map((e) => `- seq: ${e.seq} | scene: ${e.sceneId ?? 'none'}`).join('\n');
 }
 
+function parseFlowNodesSection(sectionText: string): FlowNodeRecord[] {
+  if (!sectionText.trim()) return [];
+  const nodes: FlowNodeRecord[] = [];
+  const lines = sectionText.split('\n');
+  let currentHeader: { id: string; maxTurns: number; ownerNames: string[] } | null = null;
+  let bodyLines: string[] = [];
+
+  const flush = () => {
+    if (!currentHeader) return;
+    nodes.push({
+      id: currentHeader.id,
+      maxTurns: currentHeader.maxTurns,
+      ownerNames: currentHeader.ownerNames,
+      summary: bodyLines.join('\n').trim(),
+    });
+    currentHeader = null;
+    bodyLines = [];
+  };
+
+  for (const line of lines) {
+    const headerMatch = /^###\s+\[([^\]]+)\]\s*(.*)$/.exec(line.trim());
+    if (headerMatch) {
+      flush();
+      const id = headerMatch[1].trim();
+      const metaRaw = headerMatch[2];
+      const kv = new Map<string, string>();
+      for (const seg of metaRaw.split('|')) {
+        const idx = seg.indexOf(':');
+        if (idx === -1) continue;
+        kv.set(seg.slice(0, idx).trim(), seg.slice(idx + 1).trim());
+      }
+      const rawTurns = kv.get('maxTurns') ?? kv.get('turns') ?? '';
+      let maxTurns = DEFAULT_FLOW_NODE_MAX_TURNS;
+      if (rawTurns.trim()) {
+        const parsed = Number.parseInt(rawTurns.trim(), 10);
+        if (
+          !Number.isInteger(parsed) ||
+          parsed < MIN_FLOW_NODE_MAX_TURNS ||
+          parsed > MAX_FLOW_NODE_MAX_TURNS
+        ) {
+          throw new Error(
+            `节点 ${id} 的 maxTurns (${rawTurns.trim()}) 无效，必须为 ${MIN_FLOW_NODE_MAX_TURNS}..${MAX_FLOW_NODE_MAX_TURNS} 之间的整数`,
+          );
+        }
+        maxTurns = parsed;
+      }
+      const rawOwners = kv.get('owners') ?? kv.get('subjects') ?? '';
+      const ownerNames = rawOwners
+        .split(/[、,，]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      currentHeader = { id, maxTurns, ownerNames };
+    } else if (currentHeader) {
+      bodyLines.push(line);
+    }
+  }
+  flush();
+  return nodes;
+}
+
+function formatFlowNodesSection(nodes: readonly FlowNodeRecord[]): string {
+  if (nodes.length === 0) return '';
+  return nodes
+    .map(
+      (node) =>
+        `### [${node.id}] maxTurns: ${node.maxTurns} | owners: ${node.ownerNames.join(', ')}\n\n${node.summary.trim()}`,
+    )
+    .join('\n\n');
+}
+
 function sectionOf(doc: ParsedMarkdownDoc, candidates: readonly string[]): string {
   for (const name of candidates) {
     const exact = doc.sections.get(name);
@@ -573,6 +677,10 @@ export class GameWorkspace {
 
   chapterDraftDir(gameId: string, chapterId: string): string {
     return path.join(this.chapterDir(gameId, chapterId), 'draft');
+  }
+
+  chapterFlowDir(gameId: string, chapterId: string): string {
+    return path.join(this.chapterDir(gameId, chapterId), 'flow');
   }
 
   stagingDir(gameId: string, reviewId: string): string {
@@ -1552,6 +1660,15 @@ export class GameWorkspace {
     const opening = sectionOf(doc, ['开篇情境']).trim();
     const continuation = sectionOf(doc, ['接续状态']).trim();
     const events = parseEventsSection(sectionOf(doc, ['事件记录']), id);
+    const flow = this.readChapterFlow(gameId, id);
+    const activeWish: ChapterWishPublic | undefined = flow
+      ? {
+          wishId: flow.wishId,
+          wish: flow.wish,
+          status: flow.status,
+          createdAt: flow.createdAt,
+        }
+      : undefined;
 
     return {
       id,
@@ -1569,6 +1686,7 @@ export class GameWorkspace {
       ...(sourceId ? { sourceId } : {}),
       continuation,
       events,
+      ...(activeWish ? { activeWish } : {}),
     };
   }
 
@@ -2542,6 +2660,317 @@ export class GameWorkspace {
       sceneState: chapter ? this.getScenePosition(selectedId, chapter.id) : null,
       chapters,
       ...(chapter ? { chapter } : {}),
+      ...(chapter?.activeWish ? { activeWish: chapter.activeWish } : {}),
     };
+  }
+
+  // ── Chapter Flow State (`chapters/<chapterId>/flow/`) & Staging Proposals ────
+
+  writeFlowProposal(gameId: string, reviewId: string, proposal: FlowProposalRecord): string {
+    const dir = this.stagingDir(gameId, reviewId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'PROPOSAL.md');
+    writeFileAtomic(
+      file,
+      serializeMarkdownDocument({
+        title: '剧情流向节点方案',
+        sections: [
+          ['剧情情绪比较', proposal.emotionalComparison.trim()],
+          ['剧情逻辑比较', proposal.logicalComparison.trim()],
+          ['节点序列', formatFlowNodesSection(proposal.nodes)],
+        ],
+      }),
+    );
+    return file;
+  }
+
+  parseFlowProposal(gameId: string, reviewId: string): FlowProposalRecord {
+    const file = path.join(this.stagingDir(gameId, reviewId), 'PROPOSAL.md');
+    if (!fs.existsSync(file)) {
+      throw new Error('未找到剧情流向提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
+    }
+    const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
+    const emotionalComparison = sectionOf(doc, ['剧情情绪比较', '剧情情绪']).trim();
+    const logicalComparison = sectionOf(doc, ['剧情逻辑比较', '剧情逻辑']).trim();
+    const nodes = parseFlowNodesSection(sectionOf(doc, ['节点序列', '过渡节点']));
+
+    if (!emotionalComparison) {
+      throw new Error('PROPOSAL.md 必须包含非空的「## 剧情情绪比较」章节');
+    }
+    if (!logicalComparison) {
+      throw new Error('PROPOSAL.md 必须包含非空的「## 剧情逻辑比较」章节');
+    }
+    if (nodes.length === 0) {
+      throw new Error(
+        'PROPOSAL.md 的「## 节点序列」必须包含至少一个节点（格式如：### [node-1] maxTurns: 3 | owners: 主体名称）',
+      );
+    }
+
+    const seenIds = new Set<string>();
+    const normalizedNodes: FlowNodeRecord[] = nodes.map((node, idx) => {
+      const id = node.id.trim() || `node-${idx + 1}`;
+      if (seenIds.has(id)) {
+        throw new Error(`PROPOSAL.md 包含重复的节点编号：${id}`);
+      }
+      seenIds.add(id);
+      if (node.ownerNames.length === 0) {
+        throw new Error(
+          `节点 ${id} 必须显式指定至少一个关联主体（owners: 具体人物/组织/造物/自然主体名称）`,
+        );
+      }
+      if (!node.summary.trim()) {
+        throw new Error(`节点 ${id} 的描述内容不能为空`);
+      }
+      return {
+        id,
+        maxTurns: node.maxTurns,
+        ownerNames: node.ownerNames,
+        summary: node.summary.trim(),
+      };
+    });
+
+    return {
+      emotionalComparison,
+      logicalComparison,
+      nodes: normalizedNodes,
+    };
+  }
+
+  ensureChapterFlowSummary(gameId: string, chapterId: string): string {
+    const dir = this.chapterFlowDir(gameId, chapterId);
+    fs.mkdirSync(dir, { recursive: true });
+    const summaryPath = path.join(dir, 'FLOW_SUMMARY.md');
+    if (!fs.existsSync(summaryPath)) {
+      writeFileAtomic(summaryPath, '# 本章心愿流向观察总结\n');
+    }
+    return summaryPath;
+  }
+
+  readChapterFlowSummary(gameId: string, chapterId: string): string {
+    const summaryPath = path.join(this.chapterFlowDir(gameId, chapterId), 'FLOW_SUMMARY.md');
+    if (!fs.existsSync(summaryPath)) return '';
+    return fs.readFileSync(summaryPath, 'utf-8');
+  }
+
+  writeChapterFlowSummary(gameId: string, chapterId: string, content: string): void {
+    const dir = this.chapterFlowDir(gameId, chapterId);
+    fs.mkdirSync(dir, { recursive: true });
+    writeFileAtomic(path.join(dir, 'FLOW_SUMMARY.md'), content);
+  }
+
+  readChapterFlow(gameId: string, chapterId: string): ChapterFlowState | null {
+    const flowPath = path.join(this.chapterFlowDir(gameId, chapterId), 'FLOW.md');
+    if (!fs.existsSync(flowPath)) return null;
+    try {
+      const doc = parseMarkdownDocument(fs.readFileSync(flowPath, 'utf-8'));
+      const fm = doc.frontmatter;
+      const wishId = typeof fm.wishId === 'string' && fm.wishId.trim() ? fm.wishId.trim() : 'wish-1';
+      const status: 'active' | 'completed' = fm.status === 'completed' ? 'completed' : 'active';
+      const createdAt =
+        typeof fm.createdAt === 'string' && fm.createdAt.trim()
+          ? fm.createdAt.trim()
+          : new Date(0).toISOString();
+      const wishStartSeq = typeof fm.wishStartSeq === 'number' ? fm.wishStartSeq : 0;
+      const lastDesignSeq = typeof fm.lastDesignSeq === 'number' ? fm.lastDesignSeq : wishStartSeq;
+      const lastAdvanceSeq = typeof fm.lastAdvanceSeq === 'number' ? fm.lastAdvanceSeq : undefined;
+      const currentNodeIndex =
+        typeof fm.currentNodeIndex === 'number' && fm.currentNodeIndex >= 0 ? fm.currentNodeIndex : 0;
+      const turnCounter =
+        typeof fm.turnCounter === 'number' && fm.turnCounter >= 0 ? fm.turnCounter : 0;
+      const designVersion =
+        typeof fm.designVersion === 'number' && fm.designVersion >= 1 ? fm.designVersion : 1;
+
+      const wish = sectionOf(doc, ['玩家心愿']).trim();
+      const emotionalComparison = sectionOf(doc, ['剧情情绪比较', '剧情情绪']).trim();
+      const logicalComparison = sectionOf(doc, ['剧情逻辑比较', '剧情逻辑']).trim();
+      const nodes = parseFlowNodesSection(sectionOf(doc, ['节点序列', '过渡节点']));
+      if (!wish || nodes.length === 0) return null;
+
+      return {
+        wishId,
+        wish,
+        status,
+        createdAt,
+        wishStartSeq,
+        lastDesignSeq,
+        ...(lastAdvanceSeq !== undefined ? { lastAdvanceSeq } : {}),
+        currentNodeIndex: Math.min(currentNodeIndex, Math.max(0, nodes.length - 1)),
+        turnCounter,
+        designVersion,
+        emotionalComparison,
+        logicalComparison,
+        nodes,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  writeChapterFlow(gameId: string, chapterId: string, state: ChapterFlowState): ChapterFlowState {
+    const dir = this.chapterFlowDir(gameId, chapterId);
+    fs.mkdirSync(dir, { recursive: true });
+    this.ensureChapterFlowSummary(gameId, chapterId);
+    const flowPath = path.join(dir, 'FLOW.md');
+    writeFileAtomic(
+      flowPath,
+      serializeMarkdownDocument({
+        frontmatter: {
+          wishId: state.wishId,
+          status: state.status,
+          createdAt: state.createdAt,
+          wishStartSeq: state.wishStartSeq,
+          lastDesignSeq: state.lastDesignSeq,
+          lastAdvanceSeq: state.lastAdvanceSeq ?? null,
+          currentNodeIndex: state.currentNodeIndex,
+          turnCounter: state.turnCounter,
+          designVersion: state.designVersion,
+        },
+        title: '本章剧情流向节点',
+        sections: [
+          ['玩家心愿', state.wish.trim()],
+          ['剧情情绪比较', state.emotionalComparison.trim()],
+          ['剧情逻辑比较', state.logicalComparison.trim()],
+          ['节点序列', formatFlowNodesSection(state.nodes)],
+        ],
+      }),
+    );
+    return this.readChapterFlow(gameId, chapterId)!;
+  }
+
+  promoteFlowProposal(
+    gameId: string,
+    chapterId: string,
+    reviewId: string,
+    options: {
+      wish: string;
+      wishId?: string;
+      wishStartSeq?: number;
+      lastDesignSeq?: number;
+    },
+  ): ChapterFlowState {
+    const proposal = this.parseFlowProposal(gameId, reviewId);
+    const existing = this.readChapterFlow(gameId, chapterId);
+    const isRedesign = Boolean(options.wishId && existing && existing.wishId === options.wishId);
+
+    const wishId = isRedesign
+      ? existing!.wishId
+      : assertSafeId(options.wishId ?? `wish-${crypto.randomUUID().slice(0, 8)}`, '心愿 ID');
+    const createdAt = isRedesign ? existing!.createdAt : new Date().toISOString();
+    const wishStartSeq = isRedesign ? existing!.wishStartSeq : (options.wishStartSeq ?? 0);
+    const lastDesignSeq = options.lastDesignSeq ?? options.wishStartSeq ?? wishStartSeq;
+    const designVersion = isRedesign ? existing!.designVersion + 1 : 1;
+
+    const saved = this.writeChapterFlow(gameId, chapterId, {
+      wishId,
+      wish: options.wish.trim(),
+      status: 'active',
+      createdAt,
+      wishStartSeq,
+      lastDesignSeq,
+      currentNodeIndex: 0,
+      turnCounter: 0,
+      designVersion,
+      emotionalComparison: proposal.emotionalComparison,
+      logicalComparison: proposal.logicalComparison,
+      nodes: proposal.nodes,
+    });
+
+    fs.rmSync(this.stagingDir(gameId, reviewId), { recursive: true, force: true });
+    return saved;
+  }
+
+  advanceChapterFlowNode(
+    gameId: string,
+    chapterId: string,
+    operationSeq?: number,
+  ): {
+    status: 'advanced' | 'completed';
+    completedNode: FlowNodeRecord;
+    currentNode: FlowNodeRecord | null;
+    flow: ChapterFlowState;
+  } {
+    const current = this.readChapterFlow(gameId, chapterId);
+    if (!current || current.status !== 'active') {
+      throw new Error('当前章节没有进行中的剧情流向节点');
+    }
+    const completedNode = current.nodes[current.currentNodeIndex]!;
+    const nextIdx = current.currentNodeIndex + 1;
+
+    if (nextIdx >= current.nodes.length) {
+      const updated = this.writeChapterFlow(gameId, chapterId, {
+        ...current,
+        status: 'completed',
+        turnCounter: 0,
+        ...(operationSeq !== undefined ? { lastAdvanceSeq: operationSeq } : {}),
+      });
+      return {
+        status: 'completed',
+        completedNode,
+        currentNode: null,
+        flow: updated,
+      };
+    }
+
+    const updated = this.writeChapterFlow(gameId, chapterId, {
+      ...current,
+      currentNodeIndex: nextIdx,
+      turnCounter: 0,
+      ...(operationSeq !== undefined ? { lastAdvanceSeq: operationSeq } : {}),
+    });
+    return {
+      status: 'advanced',
+      completedNode,
+      currentNode: updated.nodes[nextIdx]!,
+      flow: updated,
+    };
+  }
+
+  incrementChapterFlowTurn(
+    gameId: string,
+    chapterId: string,
+    userSeq?: number,
+  ): { timedOut: boolean; flow: ChapterFlowState | null } {
+    const current = this.readChapterFlow(gameId, chapterId);
+    if (!current || current.status !== 'active') {
+      return { timedOut: false, flow: current };
+    }
+    if (userSeq !== undefined && current.lastAdvanceSeq === userSeq) {
+      return { timedOut: false, flow: current };
+    }
+    const activeNode = current.nodes[current.currentNodeIndex];
+    if (!activeNode) {
+      return { timedOut: false, flow: current };
+    }
+    const nextCounter = current.turnCounter + 1;
+    const updated = this.writeChapterFlow(gameId, chapterId, {
+      ...current,
+      turnCounter: nextCounter,
+    });
+    return {
+      timedOut: nextCounter >= activeNode.maxTurns,
+      flow: updated,
+    };
+  }
+
+  decrementChapterFlowTurn(gameId: string, chapterId: string): ChapterFlowState | null {
+    const current = this.readChapterFlow(gameId, chapterId);
+    if (!current || current.status !== 'active' || current.turnCounter <= 0) {
+      return current;
+    }
+    return this.writeChapterFlow(gameId, chapterId, {
+      ...current,
+      turnCounter: Math.max(0, current.turnCounter - 1),
+    });
+  }
+
+  resetChapterFlowTimer(gameId: string, chapterId: string): ChapterFlowState | null {
+    const current = this.readChapterFlow(gameId, chapterId);
+    if (!current || current.status !== 'active') {
+      return current;
+    }
+    return this.writeChapterFlow(gameId, chapterId, {
+      ...current,
+      turnCounter: 0,
+    });
   }
 }

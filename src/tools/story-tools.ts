@@ -355,6 +355,35 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
     },
   });
 
+  const advanceFlowNode = defineTool({
+    name: 'advance_flow_node',
+    description:
+      '当判断当前自然推进的剧情已经达成上下文中「当前阶段剧情流向节点」的里程碑情境时调用，标记当前阶段完成并获取下一阶段节点（若无进行中的节点则无需调用）。',
+    parameters: {
+      reachedSummary: strParam('当前节点在正文中如何自然达成的简短说明（可选）'),
+    },
+    output: renderText,
+    async execute(_args: { reachedSummary?: string }, exec: any) {
+      const host = runtime();
+      const { gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      const advanced = host.workspace.advanceChapterFlowNode(gameId, chapter.id, operationSeq);
+      if (advanced.status === 'completed' || !advanced.currentNode) {
+        return JSON.stringify({
+          status: 'completed',
+          instruction:
+            '当前心愿的所有阶段性剧情节点均已自然达成，后续请继续顺应现场情境与玩家行动自然展开叙事。',
+        });
+      }
+      return JSON.stringify({
+        status: 'advanced',
+        nextNode: {
+          summary: advanced.currentNode.summary,
+          owners: advanced.currentNode.ownerNames,
+        },
+      });
+    },
+  });
+
   return [
     designCharacter,
     consultScene,
@@ -365,5 +394,6 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
     readChapterSource,
     listChapterArchives,
     readChapterArchive,
+    advanceFlowNode,
   ];
 }

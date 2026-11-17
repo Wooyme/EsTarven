@@ -220,6 +220,11 @@ export interface TarvenHostRuntime {
   resolveSession(sessionId: string): SessionBinding;
   tryResolveSession(sessionId: string): SessionBinding | undefined;
   getAgentByRole(role: ModelRole): TarvenAgent;
+  scheduleFlowObserverTimeout?(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId?: string;
+  }): Promise<unknown> | void;
 }
 
 declare module '@deepseek-ai/cordis' {

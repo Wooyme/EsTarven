@@ -30,7 +30,10 @@ const STORY_SYSTEM_PROMPT = `你是互动故事的叙述者，围绕当下的具
 6. 设定底稿与正文文风隔离：
    - 调用 \`design_character\` 与 \`consult_scene\` 时，参数仅限填写客观情境、人物定位、物理方位或已知事实约束，严禁向设计工具传入任何关于文风、文笔、句式长短或修辞偏好的要求。
    - 设计工具返回的候选提案，以及上下文、\`enter_scene\`、\`read_entity\` 中的人物卡与场所档案，均为**去文风的直白结构化设定底稿（以词汇与短句呈现）**，仅提供客观事实、人物所属与往来关系、空间格局及感官要素。
-   - 撰写正式故事正文时，严禁照搬设定底稿的词条体或简短措辞，也绝不可被设定底稿的去文风表达带偏行文质感；必须将设定事实自然融入现场情境，完全依据玩家的「文笔/文风」偏好（本篇基调约定及「行文与笔触倾向」）进行文学化、风格化的叙事展开。`;
+   - 撰写正式故事正文时，严禁照搬设定底稿的词条体或简短措辞，也绝不可被设定底稿的去文风表达带偏行文质感；必须将设定事实自然融入现场情境，完全依据玩家的「文笔/文风」偏好（本篇基调约定及「行文与笔触倾向」）进行文学化、风格化的叙事展开。
+7. 阶段性剧情流向节点（盲盒推进）：
+   - 当上下文中出现「当前阶段剧情流向节点」时，在充分尊重玩家当场行动与自主权的前提下，顺应现场逻辑与在场对象的主观能动性自然向该阶段情境过渡；严禁生硬强推剧情或替玩家做决定。
+   - 一旦判断正文中已自然达成该阶段情境目标，请立即调用 \`advance_flow_node\` 获取下一阶段节点。`;
 
 /**
  * Extract structured message source metadata across user and developer session events.
@@ -229,6 +232,18 @@ export class StoryAgent extends TarvenAgent {
       .map((c) => ({ id: c.id, title: c.title, kind: c.kind }));
 
     const trailingPreferences = observers.buildTrailingPreferenceContext(gameId).trim();
+    const activeFlow = workspace.readChapterFlow(gameId, chapter.id);
+    const activeFlowNode =
+      activeFlow && activeFlow.status === 'active'
+        ? activeFlow.nodes[activeFlow.currentNodeIndex]
+        : undefined;
+    const flowNodeSection = activeFlowNode
+      ? [
+          '## 当前阶段剧情流向节点（达成后请调用 advance_flow_node）',
+          `- 阶段情境目标：${activeFlowNode.summary}`,
+          `- 关联对象：${activeFlowNode.ownerNames.join('、')}`,
+        ].join('\n')
+      : '';
 
     return [
       worldMd,
@@ -241,6 +256,7 @@ export class StoryAgent extends TarvenAgent {
       archivedChapters.length > 0
         ? `已归档章节目录（使用 read_chapter_archive 或 read_event_logs 按需查阅）：${JSON.stringify(archivedChapters)}`
         : '',
+      flowNodeSection,
       directionMd && directionMd !== '# 本篇故事基调' ? directionMd : '',
       trailingPreferences,
     ]
@@ -358,6 +374,28 @@ export class StoryAgent extends TarvenAgent {
           nativeTurn,
         },
       });
+
+      const advancedFlowInTurn = turnEvents.some(
+        (e) => e?.type === 'tool/call' && e?.data?.name === 'advance_flow_node',
+      );
+      const lastUserSeq: number | undefined = turnEvents
+        .filter((e) => e?.type === 'user/message' && e?.data?.source?.kind === 'user')
+        .at(-1)?.seq;
+
+      if (!advancedFlowInTurn) {
+        const flowTick = host.workspace.incrementChapterFlowTurn(
+          binding.gameId,
+          binding.chapterId,
+          lastUserSeq,
+        );
+        if (flowTick.timedOut) {
+          void host.scheduleFlowObserverTimeout?.({
+            gameId: binding.gameId,
+            chapterId: binding.chapterId,
+            sessionId: session.id,
+          });
+        }
+      }
     });
   }
 
@@ -568,6 +606,7 @@ export class StoryAgent extends TarvenAgent {
       const plan = this.computeSurfaceRewindPlan(agent.session, params.expectedMessageId);
       await this.commitSurfaceRewind(host.ctx, agent.session, plan);
       const pos = host.workspace.rewindScenePosition(params.gameId, params.chapterId, plan.userSeq);
+      host.workspace.decrementChapterFlowTurn(params.gameId, params.chapterId);
       return {
         restoredInput: extractTextContent(plan.userData?.content),
         currentSceneId: pos.currentSceneId,
@@ -645,6 +684,7 @@ export class StoryAgent extends TarvenAgent {
 
       await this.commitSurfaceRewind(host.ctx, agent.session, plan);
       host.workspace.rewindScenePosition(params.gameId, params.chapterId, plan.userSeq);
+      host.workspace.decrementChapterFlowTurn(params.gameId, params.chapterId);
 
       const summaryMd = host.workspace.readObserverDocs(params.gameId, params.domain).summaryMd.trim();
       const correction = createUserMessage({

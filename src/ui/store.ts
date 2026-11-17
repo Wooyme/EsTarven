@@ -66,6 +66,10 @@ export interface TarvenStoreSnapshot {
     busy: boolean;
     error: string | null;
   };
+  flowWishModal: {
+    sessionId: string | null;
+    source: 'toolbar' | 'dock';
+  };
   toastError: string | null;
 }
 
@@ -86,6 +90,10 @@ export class TarvenUiController {
     busy: false,
     error: null,
   };
+  private flowWishModal: TarvenStoreSnapshot['flowWishModal'] = {
+    sessionId: null,
+    source: 'toolbar',
+  };
   private toastError: string | null = null;
   private revision = 0;
   private snapshotCache: TarvenStoreSnapshot;
@@ -105,6 +113,7 @@ export class TarvenUiController {
       codexFocus: this.codexFocus,
       chapterSetupTarget: this.chapterSetupTarget,
       newStoryModal: this.newStoryModal,
+      flowWishModal: this.flowWishModal,
       toastError: this.toastError,
     };
   }
@@ -407,6 +416,17 @@ export class TarvenUiController {
     this.newStoryModal = { open: false, games: [], busy: false, error: null };
     this.emit();
     this.bridge.layout?.selectPanel?.(null);
+  }
+
+  openFlowWishModal(sessionId: string, source: 'toolbar' | 'dock' = 'toolbar'): void {
+    this.flowWishModal = { sessionId, source };
+    this.emit();
+  }
+
+  closeFlowWishModal(): void {
+    if (!this.flowWishModal.sessionId) return;
+    this.flowWishModal = { sessionId: null, source: 'toolbar' };
+    this.emit();
   }
 
   async launchNewCoCreationStory(inheritFromGameId?: string): Promise<string> {

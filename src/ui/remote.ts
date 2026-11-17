@@ -24,6 +24,8 @@ export const MODEL_ROLES = {
   archive: '章节整理 SubAgent',
   character: '人物设计 SubAgent',
   scene: '场景构思 SubAgent',
+  flow: '剧情流向设计 SubAgent',
+  flowObserver: '剧情流向观察 Agent',
   characterObserver: '人物偏好分析 Agent',
   plotObserver: '情节偏好分析 Agent',
   worldObserver: '世界偏好分析 Agent',
@@ -123,6 +125,13 @@ export interface EventLogRecord {
   sourceRanges: SourceRange[];
 }
 
+export interface ChapterWishPublic {
+  wishId: string;
+  wish: string;
+  status: 'active' | 'completed';
+  createdAt: string;
+}
+
 export interface ChapterRecord {
   id: string;
   number: number;
@@ -139,6 +148,7 @@ export interface ChapterRecord {
   sourceId?: string;
   continuation: string;
   events: EventLogRecord[];
+  activeWish?: ChapterWishPublic | null;
 }
 
 export interface ScenePositionState {
@@ -216,6 +226,7 @@ export interface DashboardState {
   chapters: ChapterRecord[];
   chapter?: ChapterRecord;
   summary?: SummaryDraftView;
+  activeWish?: ChapterWishPublic | null;
 }
 
 export interface CharacterProposalPublic {
@@ -284,7 +295,8 @@ export type FeedbackUiEntry =
   | 'world_setting'
   | 'preference_tab'
   | 'regenerate'
-  | 'consultation_review';
+  | 'consultation_review'
+  | 'flow_archive';
 
 export interface FeedbackTarget {
   type: 'character' | 'location' | 'world_setting' | 'story_message' | 'game';
@@ -335,6 +347,7 @@ export const TARVEN_RPC_METHODS = [
   'playerCharacterUpdate',
   'feedback',
   'preferenceCorrection',
+  'flowWishSubmit',
 ] as const;
 
 export type TarvenRpcMethod = (typeof TARVEN_RPC_METHODS)[number];
@@ -449,6 +462,13 @@ export interface TarvenRpcMap {
   preferenceCorrection: {
     input: PreferenceCorrectionInput;
     output: { ok: true; feedbackEventId?: string };
+  };
+  flowWishSubmit: {
+    input: {
+      dshSessionId: string;
+      wish: string;
+    };
+    output: ChapterWishPublic;
   };
 }
 

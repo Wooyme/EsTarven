@@ -4,6 +4,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import {
   OBSERVER_DOMAINS,
   type ChapterRecord,
+  type ChapterWishPublic,
   type ConsultationReviewRow,
   type DashboardState,
   type FeedbackInput,
@@ -27,28 +28,34 @@ import {
 import {
   CharacterDesignerAgent,
   ConsultationReviewGate,
+  FlowDesignerAgent,
   SceneDesignerAgent,
 } from './designers/index.ts';
 import {
   CharacterObserverAgent,
+  FlowObserverAgent,
   ObserverCoordinator,
   PlotObserverAgent,
   SceneObserverAgent,
   WorldObserverAgent,
   WritingObserverAgent,
+  type FlowTimeoutObservationResult,
 } from './observers/index.ts';
 import {
   ArchiveAgent,
   CoCreationAgent,
   StoryAgent,
   effectiveAssistantMessageIds,
+  extractChapterTranscript,
 } from './story/index.ts';
-import { GameWorkspace } from './workspace.ts';
+import { GameWorkspace, type TranscriptTurnInput } from './workspace.ts';
 
 const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
   'tarven-archive': 'archive',
   'tarven-character': 'character',
   'tarven-scene': 'scene',
+  'tarven-flow': 'flow',
+  'tarven-flow-observer': 'flowObserver',
   'tarven-character-observer': 'characterObserver',
   'tarven-plot-observer': 'plotObserver',
   'tarven-world-observer': 'worldObserver',
@@ -62,6 +69,7 @@ function inferFeedbackDomain(input: FeedbackInput): ObserverDomain | 'shared' {
   }
   switch (input.uiEntry) {
     case 'message_plot':
+    case 'flow_archive':
       return 'plot';
     case 'message_writing':
       return 'writing';
@@ -95,6 +103,8 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   readonly archiveAgent: ArchiveAgent;
   readonly characterDesigner: CharacterDesignerAgent;
   readonly sceneDesigner: SceneDesignerAgent;
+  readonly flowDesigner: FlowDesignerAgent;
+  readonly flowObserver: FlowObserverAgent;
   readonly agentsByRole: Readonly<Record<ModelRole, TarvenAgent>>;
 
   private readonly configuredTopLevelAgents = new Map<Agent, { key: string; dispose: () => void }>();
@@ -112,6 +122,8 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     this.archiveAgent = new ArchiveAgent(getRuntime);
     this.characterDesigner = new CharacterDesignerAgent(getRuntime);
     this.sceneDesigner = new SceneDesignerAgent(getRuntime);
+    this.flowDesigner = new FlowDesignerAgent(getRuntime);
+    this.flowObserver = new FlowObserverAgent(getRuntime, () => this.flowDesigner);
 
     const charObs = new CharacterObserverAgent(getRuntime);
     const plotObs = new PlotObserverAgent(getRuntime);
@@ -125,6 +137,8 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       archive: this.archiveAgent,
       character: this.characterDesigner,
       scene: this.sceneDesigner,
+      flow: this.flowDesigner,
+      flowObserver: this.flowObserver,
       characterObserver: charObs,
       plotObserver: plotObs,
       worldObserver: worldObs,
@@ -664,6 +678,130 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     });
     const queued = this.observers.enqueueFeedback(envelope, input.dshSessionId);
     return { ok: true, feedbackEventId: queued.feedbackEventId };
+  }
+
+  private async readSessionEvents(sessionId: string | undefined): Promise<any[]> {
+    if (!sessionId) return [];
+    const ctx = this.ctx as any;
+    const live = ctx.agents?.get?.(sessionId)?.session ?? ctx.sessions?.get?.(sessionId);
+    if (live?.snapshotEvents) {
+      return live.snapshotEvents();
+    }
+    if (ctx.sessionPersistence?.open) {
+      try {
+        const handle = await ctx.sessionPersistence.open(sessionId, 'read');
+        try {
+          return (await handle.read()).events;
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  private async extractRecentChapterTurns(
+    sessionId: string | undefined,
+    maxMessages = 8,
+  ): Promise<{ turns: TranscriptTurnInput[]; latestSeq: number }> {
+    const events = await this.readSessionEvents(sessionId);
+    const allTurns = extractChapterTranscript(events);
+    const latestSeq = events.reduce(
+      (max, e) => (typeof e?.seq === 'number' && e.seq > max ? e.seq : max),
+      0,
+    );
+    return {
+      turns: allTurns.slice(-maxMessages),
+      latestSeq,
+    };
+  }
+
+  private async extractTurnsSinceSeq(
+    sessionId: string | undefined,
+    minSeq: number,
+  ): Promise<{ turns: TranscriptTurnInput[]; latestSeq: number }> {
+    const events = await this.readSessionEvents(sessionId);
+    const allTurns = extractChapterTranscript(events);
+    const latestSeq = events.reduce(
+      (max, e) => (typeof e?.seq === 'number' && e.seq > max ? e.seq : max),
+      0,
+    );
+    const turns = allTurns.filter((t) => t.seq === undefined || t.seq > minSeq);
+    return {
+      turns,
+      latestSeq,
+    };
+  }
+
+  async flowWishSubmit(
+    input: TarvenRpcMap['flowWishSubmit']['input'],
+  ): Promise<ChapterWishPublic> {
+    const dshSessionId = input?.dshSessionId?.trim();
+    const wish = input?.wish?.trim();
+    if (!dshSessionId) {
+      throw new Error('缺少当前章节会话标识');
+    }
+    if (!wish) {
+      throw new Error('请输入具体的剧情心愿内容');
+    }
+    const binding = this.resolveSession(dshSessionId);
+    if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
+      throw new Error('只能在正在进行的章节正文会话中提交心愿');
+    }
+    const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
+    if (chapter.status !== 'playing' || chapter.summarySessionId) {
+      throw new Error('当前章节正在整理归档或已结束，无法提交心愿');
+    }
+
+    const { turns: recentTurns, latestSeq } = await this.extractRecentChapterTurns(
+      chapter.sessionId ?? dshSessionId,
+      8,
+    );
+
+    const saved = await this.flowDesigner.generateFlow({
+      gameId: binding.gameId,
+      chapterId: chapter.id,
+      parentSessionId: dshSessionId,
+      wish,
+      wishStartSeq: latestSeq,
+      lastDesignSeq: latestSeq,
+      recentTurns,
+    });
+
+    return {
+      wishId: saved.wishId,
+      wish: saved.wish,
+      status: saved.status,
+      createdAt: saved.createdAt,
+    };
+  }
+
+  async scheduleFlowObserverTimeout(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId?: string;
+  }): Promise<FlowTimeoutObservationResult | undefined> {
+    try {
+      const flow = this.workspace.readChapterFlow(params.gameId, params.chapterId);
+      if (!flow || flow.status !== 'active') return undefined;
+      const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
+      const targetSessionId = params.sessionId ?? chapter.sessionId;
+      const { turns: turnsSinceWish, latestSeq } = await this.extractTurnsSinceSeq(
+        targetSessionId,
+        flow.wishStartSeq,
+      );
+      return await this.flowObserver.observeTimeout({
+        gameId: params.gameId,
+        chapterId: params.chapterId,
+        parentSessionId: targetSessionId,
+        turnsSinceWish,
+        latestSeq,
+      });
+    } catch {
+      return undefined;
+    }
   }
 }
 

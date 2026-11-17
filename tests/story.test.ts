@@ -22,6 +22,8 @@ import {
   effectiveDialogueEvents,
   extractChapterTranscript,
 } from '../src/agents/story/index.ts';
+import { FlowDesignerAgent } from '../src/agents/designers/index.ts';
+import { FlowObserverAgent, validateFlowObserverDirectory } from '../src/agents/observers/index.ts';
 import {
   GameWorkspace,
   MIN_EVENT_LOG_CHARS,
@@ -333,6 +335,7 @@ function createMockHarness(rootDir: string) {
   };
 
   return {
+    hostRuntime,
     workspace,
     ctx,
     globalTools,
@@ -481,6 +484,7 @@ test('StoryAgent denies bash/file tools, omits Root/Owner & foreshadowing framin
       assert.equal(visibleNames.includes(forbidden), false, `StoryAgent must NOT see ${forbidden}`);
     }
     assert.deepEqual(visibleNames.sort(), [
+      'advance_flow_node',
       'consult_scene',
       'design_character',
       'enter_scene',
@@ -1878,6 +1882,309 @@ test('CoCreationAgent uses concise XML dual-register sandboxing, Role+Appellatio
     assert.match(readyCtx, /正文文风备忘（仅用于后续章节，勿改变当前引导口吻）：- 简练白描，不排比煽情。/);
     assert.match(readyCtx, /既往阅读偏好参考[\s\S]*偏爱市井慢节奏日常/);
     assert.doesNotMatch(readyCtx, /PROFILE\.md/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Flow lifecycle: StoryAgent sees only single active node, advances via advance_flow_node, triggers FlowObserver on timeout (keep vs redesign_flow), and feeds FLOW_SUMMARY.md into PlotObserver on archive', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-flow-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    const flowDesigner = new FlowDesignerAgent(() => h.hostRuntime);
+    const flowObserver = new FlowObserverAgent(() => h.hostRuntime, () => flowDesigner);
+    const timeoutTriggers: { gameId: string; chapterId: string; sessionId?: string }[] = [];
+    h.hostRuntime.scheduleFlowObserverTimeout = (params: {
+      gameId: string;
+      chapterId: string;
+      sessionId?: string;
+    }) => {
+      timeoutTriggers.push(params);
+    };
+
+    h.workspace.createGame({ gameId: 'g-flow', title: '海雾钟表铺' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g-flow'), 'WORLD.md'), '# 海雾钟表铺\n\n海边小镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-flow'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 林深\n---\n\n钟表匠。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g-flow'), 'OPENING.md'), '# 开篇情境\n\n雨夜修表。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g-flow');
+    h.workspace.upsertSubject('g-flow', {
+      id: 'char-arthur',
+      name: '阿瑟',
+      kind: 'individual',
+      knownFacts: '隔壁老修表匠',
+    });
+
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+    });
+    const session = h.agentsMap.get(sessionId)!.session;
+
+    const appendCompletedTurn = (
+      sess: any,
+      turnNo: number,
+      userText: string,
+      assistantMsgId: string,
+      assistantText: string,
+    ) => {
+      sess.append('turn/start', { turn: turnNo });
+      sess.append(
+        'user/message',
+        createUserMessage({ content: [{ type: 'text', text: userText }], source: { kind: 'user' } as any }),
+        { surfaceOp: 'append' },
+      );
+      sess.append(
+        'assistant/message',
+        {
+          turn: turnNo,
+          message: {
+            id: assistantMsgId,
+            role: 'assistant',
+            content: [{ type: 'text', text: assistantText }],
+          },
+        },
+        { surfaceOp: 'append' },
+      );
+      sess.append('turn/end', { turn: turnNo, reason: { kind: 'completed' } });
+    };
+
+    // Seed initial flow with 2 nodes: node-1 (maxTurns: 2), node-2 (maxTurns: 3)
+    h.workspace.writeFlowProposal('g-flow', 'rev-init', {
+      emotionalComparison: 'HIDDEN_EMOTIONAL_ARC_991：从平静修表转向神秘访客带来的好奇感',
+      logicalComparison: 'HIDDEN_LOGICAL_ARC_992：由巡夜老周引路敲门再到学姐苏瑾现身',
+      nodes: [
+        {
+          id: 'node-1',
+          maxTurns: 2,
+          ownerNames: ['林深', '阿瑟'],
+          summary: 'FIRST_NODE_MILESTONE：阿瑟指着窗外海雾提到码头刚靠岸了一艘外地客船',
+        },
+        {
+          id: 'node-2',
+          maxTurns: 3,
+          ownerNames: ['林深', '苏瑾'],
+          summary: 'FUTURE_SECRET_NODE_2：远道修钟师苏瑾携古董八音盒推门而入',
+        },
+      ],
+    });
+    h.workspace.promoteFlowProposal('g-flow', chapter.id, 'rev-init', {
+      wish: 'RAW_PLAYER_WISH_993：希望远道修钟师苏瑾带着古董八音盒登场',
+      wishStartSeq: 0,
+      lastDesignSeq: 0,
+    });
+
+    // 1. Single-node blind visibility: StoryAgent sees ONLY node-1, NEVER node-2 or raw wish/comparisons
+    const ctxNode1 = h.storyAgent.buildRuntimeContext({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+      sessionId,
+    });
+    assert.match(ctxNode1, /FIRST_NODE_MILESTONE/);
+    assert.doesNotMatch(ctxNode1, /FUTURE_SECRET_NODE_2/);
+    assert.doesNotMatch(ctxNode1, /RAW_PLAYER_WISH_993/);
+    assert.doesNotMatch(ctxNode1, /HIDDEN_EMOTIONAL_ARC_991/);
+    assert.doesNotMatch(ctxNode1, /HIDDEN_LOGICAL_ARC_992/);
+    assert.doesNotMatch(ctxNode1, /node-1|node-2|FLOW\.md/);
+
+    // 2. Two player turns without calling `advance_flow_node` -> counter reaches maxTurns (2) -> triggers timeout!
+    appendCompletedTurn(session, 1, '我低头继续给怀表上发条。', 'm-f1', '阿瑟在一旁安静看着你擦拭齿轮。');
+    assert.equal(h.workspace.readChapterFlow('g-flow', chapter.id)?.turnCounter, 1);
+    assert.equal(timeoutTriggers.length, 0);
+
+    appendCompletedTurn(session, 2, '我顺手泡了一壶热红茶递给阿瑟。', 'm-f2', '阿瑟双手接过茶杯道了声谢。');
+    assert.equal(h.workspace.readChapterFlow('g-flow', chapter.id)?.turnCounter, 2);
+    assert.equal(timeoutTriggers.length, 1);
+    assert.equal(timeoutTriggers[0]!.chapterId, chapter.id);
+
+    // 3. Validate FlowObserver directory checks (rejects empty or metadata-leaking FLOW_SUMMARY.md)
+    const flowDir = h.workspace.chapterFlowDir('g-flow', chapter.id);
+    assert.match(validateFlowObserverDirectory(flowDir) ?? '', /不能为空/);
+    h.workspace.writeChapterFlowSummary(
+      'g-flow',
+      chapter.id,
+      '# 本章心愿流向观察总结\n\n参考 FLOW.md 与 node-1，置信度: 0.85。\n',
+    );
+    assert.match(validateFlowObserverDirectory(flowDir) ?? '', /不得暴露内部文件名/);
+
+    // 4. FlowObserver Decision ① (`keep_current_node`): player is interested, just pacing slowly -> writes summary & resets timer
+    const origStartActivation = h.ctx.subagents.startActivation;
+    h.ctx.subagents.startActivation = async (spec: any) => {
+      if (spec.agentPreset === 'tarven-flow-observer') {
+        writeFileAtomic(
+          path.join(spec.cwd, 'FLOW_SUMMARY.md'),
+          '# 本章心愿流向观察总结\n\n- 玩家正沉浸于与阿瑟的泡茶日常互动，并不排斥码头来客话题，只是偏好慢节奏铺垫。\n',
+        );
+      }
+      return origStartActivation(spec);
+    };
+
+    const obsRes1 = await flowObserver.observeTimeout({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+      turnsSinceWish: extractChapterTranscript(session.snapshotEvents()),
+      latestSeq: 8,
+    });
+    assert.equal(obsRes1.decision, 'keep_current_node');
+    assert.equal(obsRes1.flow?.currentNodeIndex, 0);
+    assert.equal(obsRes1.flow?.turnCounter, 0);
+    assert.equal(obsRes1.flow?.designVersion, 1);
+
+    // 5. FlowObserver Decision ② (`redesign_flow`): calls `redesign_flow` tool -> invokes FlowDesigner, replaces nodes!
+    const redesignTool = flowObserver.extraTools(h.ctx).find((t) => t.name === 'redesign_flow')!;
+    assert.ok(redesignTool);
+
+    h.ctx.subagents.startActivation = async (spec: any) => {
+      if (spec.agentPreset === 'tarven-flow-observer') {
+        writeFileAtomic(
+          path.join(spec.cwd, 'FLOW_SUMMARY.md'),
+          '# 本章心愿流向观察总结\n\n- 玩家更关注店内的旧钟表图纸，偏离了码头客船切入点，适合改为借图纸线索引出修钟师苏瑾。\n',
+        );
+        const obsSub = h.agentsMap.get(spec.childId ?? `sub-obs`) ?? {
+          session: { id: 'sub-obs', header: { cwd: spec.cwd, parentSession: sessionId } },
+        };
+        await (redesignTool as any).execute(
+          { guidance: '顺应玩家泡茶看图纸的节奏，直接由阿瑟认出图纸出自苏瑾之手' },
+          { agent: obsSub },
+        );
+      } else if (spec.agentPreset === 'tarven-flow') {
+        // Verify FlowDesigner receives the observer summary!
+        const promptText = spec.prompt.map((b: any) => b.text).join('\n');
+        assert.match(promptText, /偏离了码头客船切入点/);
+        writeFileAtomic(
+          path.join(spec.cwd, 'PROPOSAL.md'),
+          `# 剧情流向节点方案
+
+## 剧情情绪比较
+
+- 顺应室内品茶看图的温和节奏，自然引出对图纸作者的好奇
+
+## 剧情逻辑比较
+
+- 阿瑟认出桌上图纸字迹属于老友苏瑾，话音刚落门外传来叩门声
+
+## 节点序列
+
+### [node-1] maxTurns: 3 | owners: 林深, 阿瑟
+
+REDESIGNED_NODE_1：阿瑟喝茶时瞥见柜台图纸，认出是修钟师苏瑾的手笔
+
+### [node-2] maxTurns: 2 | owners: 林深, 苏瑾
+
+REDESIGNED_NODE_2：苏瑾恰好循着旧址找来钟表铺，向林深出示八音盒机芯
+`,
+        );
+      }
+      return origStartActivation(spec);
+    };
+
+    const obsRes2 = await flowObserver.observeTimeout({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+      turnsSinceWish: extractChapterTranscript(session.snapshotEvents()),
+      latestSeq: 10,
+    });
+    assert.equal(obsRes2.decision, 'redesign_flow');
+    assert.equal(obsRes2.flow?.designVersion, 2);
+    assert.equal(obsRes2.flow?.currentNodeIndex, 0);
+    assert.equal(obsRes2.flow?.turnCounter, 0);
+
+    // StoryAgent now sees REDESIGNED_NODE_1 (and NOT REDESIGNED_NODE_2)
+    const ctxAfterRedesign = h.storyAgent.buildRuntimeContext({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+      sessionId,
+    });
+    assert.match(ctxAfterRedesign, /REDESIGNED_NODE_1/);
+    assert.doesNotMatch(ctxAfterRedesign, /REDESIGNED_NODE_2/);
+    assert.doesNotMatch(ctxAfterRedesign, /FIRST_NODE_MILESTONE/);
+
+    // 6. StoryAgent reaches REDESIGNED_NODE_1 and calls `advance_flow_node` during Turn 3
+    const advanceTool = h.storyAgent.extraTools(h.ctx).find((t) => t.name === 'advance_flow_node')!;
+    assert.ok(advanceTool);
+
+    session.append('turn/start', { turn: 3 });
+    session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '我把柜台上的图纸推给阿瑟看。' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    session.append('tool/call', { callId: 'call-adv-1', name: 'advance_flow_node' });
+    const advJson1 = JSON.parse(
+      await (advanceTool as any).execute(
+        { reachedSummary: '阿瑟认出了苏瑾的图纸字迹' },
+        { agent: h.agentsMap.get(sessionId) },
+      ),
+    );
+    assert.equal(advJson1.status, 'advanced');
+    assert.match(advJson1.nextNode.summary, /REDESIGNED_NODE_2/);
+    session.append(
+      'assistant/message',
+      {
+        turn: 3,
+        message: {
+          id: 'm-f3',
+          role: 'assistant',
+          content: [{ type: 'text', text: '阿瑟端详图纸，认出这是苏瑾的字迹，恰在此时门环轻响。' }],
+        },
+      },
+      { surfaceOp: 'append' },
+    );
+    session.append('turn/end', { turn: 3, reason: { kind: 'completed' } });
+
+    // Because `advance_flow_node` was called in Turn 3, `turnCounter` for REDESIGNED_NODE_2 remains 0!
+    const flowAfterAdv1 = h.workspace.readChapterFlow('g-flow', chapter.id)!;
+    assert.equal(flowAfterAdv1.currentNodeIndex, 1);
+    assert.equal(flowAfterAdv1.turnCounter, 0);
+
+    // StoryAgent calls `advance_flow_node` again when REDESIGNED_NODE_2 is reached -> completes flow!
+    const advJson2 = JSON.parse(
+      await (advanceTool as any).execute({}, { agent: h.agentsMap.get(sessionId) }),
+    );
+    assert.equal(advJson2.status, 'completed');
+    assert.equal(h.workspace.readChapterFlow('g-flow', chapter.id)?.status, 'completed');
+
+    // 7. Archive chapter -> confirmArchive automatically feeds FLOW_SUMMARY.md into PlotObserver (`flow_archive`)!
+    h.ctx.subagents.startActivation = origStartActivation;
+    const openedArchive = await h.archiveAgent.openOrResumeArchiveSession({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+    });
+    const source = h.workspace.readChapterSource('g-flow', chapter.id);
+    h.workspace.writeArchiveDraft('g-flow', chapter.id, {
+      sourceId: source.id,
+      continuation: '苏瑾带着八音盒在钟表铺落座。',
+      events: [
+        {
+          id: 'evt-1',
+          chapterId: chapter.id,
+          text: '林深与阿瑟品茶查看苏瑾的图纸。',
+          ownerIds: ['protagonist', 'char-arthur'],
+          sourceRanges: [{ startLine: 1, endLine: source.lineCount }],
+        },
+      ],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+    });
+
+    const feedbackCountBefore = h.processedFeedbacks.length;
+    const archivedChapter = await h.archiveAgent.confirmArchive({
+      gameId: 'g-flow',
+      chapterId: chapter.id,
+    });
+    assert.equal(archivedChapter.status, 'archived');
+    assert.equal(h.processedFeedbacks.length, feedbackCountBefore + 1);
+    const flowArchiveFb = h.processedFeedbacks.at(-1)!;
+    assert.equal(flowArchiveFb.domain, 'plot');
+    assert.equal(flowArchiveFb.payload.uiEntry, 'flow_archive');
+    assert.match(String(flowArchiveFb.payload.freeText), /偏离了码头客船切入点/);
+    assert.ok(openedArchive.summarySessionId);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -85,15 +85,15 @@ export const ALL_METADATA_LEAK_CATEGORIES: readonly MetadataLeakCategory[] =
  */
 export const METADATA_LEAK_PATTERNS: Readonly<Record<MetadataLeakCategory, RegExp>> = {
   internal_filename:
-    /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|PROPOSAL|DIRECTION|WORLD|PROTAGONIST|OPENING|CHAPTER|GAME|REVIEW|AGENT|ARCHIVE_DRAFT)\.md\b|\b(?:events|turns|text-snapshots)\.jsonl\b|\bsource-[A-Za-z0-9_-]{4,}\.(?:txt|jsonl)\b|(?:subjects|characters|scenes|settings)\/[A-Za-z0-9_.*-]+\.md\b/i,
+    /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|PROPOSAL|DIRECTION|WORLD|PROTAGONIST|OPENING|CHAPTER|GAME|REVIEW|AGENT|ARCHIVE_DRAFT|FLOW|FLOW_SUMMARY)\.md\b|\b(?:events|turns|text-snapshots)\.jsonl\b|\bsource-[A-Za-z0-9_-]{4,}\.(?:txt|jsonl)\b|(?:subjects|characters|scenes|settings|flow)\/[A-Za-z0-9_.*-]+\.md\b/i,
   machine_id:
-    /\b(?:evt|hyp|obs|turn|msg|char|subj|scene|setting|ch|rev|game)-(?:[A-Za-z0-9_-]{3,}|\d[A-Za-z0-9_-]*)\b/i,
+    /\b(?:evt|hyp|obs|turn|msg|char|subj|scene|setting|ch|rev|game|wish|node)-(?:[A-Za-z0-9_-]{3,}|\d[A-Za-z0-9_-]*)\b/i,
   hash_signature:
     /\b(?:sha256|sha1|md5|hash)\s*[:=：]\s*[0-9a-f]{6,64}\b|\b[0-9a-f]{24,64}\b/i,
   confidence_score:
     /(?:置信度|确信度|把握度|\bconfidence\b)\s*[:：=]?\s*(?:\d+(?:\.\d+)?%?)|(?:\b0\.\d+\b|\b1\.0+\b|\b\d{1,3}%)\s*(?:置信度|确信度|把握度|\bconfidence\b)/i,
   observer_term:
-    /\b(?:CharacterObserver|PlotObserver|WorldObserver|SceneObserver|WritingObserver|ObserverAgent|ObserverCoordinator)\b|\bObservers?(?:\s*(?:调度|队列|游标|状态|后台|分析器))?(?![A-Za-z0-9_])|观察器|观察代理|调度状态|后台观察/i,
+    /\b(?:CharacterObserver|PlotObserver|WorldObserver|SceneObserver|WritingObserver|FlowObserver|FlowDesigner|ObserverAgent|ObserverCoordinator)\b|\bObservers?(?:\s*(?:调度|队列|游标|状态|后台|分析器))?(?![A-Za-z0-9_])|观察器|观察代理|调度状态|后台观察/i,
   meta_ontology:
     /\b(?:Root|Owner|ownerId|ownerIds)\b|群体意志|神秘意志|主导意志|归属主体/i,
 };

@@ -28,6 +28,7 @@ import {
   type ArchiveDraftState,
 } from '../workspace.ts';
 import { assertSafeIdentifier } from '../../validators/identifier-safety.ts';
+import { extractCleanFlowSummaryBody } from '../observers/flow.ts';
 import { extractChapterTranscript } from './story.ts';
 
 const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting'] as const;
@@ -1145,6 +1146,31 @@ export class ArchiveAgent extends TarvenAgent {
       params.chapterId,
       chapter.revision,
     );
+
+    const flowSummaryRaw = host.workspace.readChapterFlowSummary(params.gameId, params.chapterId);
+    const cleanFlowSummary = extractCleanFlowSummaryBody(flowSummaryRaw);
+    if (cleanFlowSummary) {
+      const flow = host.workspace.readChapterFlow(params.gameId, params.chapterId);
+      const flowFeedbackText = [
+        flow
+          ? `本章玩家心愿：${flow.wish}（章节收尾状态：${flow.status === 'completed' ? '已达成' : '未完全达成'}）`
+          : '',
+        `本章心愿节点推进与玩家互动观察总结：\n${cleanFlowSummary}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const fb = host.workspace.recordFeedback({
+        gameId: params.gameId,
+        chapterId: params.chapterId,
+        uiEntry: 'flow_archive',
+        target: { type: 'game', id: params.gameId },
+        domain: 'plot',
+        polarity: 'undetermined',
+        freeText: flowFeedbackText,
+        scope: 'long_term',
+      });
+      host.observers.enqueueFeedback(fb, chapter.sessionId ?? summarySessionId);
+    }
 
     const ctx = host.ctx as any;
     ctx.subagents?.interrupt?.(summarySessionId, { kind: 'user' });

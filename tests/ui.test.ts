@@ -724,6 +724,12 @@ async function bootUiPlugin(options: {
     }),
     feedback: () => ({ accepted: true, feedbackEventId: 'evt-fb-1' }),
     preferenceCorrection: () => ({ ok: true, feedbackEventId: 'evt-pref-1' }),
+    flowWishSubmit: (input) => ({
+      wishId: 'wish-mock-1',
+      wish: input.wish,
+      status: 'active',
+      createdAt: '2026-11-17T10:00:00.000Z',
+    }),
   };
 
   for (const method of Object.keys(defaultHandlers)) {
@@ -1446,7 +1452,7 @@ test('ModelSettings renders all 10 roles, refreshes catalog, and saves staged se
 
     const rows = pageTree.findAll((n) => Boolean(n.props['data-role']));
     assert.equal(rows.length, Object.keys(MODEL_ROLES).length);
-    assert.equal(rows.length, 10);
+    assert.equal(rows.length, 12);
 
     // Open `coCreation` role dropdown and pick `deepseek-reasoner`
     const coCreationRow = rows.find((r) => r.props['data-role'] === 'coCreation')!;
@@ -1867,8 +1873,8 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
     await flushAsync();
     pageTree.rerender();
 
-    // Keeps all 10 `data-role` model rows intact alongside 2 `data-tone-role` tone rows, zero Modals
-    assert.equal(pageTree.findAll((n) => Boolean(n.props['data-role'])).length, 10);
+    // Keeps all 12 `data-role` model rows intact alongside 2 `data-tone-role` tone rows, zero Modals
+    assert.equal(pageTree.findAll((n) => Boolean(n.props['data-role'])).length, 12);
     const toneSection = pageTree.findByTestId('tarven-tone-settings');
     assert.ok(toneSection);
     const toneRows = pageTree.findAll((n) => Boolean(n.props['data-tone-role']));
@@ -2116,6 +2122,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
       assert.equal(live.getMountCount(), 1);
 
       const listeners = new Set<() => void>();
+      let lastMutatePromise: Promise<boolean> = Promise.resolve(true);
       const readDescriptor = () =>
         live.ctx.settings
           .describe({ redactSecrets: true })
@@ -2137,17 +2144,21 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
-        async mutate(ops: any[], expectedRevision?: number) {
-          try {
-            await live.ctx.settings.mutate('dsh-tarven-plugin', ops, expectedRevision);
-            for (const l of listeners) l();
-            return true;
-          } catch {
-            // Mirrors `ConfigFormController.recover`: refresh descriptor on rejection and return false
-            readDescriptor();
-            for (const l of listeners) l();
-            return false;
-          }
+        mutate(ops: any[], expectedRevision?: number) {
+          const p = (async () => {
+            try {
+              await live.ctx.settings.mutate('dsh-tarven-plugin', ops, expectedRevision);
+              for (const l of listeners) l();
+              return true;
+            } catch {
+              // Mirrors `ConfigFormController.recover`: refresh descriptor on rejection and return false
+              readDescriptor();
+              for (const l of listeners) l();
+              return false;
+            }
+          })();
+          lastMutatePromise = p;
+          return p;
         },
       };
 
@@ -2165,6 +2176,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         pageTree.rerender();
 
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
@@ -2186,6 +2198,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         });
         pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
@@ -2201,6 +2214,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
         pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
@@ -2215,6 +2229,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         pageTree.findButton('QQ / 微信即时私聊')!.props.onClick();
         pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
@@ -2227,6 +2242,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         pageTree.findByTestId('tarven-scene-clear-btn')!.props.onClick();
         pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
@@ -2407,6 +2423,110 @@ test('ModelSettings Chat Scene section supports preset Menu, custom single-line 
     ]);
 
     pageTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('FlowWishModal & Toolbar/Dock entry support submitting and replacing chapter wishes while hiding internal flow nodes', async () => {
+  let latestActiveWish: {
+    wishId: string;
+    wish: string;
+    status: 'active' | 'completed';
+    createdAt: string;
+  } | null = null;
+
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      state: () => {
+        const base = makeSampleDashboard();
+        if (!latestActiveWish) return base;
+        return {
+          ...base,
+          activeWish: latestActiveWish,
+          chapter: base.chapter ? { ...base.chapter, activeWish: latestActiveWish } : undefined,
+        };
+      },
+      flowWishSubmit: async (input) => {
+        latestActiveWish = {
+          wishId: 'wish-ui-1',
+          wish: input.wish,
+          status: 'active',
+          createdAt: '2026-11-17T12:00:00.000Z',
+        };
+        return latestActiveWish;
+      },
+    },
+  });
+
+  try {
+    const toolbarSlot = env.registeredSlots.get('conversation.input.left')?.[0];
+    assert.ok(toolbarSlot, 'conversation.input.left must register tarven-flow-wish');
+    assert.equal(toolbarSlot.options.id, 'tarven-flow-wish');
+
+    const dockSlot = env.registeredSlots.get('conversation.input.dock')?.[0]!;
+    const dockTree = env.harness.mount(dockSlot.component, { sessionId: 'sess-play' });
+    const toolbarTree = env.harness.mount(toolbarSlot.component, { sessionId: 'sess-play' });
+    await flushAsync();
+    dockTree.rerender();
+    toolbarTree.rerender();
+
+    // 1. Both Toolbar and DockBar show `许下心愿` button on active playing chapter
+    const toolbarBtn = toolbarTree.findByTestId('tarven-flow-toolbar-btn');
+    const dockWishBtn = dockTree.findByTestId('tarven-dock-wish-btn');
+    assert.ok(toolbarBtn);
+    assert.ok(dockWishBtn);
+    assert.match(env.harness.mount(() => toolbarBtn, {}).text(), /许下心愿/);
+
+    // 2. Click toolbar button -> opens Modal inside toolbarTree (and NOT inside dockTree)
+    toolbarBtn.props.onClick();
+    toolbarTree.rerender();
+    dockTree.rerender();
+    assert.equal(toolbarTree.findAll((n) => n.props.role === 'dialog').length, 1);
+    assert.equal(dockTree.findAll((n) => n.props.role === 'dialog').length, 0);
+
+    // 3. Type wish and submit -> calls `flowWishSubmit`, refreshes state, closes Modal, updates button label to `修改剧情心愿`
+    const wishInput = toolbarTree.findByTestId('tarven-flow-wish-input')!;
+    wishInput.props.onChange({
+      target: { value: '希望有位远道修钟师带着古董八音盒登场' },
+    });
+    toolbarTree.rerender();
+
+    const submitBtn = toolbarTree.findByTestId('tarven-flow-wish-submit')!;
+    assert.equal(submitBtn.props.disabled, false);
+    submitBtn.props.onClick();
+    await flushAsync();
+    toolbarTree.rerender();
+    dockTree.rerender();
+
+    const submitCall = env.rpcCalls.find((c) => c.method === 'flowWishSubmit');
+    assert.ok(submitCall);
+    assert.deepEqual(JSON.parse(JSON.stringify(submitCall.input)), {
+      dshSessionId: 'sess-play',
+      wish: '希望有位远道修钟师带着古董八音盒登场',
+    });
+
+    // Modal closed after submit completes
+    assert.equal(toolbarTree.findAll((n) => n.props.role === 'dialog').length, 0);
+    // Button label now reflects active wish (`修改剧情心愿`)
+    assert.match(
+      env.harness.mount(() => toolbarTree.findByTestId('tarven-flow-toolbar-btn')!, {}).text(),
+      /修改剧情心愿/,
+    );
+
+    // 4. Open from Dock button -> displays current wish and replacement notice, without leaking filenames/IDs
+    dockTree.findByTestId('tarven-dock-wish-btn')!.props.onClick();
+    dockTree.rerender();
+    assert.equal(dockTree.findAll((n) => n.props.role === 'dialog').length, 1);
+    const currentWishBanner = dockTree.findByTestId('tarven-flow-current-wish');
+    assert.ok(currentWishBanner);
+    const bannerText = env.harness.mount(() => currentWishBanner, {}).text();
+    assert.match(bannerText, /希望有位远道修钟师带着古董八音盒登场/);
+    assert.match(bannerText, /提交新心愿将直接替换当前未完成的心愿/);
+    assert.doesNotMatch(bannerText, /FLOW\.md|FLOW_SUMMARY\.md|node-1|wish-ui-1/);
+
+    dockTree.unmount();
+    toolbarTree.unmount();
   } finally {
     env.disposeAll();
   }

@@ -1409,3 +1409,152 @@ newSubject:
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('FlowDesignerAgent & flowWishSubmit compare emotional/logical arcs, enforce subject ownership & dynamic maxTurns, and replace active wish', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-flow-designer-test-'));
+  const capsDir = path.join(root, 'caps');
+  fs.mkdirSync(capsDir, { recursive: true });
+
+  try {
+    const capturedFlowPrompts: string[] = [];
+    let proposalCount = 0;
+
+    const env = createMockHostEnvironment({
+      workspaceDir: path.join(root, 'ws'),
+      personaCapsDir: capsDir,
+      subagentBehavior: async (spec) => {
+        if (spec.agentPreset === 'tarven-flow') {
+          proposalCount += 1;
+          capturedFlowPrompts.push(spec.prompt.map((b: any) => b.text).join('\n'));
+          if (proposalCount === 1) {
+            writeFileAtomic(
+              path.join(spec.cwd, 'PROPOSAL.md'),
+              `# 剧情流向节点方案
+
+## 剧情情绪比较
+
+- 当前雨夜修表气氛静谧独处，玩家心愿希望转向故友重逢的温暖惊喜，需先借窗外动静引发期待再揭晓来客身份
+
+## 剧情逻辑比较
+
+- 晚间铺门已掩，需先由街巷巡夜人引路敲门，再让远道而来的钟表匠学姐进店避雨
+
+## 节点序列
+
+### [node-1] maxTurns: 2 | owners: 林渡, 巡夜更夫
+
+窗外雨巷传来问路声，巡夜更夫领着一位避雨旅人叩响钟表铺木门
+
+### [node-2] maxTurns: 4 | owners: 林渡, 苏晚
+
+旅人卸下油纸伞露出旧铜怀表，揭晓其为当年同门学姐苏晚并与林渡叙旧
+`,
+            );
+          } else {
+            writeFileAtomic(
+              path.join(spec.cwd, 'PROPOSAL.md'),
+              `# 剧情流向节点方案
+
+## 剧情情绪比较
+
+- 由室内闲谈自然过渡至共同探查阁楼旧物的悬疑好奇感
+
+## 剧情逻辑比较
+
+- 借核对祖父遗留账册契机，两人一同登上阁楼开启旧木箱
+
+## 节点序列
+
+### [node-1] maxTurns: 3 | owners: 林渡, 苏晚
+
+两人在柜台翻出半页残缺图纸，决定提灯上阁楼寻找配套的发条木匣
+`,
+            );
+          }
+        }
+      },
+    });
+
+    const service = new TarvenService(env.ctx, env.config);
+    const { game } = await service.gamesCoCreateStart({ gameId: 'g-flow-host' });
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 雾钟巷\n\n老城钟表铺。\n');
+    writeFileAtomic(
+      path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 林渡\n---\n\n年轻钟表匠。\n',
+    );
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n雨夜修表。\n');
+    const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+
+    const storySession = env.registerMockAgent('sess-flow-play', { cwd: root });
+    await service.bind({ dshSessionId: storySession.id, gameId: game.gameId, chapterId: chapter.id });
+
+    // Seed 2 dialogue turns in the chapter session
+    storySession.session.append('turn/start', { turn: 1 });
+    storySession.session.append(
+      'user/message',
+      { content: [{ type: 'text', text: '我擦拭着铜怀表外壳，听着窗外的雨声。' }], source: { kind: 'user' } },
+      { surfaceOp: 'append' },
+    );
+    storySession.session.append(
+      'assistant/message',
+      {
+        turn: 1,
+        message: { id: 'm-1', role: 'assistant', content: [{ type: 'text', text: '煤油灯火轻轻摇晃，怀表齿轮发出清脆滴答声。' }] },
+      },
+      { surfaceOp: 'append' },
+    );
+    storySession.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    // 1. Validate turn-stop rejection on invalid PROPOSAL.md (missing owners or out-of-range maxTurns)
+    const badRev = 'rev-flow-bad';
+    const badStaging = service.flowDesigner.resolveCwd({ gameId: game.gameId, reviewId: badRev });
+    const badSub = env.registerMockAgent('sub-flow-bad', {
+      cwd: badStaging,
+      origin: 'subagent',
+      agentPreset: 'tarven-flow',
+    });
+    writeFileAtomic(
+      path.join(badStaging, 'PROPOSAL.md'),
+      `# 剧情流向节点方案\n\n## 剧情情绪比较\n\n- 平稳过渡\n\n## 剧情逻辑比较\n\n- 自然衔接\n\n## 节点序列\n\n### [node-1] maxTurns: 99 | owners: 林渡\n\n测试超限轮次\n`,
+    );
+    assert.match(service.flowDesigner.validateTurnStop(badSub) ?? '', /maxTurns/);
+
+    // 2. Submit initial wish via RPC `flowWishSubmit`
+    const wishRes1 = await service.flowWishSubmit({
+      dshSessionId: storySession.id,
+      wish: '希望失联多年的同门学姐苏晚在雨夜造访钟表铺',
+    });
+    assert.equal(wishRes1.status, 'active');
+    assert.equal(wishRes1.wish, '希望失联多年的同门学姐苏晚在雨夜造访钟表铺');
+    assert.equal(capturedFlowPrompts.length, 1);
+    assert.match(capturedFlowPrompts[0]!, /我擦拭着铜怀表外壳/);
+    assert.match(capturedFlowPrompts[0]!, /剧情情绪/);
+    assert.match(capturedFlowPrompts[0]!, /剧情逻辑/);
+
+    const flow1 = service.workspace.readChapterFlow(game.gameId, chapter.id);
+    assert.ok(flow1);
+    assert.equal(flow1.currentNodeIndex, 0);
+    assert.equal(flow1.turnCounter, 0);
+    assert.equal(flow1.nodes.length, 2);
+    assert.equal(flow1.nodes[0]!.maxTurns, 2);
+    assert.deepEqual(flow1.nodes[0]!.ownerNames, ['林渡', '巡夜更夫']);
+
+    // 3. Submit a new wish in the same chapter -> replaces the old wish & resets to new node-1
+    const wishRes2 = await service.flowWishSubmit({
+      dshSessionId: storySession.id,
+      wish: '希望和苏晚一起去阁楼寻找祖父留下的发条木匣',
+    });
+    assert.notEqual(wishRes2.wishId, wishRes1.wishId);
+    const flow2 = service.workspace.readChapterFlow(game.gameId, chapter.id);
+    assert.ok(flow2);
+    assert.equal(flow2.wish, '希望和苏晚一起去阁楼寻找祖父留下的发条木匣');
+    assert.equal(flow2.nodes.length, 1);
+    assert.equal(flow2.nodes[0]!.maxTurns, 3);
+    assert.equal(flow2.currentNodeIndex, 0);
+    assert.equal(flow2.turnCounter, 0);
+
+    await service.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
