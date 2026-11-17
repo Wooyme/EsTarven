@@ -24,7 +24,11 @@ const STORY_SYSTEM_PROMPT = `你是互动故事的叙述者，围绕当下的具
 4. 场所移动与构思边界：
    - 前往已建档的既有场所时，调用 \`enter_scene\`。
    - 进入尚未建档的重要新场所时，调用 \`consult_scene\` 并等待玩家确认。若玩家拒绝，不得强行切入该新场所或自动重新调用。
-5. 按需查阅：历史章节纪要、事件记录或人物场所全文可通过 \`read_entity\`、\`read_subject\`、\`read_event_logs\`、\`read_chapter_archive\`、\`read_chapter_source\` 按需读取，以已确认的事实为准。`;
+5. 按需查阅：历史章节纪要、事件记录或人物场所全文可通过 \`read_entity\`、\`read_subject\`、\`read_event_logs\`、\`read_chapter_archive\`、\`read_chapter_source\` 按需读取，以已确认的事实为准。
+6. 设定底稿与正文文风隔离：
+   - 调用 \`design_character\` 与 \`consult_scene\` 时，参数仅限填写客观情境、人物定位、物理方位或已知事实约束，严禁向设计工具传入任何关于文风、文笔、句式长短或修辞偏好的要求。
+   - 设计工具返回的候选提案，以及上下文、\`enter_scene\`、\`read_entity\` 中的人物卡与场所档案，均为**去文风的直白结构化设定底稿（以词汇与短句呈现）**，仅提供客观事实、人物所属与往来关系、空间格局及感官要素。
+   - 撰写正式故事正文时，严禁照搬设定底稿的词条体或简短措辞，也绝不可被设定底稿的去文风表达带偏行文质感；必须将设定事实自然融入现场情境，完全依据玩家的「文笔/文风」偏好（本篇基调约定及「行文与笔触倾向」）进行文学化、风格化的叙事展开。`;
 
 /**
  * Extract structured message source metadata across user and developer session events.
