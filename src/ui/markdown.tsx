@@ -1,49 +1,16 @@
 import type { ReactNode } from 'react';
-
-const INTERNAL_FILENAME_RE =
-  /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|DIRECTION|WORLD|PROTAGONIST|OPENING|PROPOSAL|ARCHIVE_DRAFT|CHAPTER|GAME)\.md\b/gi;
-const INTERNAL_JSONL_RE = /\b(?:events|turns|text-snapshots)\.jsonl\b/gi;
-const SOURCE_FILE_RE = /\bsource-[0-9a-f]{8,}\.(?:txt|jsonl)\b/gi;
-const HASH_RE = /\b(?:sha256|hash)\s*[:=]\s*[0-9a-f]{8,64}\b/gi;
-const MACHINE_ID_RE = /\b(?:evt|hyp|obs|subj|char|scene|setting)-[a-z0-9_-]{4,}\b/gi;
-const CONFIDENCE_RE = /(?:置信度|confidence)\s*[:：=]?\s*(?:0?\.\d+|1(?:\.0+)?|\d{1,3}%)/gi;
-const OBSERVER_TERM_RE =
-  /\b(?:CharacterObserver|PlotObserver|WorldObserver|SceneObserver|WritingObserver)\b|Observer\s*(?:调度|队列|游标|状态|后台|分析器)/gi;
+import { DEFAULT_LEAK_CATEGORIES, stripMetadataLeaks } from '../validators/metadata-leak.ts';
 
 /**
  * Strip internal filenames, YAML frontmatter, machine IDs, hashes, confidence scores,
  * and Observer scheduling terms so player-facing views stay purely narrative (`AGENTS.md` #1).
  */
 export function cleanNarrativeMarkdown(raw: string | undefined | null): string {
-  if (!raw) return '';
-  let text = String(raw).replace(/\r\n/g, '\n');
-
-  // Strip leading YAML frontmatter if present
-  if (text.startsWith('---\n')) {
-    const closeIdx = text.indexOf('\n---', 3);
-    if (closeIdx !== -1) {
-      const after = closeIdx + 4;
-      if (after === text.length || text[after] === '\n') {
-        text = text.slice(after + (text[after] === '\n' ? 1 : 0));
-      }
-    }
-  }
-
-  text = text
-    .replace(INTERNAL_FILENAME_RE, '')
-    .replace(INTERNAL_JSONL_RE, '')
-    .replace(SOURCE_FILE_RE, '')
-    .replace(HASH_RE, '')
-    .replace(MACHINE_ID_RE, '')
-    .replace(CONFIDENCE_RE, '')
-    .replace(OBSERVER_TERM_RE, '');
-
-  return text
-    .split('\n')
-    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return stripMetadataLeaks(raw, {
+    categories: DEFAULT_LEAK_CATEGORIES,
+    stripYamlFrontmatter: true,
+    collapseBlankLines: true,
+  });
 }
 
 function renderInline(text: string): ReactNode[] {

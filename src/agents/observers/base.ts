@@ -33,6 +33,11 @@ import {
 } from '../base.ts';
 import { parseMarkdownDocument, writeFileAtomic, type ObservationEnvelope } from '../workspace.ts';
 import { OBSERVER_DOMAIN_READ_TOOLS, createObserverReadTools } from '../../tools/observer-tools.ts';
+import {
+  DEFAULT_LEAK_CATEGORIES,
+  firstMetadataLeakMessage,
+  stripMetadataLeaks,
+} from '../../validators/metadata-leak.ts';
 
 export type UncertaintyLevel = 'low' | 'medium' | 'high' | 'insufficient_evidence';
 
@@ -60,12 +65,6 @@ const VALID_POLARITIES: readonly FeedbackPolarity[] = [
 ];
 
 const VALID_UNCERTAINTIES: readonly UncertaintyLevel[] = ['low', 'medium', 'high', 'insufficient_evidence'];
-
-const MACHINE_ID_PATTERN = /\b(?:evt|hyp|obs|turn|msg|char|subj|scene|ch)-[A-Za-z0-9_-]{3,}\b/i;
-const HASH_SIGNATURE_PATTERN = /\b(?:sha256|sha1|hash)\s*[:=]\s*[0-9a-f]{6,}\b|\b[0-9a-f]{24,64}\b/i;
-const CONFIDENCE_SCORE_PATTERN =
-  /(?:置信度|把握度|confidence)\s*[:：=]?\s*(?:\d+(?:\.\d+)?%?)|(?:\b0\.\d{2,}\b|\b\d{1,3}%\b)\s*(?:置信度|把握度|confidence)/i;
-const INTERNAL_FILENAME_PATTERN = /\b(?:PROFILE|MEMORY|HYPOTHESES|SUMMARY|DIRECTION|AGENT)\.md\b|events\.jsonl/i;
 
 /**
  * Build the DSH `ObjectJsonSchema` for an ObserverAgent's `structured_output` report
@@ -221,21 +220,12 @@ export function validateObserverDirectory(cwd: string): string | undefined {
     if (fileName === 'SUMMARY.md' && content.trim().length === 0) {
       return 'SUMMARY.md 不能为空文件，请保留标题与精炼摘要内容';
     }
-    const idMatch = MACHINE_ID_PATTERN.exec(content);
-    if (idMatch) {
-      return `${fileName} 中包含内部机器编号 "${idMatch[0]}"，请改用自然语言描述，删除所有事件/假设/对象编号`;
-    }
-    const hashMatch = HASH_SIGNATURE_PATTERN.exec(content);
-    if (hashMatch) {
-      return `${fileName} 中包含哈希或机器签名 "${hashMatch[0]}"，请移除`;
-    }
-    const confMatch = CONFIDENCE_SCORE_PATTERN.exec(content);
-    if (confMatch) {
-      return `${fileName} 中包含数值置信度 "${confMatch[0]}"，请改用自然语言条件与强弱表述，不要写数值分数`;
-    }
-    const fileRefMatch = INTERNAL_FILENAME_PATTERN.exec(content);
-    if (fileRefMatch) {
-      return `${fileName} 中引用了内部文件名 "${fileRefMatch[0]}"，请移除内部文件名`;
+    const leakError = firstMetadataLeakMessage(content, {
+      label: fileName,
+      categories: DEFAULT_LEAK_CATEGORIES,
+    });
+    if (leakError) {
+      return leakError;
     }
   }
   return undefined;
@@ -428,11 +418,9 @@ function extractCleanMarkdownBody(raw: string): string {
       parts.push(`### ${heading}\n${content.trim()}`);
     }
   }
-  return parts
-    .join('\n\n')
-    .replace(INTERNAL_FILENAME_PATTERN, '')
-    .replace(MACHINE_ID_PATTERN, '')
-    .trim();
+  return stripMetadataLeaks(parts.join('\n\n'), {
+    categories: DEFAULT_LEAK_CATEGORIES,
+  });
 }
 
 function buildFeedbackTaskPrompt(params: {
