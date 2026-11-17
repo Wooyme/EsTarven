@@ -8,6 +8,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   BUILTIN_WORKSPACE_TOOL_NAMES,
   resolveAgentTone,
+  resolveCoCreationScene,
   type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
   type SessionBinding,
@@ -30,9 +31,13 @@ import {
   type ObservationEnvelope,
 } from '../src/agents/workspace.ts';
 import {
+  CHAT_SCENE_PRESETS,
+  SUBJECT_KINDS,
   TONE_PRESETS,
   TONE_ROLES,
+  findChatScenePreset,
   findTonePreset,
+  resolveChatScenePrompt,
   resolveTonePrompt,
   type ConsultationReviewRow,
   type ToneRoutes,
@@ -1725,7 +1730,7 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
     liveTones = {};
     assert.doesNotMatch(stAgent.buildSystemPrompt(), /叙述者口吻（Tone）/);
 
-    // Every built-in preset injected into `StoryAgent` preserves zero forbidden meta-ontology / filename leaks
+    // Every built-in preset injected into `StoryAgent` and `CoCreationAgent` preserves zero forbidden meta-ontology / observer leaks
     for (const preset of TONE_PRESETS) {
       stAgent.tone = preset.id;
       const rendered = stAgent.buildSystemPrompt();
@@ -1734,7 +1739,145 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
         rendered,
         /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
       );
+
+      coAgent.tone = preset.id;
+      const coRendered = coAgent.buildSystemPrompt();
+      assert.ok(coRendered.includes(preset.prompt));
+      assert.ok(coRendered.includes(preset.personaHint));
+      assert.ok(coRendered.includes(preset.roleIdentity));
+      assert.ok(coRendered.includes(preset.playerAddress));
+      // StoryAgent must NOT receive co-creation roleIdentity or playerAddress appellations
+      assert.equal(
+        rendered.includes(preset.playerAddress),
+        false,
+        `StoryAgent must not inject playerAddress for ${preset.id}`,
+      );
+      assert.doesNotMatch(
+        coRendered,
+        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
+      );
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CoCreationAgent uses concise XML dual-register sandboxing, Role+Appellation merge, orthogonal ChatScene, and @D0 runtime voice lock', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-cocreator-d0-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g-d0', title: '未命名篇章' });
+
+    // 1. Default neutral prompt stays concise (< 1150 chars), compartmentalizes <silent_files> vs <live_voice>,
+    //    guards unnamed H1 (`# 待确认主角`), forbids `world/` double prefix & `bash`, and blocks reverse style bleed
+    const neutralSys = h.coCreationAgent.buildSystemPrompt();
+    assert.ok([...neutralSys].length <= 1150, `neutral prompt too long: ${[...neutralSys].length}`);
+    assert.match(neutralSys, /<role>[\s\S]*<\/role>/);
+    assert.match(neutralSys, /<silent_files>[\s\S]*<\/silent_files>/);
+    assert.match(neutralSys, /<live_voice>[\s\S]*<\/live_voice>/);
+    assert.match(neutralSys, /禁加 `world\/` 前缀/);
+    assert.match(neutralSys, /禁调 bash/);
+    assert.match(neutralSys, /# 待确认主角/);
+    assert.match(neutralSys, /勿写成景物白描/);
+    assert.match(neutralSys, /正文文风仅归 `DIRECTION\.md`，绝不改变你此刻聊天口吻/);
+    assert.match(neutralSys, /绝不提文件名\/目录/);
+    for (const kind of SUBJECT_KINDS) {
+      assert.ok(neutralSys.includes(kind), `expected SUBJECT_KINDS entry "${kind}" in CoCreationAgent prompt`);
+    }
+    assert.doesNotMatch(neutralSys, /\bmythic\b/i);
+
+    // 2. Preset tone merges `roleIdentity` + `playerAddress` + `prompt` directly into `<role>` within concise budget
+    h.coCreationAgent.tone = 'gentle-older-sister';
+    const sisterSys = h.coCreationAgent.buildSystemPrompt();
+    assert.ok([...sisterSys].length <= 1300, `toned prompt too long: ${[...sisterSys].length}`);
+    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.roleIdentity));
+    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.playerAddress));
+    assert.match(sisterSys, /弟弟/);
+    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.prompt));
+    assert.match(sisterSys, /切忌句句生硬连喊/);
+
+    // Custom free-text tone works without preset lookup and preserves pure demeanor guardrail in @D0
+    h.coCreationAgent.tone = '干脆爽利，像老街坊蹲门口唠嗑。';
+    const customSys = h.coCreationAgent.buildSystemPrompt();
+    assert.match(customSys, /引导语气（Tone）：干脆爽利，像老街坊蹲门口唠嗑。/);
+    const customCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
+    assert.match(customCtx, /仅借说话神态禁自称虚拟身份或编造道具/);
+
+    // 3. `buildRuntimeContext` replaces `.md` form-filling headers with `<co_creation_state>` + `@D0` `[台前发声锁]`
+    h.coCreationAgent.tone = 'aloof-master';
+    const emptyCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
+    assert.match(emptyCtx, /<co_creation_state>[\s\S]*<\/co_creation_state>/);
+    assert.doesNotMatch(emptyCtx, /当前 WORLD\.md|当前 PROTAGONIST\.md|尚未填写/);
+    assert.match(emptyCtx, /世界环境：（待聊）/);
+    assert.match(emptyCtx, /主角（姓名：待玩家亲定）：（待聊）/);
+    assert.match(emptyCtx, /\[台前发声锁：全程以「清冷高岭师尊/);
+    assert.match(emptyCtx, /徒儿/);
+    assert.match(emptyCtx, /严禁把自身身份称谓或聊天场景写入设定文档/);
+    assert.ok(emptyCtx.includes(findTonePreset('aloof-master')!.prompt));
+
+    // 4. Orthogonal `CHAT_SCENE_PRESETS` & `resolveCoCreationScene` combine cleanly with any Role/Tone
+    const requiredSceneIds = ['qq-chat', 'reddit-thread', 'offline-room'];
+    for (const id of requiredSceneIds) {
+      assert.ok(findChatScenePreset(id), `missing required chat scene preset: ${id}`);
+    }
+    assert.equal(CHAT_SCENE_PRESETS.length >= 5, true);
+    assert.equal(resolveChatScenePrompt(''), '');
+    assert.ok(resolveChatScenePrompt('qq-chat').includes(findChatScenePreset('qq-chat')!.traits));
+    assert.equal(
+      resolveCoCreationScene({ coCreationScene: { get: () => 'reddit-thread' } }),
+      resolveChatScenePrompt('reddit-thread'),
+    );
+    assert.equal(
+      resolveCoCreationScene({ coCreationScene: 'reddit-thread' }, 'offline-room'),
+      resolveChatScenePrompt('offline-room'),
+    );
+    assert.equal(resolveCoCreationScene({ coCreationScene: 'reddit-thread' }, ''), '');
+
+    h.coCreationAgent.tone = 'gentle-older-sister';
+    h.coCreationAgent.chatScene = 'qq-chat';
+    const qqSisterSys = h.coCreationAgent.buildSystemPrompt();
+    const qqSisterCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
+    assert.ok([...qqSisterSys].length <= 1360, `orthogonal Tone+Scene prompt stays concise: ${[...qqSisterSys].length}`);
+    assert.match(qqSisterSys, /温柔从容的年上姐姐/);
+    assert.match(qqSisterSys, /弟弟/);
+    assert.match(qqSisterSys, /QQ\/微信私聊窗口/);
+    assert.match(qqSisterSys, /严禁夹带括号或星号神态动作描写/);
+    assert.match(qqSisterCtx, /场景为「QQ \/ 微信即时私聊」/);
+    assert.match(qqSisterSys, /无论台前聊天多短促随性，有新设定或修改必先完整平实落盘/);
+    h.coCreationAgent.chatScene = undefined;
+
+    // Populate workspace files + subject + PROFILE.md and verify live context refresh & readyToStart state
+    writeFileAtomic(path.join(h.workspace.worldDir('g-d0'), 'WORLD.md'), '# 停云钟表铺\n\n南方老县城修表铺。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-d0'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: "沈砚"\n---\n\n# 沈砚\n\n二十出头，手稳。\n',
+    );
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-d0'), 'OPENING.md'),
+      '# 开篇情境\n\n梅雨天午后拆老怀表。\n',
+    );
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-d0'), 'DIRECTION.md'),
+      '# 本篇故事基调\n\n- 简练白描，不排比煽情。\n',
+    );
+    h.workspace.upsertSubject('g-d0', {
+      id: 'chen-shen',
+      name: '陈婶',
+      kind: 'individual',
+      knownFacts: '隔壁糖水铺老板。',
+    });
+    writeFileAtomic(
+      path.join(h.workspace.playerDir('g-d0'), 'PROFILE.md'),
+      '# 阅读偏好画像\n\n偏爱市井慢节奏日常。\n',
+    );
+
+    const readyCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
+    assert.match(readyCtx, /核心设定已写齐，先向玩家确认无误/);
+    assert.match(readyCtx, /主角（姓名：沈砚）/);
+    assert.match(readyCtx, /已记主体：陈婶\(chen-shen\)/);
+    assert.match(readyCtx, /正文文风备忘（仅用于后续章节，勿改变当前引导口吻）：- 简练白描，不排比煽情。/);
+    assert.match(readyCtx, /既往阅读偏好参考[\s\S]*偏爱市井慢节奏日常/);
+    assert.doesNotMatch(readyCtx, /PROFILE\.md/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

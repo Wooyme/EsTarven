@@ -10,6 +10,7 @@ import z from '@deepseek-ai/schemastery';
 import {
   MODEL_ROLES,
   TONE_ROLES,
+  resolveChatScenePrompt,
   resolveTonePrompt,
   type ConsultationReviewRow,
   type FeedbackFailureNotice,
@@ -30,6 +31,7 @@ export interface TarvenPluginConfig {
   personaCapsDirectory: string;
   models: { get(): ModelRoutes };
   tones?: { get(): ToneRoutes } | ToneRoutes;
+  coCreationScene?: { get(): string } | string;
 }
 
 export const Config = z.object({
@@ -64,6 +66,11 @@ export const Config = z.object({
     )
     .default({})
     .description('开篇共创与正式叙事 Agent 的语气（Tone）配置')
+    .volatile(),
+  coCreationScene: z
+    .string()
+    .default('')
+    .description('开篇共创对话场景与方式（可填场景预设 ID 如 qq-chat / reddit-thread / offline-room，或自定义一句话场景特征；留空沿用默认交谈方式）')
     .volatile(),
 });
 
@@ -103,6 +110,25 @@ export function resolveAgentTone(
       ? ((rawTones as { get(): ToneRoutes }).get() ?? {})
       : ((rawTones as ToneRoutes | undefined) ?? {});
   return resolveTonePrompt(routes[role]);
+}
+
+/**
+ * Resolve the orthogonal co-creation conversation scene & medium directive.
+ * Explicit instance `instanceScene` override (`!== undefined`) takes precedence over `config.coCreationScene`.
+ */
+export function resolveCoCreationScene(
+  config: Partial<TarvenPluginConfig> | undefined,
+  instanceScene?: string,
+): string {
+  if (instanceScene !== undefined) {
+    return resolveChatScenePrompt(instanceScene);
+  }
+  const rawScene = config?.coCreationScene;
+  const value =
+    rawScene && typeof (rawScene as { get?: unknown }).get === 'function'
+      ? (rawScene as { get(): string }).get()
+      : (rawScene as string | undefined);
+  return resolveChatScenePrompt(value);
 }
 
 export interface SessionBinding {

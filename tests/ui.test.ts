@@ -2209,6 +2209,31 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         assert.deepEqual(live.getLiveConfig().tones.get(), {});
         assert.equal(live.getLiveConfig().workspaceDirectory, live.profilePaths.workspaceDir);
 
+        // Save 4: Select orthogonal Chat Scene `qq-chat` (`QQ / 微信即时私聊`) and verify volatile hot-reload
+        pageTree.findByTestId('tarven-scene-preset-btn')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findButton('QQ / 微信即时私聊')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await flushAsync();
+        pageTree.rerender();
+
+        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
+        assert.equal(readDescriptor().revision, 4);
+        assert.equal(live.getLiveConfig().coCreationScene.get(), 'qq-chat');
+        assert.equal(live.getMountCount(), 1, 'volatile coCreationScene edit must update live without remounting');
+
+        // Save 5: Clear Chat Scene via `tarven-scene-clear-btn` (`unset`) back to `''`
+        pageTree.findByTestId('tarven-scene-clear-btn')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await flushAsync();
+        pageTree.rerender();
+
+        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
+        assert.equal(readDescriptor().revision, 5);
+        assert.equal(live.getLiveConfig().coCreationScene.get(), '');
+
         pageTree.unmount();
       } finally {
         env.disposeAll();
@@ -2303,6 +2328,85 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     assert.doesNotMatch(tree.text(), /保存配置失败/);
 
     tree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('ModelSettings Chat Scene section supports preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
+  cachedBundleCode = null;
+  const env = await bootUiPlugin({
+    configSnapshot: {
+      status: 'ready',
+      writable: true,
+      revision: 3,
+      user: {
+        models: {},
+        tones: { coCreation: 'gentle-older-sister' },
+        coCreationScene: 'qq-chat',
+      },
+      value: {},
+    },
+  });
+
+  try {
+    const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
+    const summaryTree = env.harness.mount(bundleConfigSlot.component, { view: 'summary' });
+    assert.match(summaryTree.text(), /共创对话场景/);
+    summaryTree.unmount();
+
+    const pageTree = env.harness.mount(bundleConfigSlot.component, { view: 'page' });
+    await flushAsync();
+    pageTree.rerender();
+
+    assert.ok(pageTree.findByTestId('tarven-scene-settings'));
+    assert.equal(pageTree.findAll((n) => n.props.role === 'dialog').length, 0, 'Scene settings must not open Modal');
+
+    const presetBtn = pageTree.findByTestId('tarven-scene-preset-btn')!;
+    assert.match(env.harness.mount(() => presetBtn, {}).text(), /场景：QQ \/ 微信即时私聊/);
+    assert.ok(pageTree.findByTestId('tarven-scene-preview'));
+    assert.equal(pageTree.findByTestId('tarven-scene-custom-input')!.props.value, '');
+
+    // 1. Open Menu and select `Reddit / 论坛帖子版聊` (`reddit-thread`)
+    presetBtn.props.onClick();
+    pageTree.rerender();
+    pageTree.findButton('Reddit / 论坛帖子版聊')!.props.onClick();
+    pageTree.rerender();
+    assert.match(
+      env.harness.mount(() => pageTree.findByTestId('tarven-scene-preview')!, {}).text(),
+      /楼中楼/,
+    );
+
+    const saveBtn = pageTree.findByTestId('settings-save-btn')!;
+    saveBtn.props.onClick();
+    await flushAsync();
+    assert.equal(env.configMutations.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
+      { op: 'set', path: ['coCreationScene'], value: 'reddit-thread' },
+    ]);
+
+    // 2. Enter custom scene text with extra whitespace -> normalizes on save
+    pageTree.findByTestId('tarven-scene-custom-input')!.props.onChange({
+      target: { value: '  放学后的安静教室靠窗闲聊，   语速轻缓  ' },
+    });
+    pageTree.rerender();
+    assert.equal(pageTree.findByTestId('tarven-scene-preview'), undefined);
+    pageTree.findByTestId('settings-save-btn')!.props.onClick();
+    await flushAsync();
+    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[1]!.ops)), [
+      { op: 'set', path: ['coCreationScene'], value: '放学后的安静教室靠窗闲聊， 语速轻缓' },
+    ]);
+
+    // 3. Click `恢复默认` (`tarven-scene-clear-btn`) -> dispatches `unset` against stored `'qq-chat'`
+    pageTree.findByTestId('tarven-scene-clear-btn')!.props.onClick();
+    pageTree.rerender();
+    pageTree.findByTestId('settings-save-btn')!.props.onClick();
+    await flushAsync();
+    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[2]!.ops)), [
+      { op: 'unset', path: ['coCreationScene'] },
+    ]);
+
+    pageTree.unmount();
   } finally {
     env.disposeAll();
   }
