@@ -6,9 +6,11 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { OBSERVER_DOMAINS, type ObserverDomain } from '../../ui/remote.ts';
 import {
   TarvenAgent,
+  resolveAgentTone,
   resolveModelRoute,
   type AgentRunTarget,
   type TarvenHostRuntime,
+  type TarvenPluginConfig,
 } from '../base.ts';
 import type { TranscriptTurnInput } from '../workspace.ts';
 import { createStoryTools } from '../../tools/story-tools.ts';
@@ -106,9 +108,13 @@ export class StoryAgent extends TarvenAgent {
   readonly presetId = undefined;
   readonly useBuiltinWorkspaceTools = false;
   readonly sandboxMode = 'read-only' as const;
+  tone?: string;
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TarvenHostRuntime, options?: { tone?: string }) {
     super(runtime);
+    if (options?.tone !== undefined) {
+      this.tone = options.tone;
+    }
   }
 
   resolveCwd(target: AgentRunTarget): string {
@@ -118,8 +124,26 @@ export class StoryAgent extends TarvenAgent {
       : workspace.gameDir(target.gameId);
   }
 
+  resolveTone(): string {
+    let config: Partial<TarvenPluginConfig> | undefined;
+    try {
+      config = this.runtime()?.config;
+    } catch {
+      config = undefined;
+    }
+    return resolveAgentTone(config, 'story', this.tone);
+  }
+
   buildSystemPrompt(): string {
-    return STORY_SYSTEM_PROMPT;
+    const tonePrompt = this.resolveTone();
+    if (!tonePrompt) {
+      return STORY_SYSTEM_PROMPT;
+    }
+    return `${STORY_SYSTEM_PROMPT}
+
+叙述者口吻（Tone）：
+- 正文旁白叙述时融入以下语气底色：${tonePrompt}
+- 边界约束：该语气仅调节叙述者旁白腔调（若与玩家明确提出的本篇文风要求冲突，以玩家要求为准）；不得篡改人物与场所的客观事实及所属关系，不得替玩家角色发言或做决定，且调用 \`design_character\` 与 \`consult_scene\` 时严禁将该语气或任何文风要求传入参数。`;
   }
 
   override buildRuntimeContext(target: AgentRunTarget): string {

@@ -3,9 +3,11 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   TarvenAgent,
+  resolveAgentTone,
   resolveModelRoute,
   type AgentRunTarget,
   type TarvenHostRuntime,
+  type TarvenPluginConfig,
 } from '../base.ts';
 import { createCoCreationTools } from '../../tools/co-creation-tools.ts';
 
@@ -33,17 +35,39 @@ export class CoCreationAgent extends TarvenAgent {
   readonly presetId = undefined;
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
+  tone?: string;
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TarvenHostRuntime, options?: { tone?: string }) {
     super(runtime);
+    if (options?.tone !== undefined) {
+      this.tone = options.tone;
+    }
   }
 
   resolveCwd(target: AgentRunTarget): string {
     return this.runtime().workspace.worldDir(target.gameId);
   }
 
+  resolveTone(): string {
+    let config: Partial<TarvenPluginConfig> | undefined;
+    try {
+      config = this.runtime()?.config;
+    } catch {
+      config = undefined;
+    }
+    return resolveAgentTone(config, 'coCreation', this.tone);
+  }
+
   buildSystemPrompt(): string {
-    return CO_CREATION_SYSTEM_PROMPT;
+    const tonePrompt = this.resolveTone();
+    if (!tonePrompt) {
+      return CO_CREATION_SYSTEM_PROMPT;
+    }
+    return `${CO_CREATION_SYSTEM_PROMPT}
+
+引导语气（Tone）：
+- 与玩家交流互动时采用以下口吻特征：${tonePrompt}
+- 边界约束：该语气仅用于聊天引导口吻；严禁将引导者自身人设或口吻写入 \`WORLD.md\`、\`PROTAGONIST.md\`、\`OPENING.md\`、\`DIRECTION.md\` 或 \`subjects/*.md\`，不得篡改客观设定归属，也不得替玩家做任何设定决定。`;
   }
 
   override buildRuntimeContext(target: AgentRunTarget): string {
