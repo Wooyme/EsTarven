@@ -27,6 +27,7 @@ import {
   assertConciseEventLogText,
   type ArchiveDraftState,
 } from '../workspace.ts';
+import { assertSafeIdentifier } from '../../validators/identifier-safety.ts';
 import { extractChapterTranscript } from './story.ts';
 
 const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting'] as const;
@@ -100,11 +101,7 @@ function sanitizeDraftProse(raw: string): string {
 }
 
 function assertValidCustomId(raw: string, label: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\0[\]|:\r\n]/.test(trimmed)) {
-    throw new Error(`非法${label}：${raw}`);
-  }
-  return trimmed;
+  return assertSafeIdentifier(raw, { label, mode: 'markdown_safe_id' });
 }
 
 function nextAutoEventId(existingEvents: readonly EventLogRecord[]): string {
@@ -732,11 +729,11 @@ export class ArchiveAgent extends TarvenAgent {
           // Validate eventId
           let eventId = typeof args.eventId === 'string' ? args.eventId.trim() : '';
           if (eventId) {
-            if (!/^[A-Za-z0-9_-]+$/.test(eventId)) {
-              throw new Error(
-                `事件编号 "${eventId}" 格式无效：仅允许字母、数字、下划线或连字符（如 evt-1），也可省略由系统自动分配`,
-              );
-            }
+            eventId = assertSafeIdentifier(eventId, {
+              label: '事件编号',
+              mode: 'ascii_slug',
+              message: `事件编号 "${eventId}" 格式无效：仅允许字母、数字、下划线或连字符（如 evt-1），也可省略由系统自动分配`,
+            });
           } else {
             eventId = nextAutoEventId(draft.events);
           }

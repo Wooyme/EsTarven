@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import os from 'node:os';
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
+import { assertSafeIdentifier } from '../validators/identifier-safety.ts';
 
 export interface DshProfilePaths {
   readonly rootDir: string;
@@ -20,10 +21,12 @@ export interface DshProfilePaths {
  */
 export function resolveDshProfile(projectRoot: string, env: NodeJS.ProcessEnv = process.env): DshProfilePaths {
   const rootDir = path.resolve(projectRoot);
-  const profileName = env.TARVEN_PROFILE || 'EsTarven';
-  if (profileName === '.' || profileName === '..' || /[/\\\0]/.test(profileName)) {
-    throw new Error('TARVEN_PROFILE must be a profile name, not a path');
-  }
+  const rawProfileName = env.TARVEN_PROFILE || 'EsTarven';
+  const profileName = assertSafeIdentifier(rawProfileName, {
+    label: 'TARVEN_PROFILE',
+    mode: 'path_segment',
+    message: 'TARVEN_PROFILE must be a profile name, not a path',
+  });
   const homeDir = resolveDshHome(undefined, env);
   const profileDir = path.join(homeDir, 'profiles', profileName);
   const rawCaps = (env.TARVEN_PERSONA_CAPS_DIR?.trim() || '../AniGamePersonaCaps').replace(
