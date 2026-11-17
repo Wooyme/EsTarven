@@ -1,12 +1,27 @@
 import fs from 'node:fs';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { CharacterProposalPublic, ConsultationHistoryItem } from '../../ui/remote.ts';
+import {
+  MAX_CHARACTER_CLAUSE_UNITS,
+  MAX_CHARACTER_ENUM_ITEM_UNITS,
+  MAX_CHARACTER_SENTENCE_UNITS,
+  STRICT_NARRATIVE_LEAK_CATEGORIES,
+  assertConciseProse,
+  assertConciseTags,
+  assertNoMetadataLeak,
+  characterSectionConcisenessPolicy,
+  countEffectiveUnits,
+  validateRequiredToolCalls,
+} from '../../validators/index.ts';
 import { parseMarkdownDocument, type CharacterProposalRecord } from '../workspace.ts';
 import { DesignerAgent } from './base.ts';
 
-export const MAX_CHARACTER_CLAUSE_UNITS = 22;
-export const MAX_CHARACTER_SENTENCE_UNITS = 35;
-export const MAX_CHARACTER_ENUM_ITEM_UNITS = 12;
+export {
+  MAX_CHARACTER_CLAUSE_UNITS,
+  MAX_CHARACTER_ENUM_ITEM_UNITS,
+  MAX_CHARACTER_SENTENCE_UNITS,
+  countEffectiveUnits,
+};
 
 const ALLOWED_CHARACTER_HEADINGS = new Set([
   '身份与背景',
@@ -19,228 +34,22 @@ const ALLOWED_CHARACTER_HEADINGS = new Set([
   '所持信息与器物',
 ]);
 
-const INTERNAL_FILENAME_PATTERN =
-  /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|DIRECTION|WORLD|PROTAGONIST|OPENING|PROPOSAL|ARCHIVE_DRAFT|CHAPTER|GAME|REVIEW|AGENT)\.md\b|\b(?:events|turns|text-snapshots)\.jsonl\b/i;
-const MACHINE_ID_PATTERN =
-  /\b(?:evt|hyp|obs|turn|msg|char|subj|scene|setting|ch|rev|game)-[A-Za-z0-9_-]{3,}\b/i;
-const HASH_SIGNATURE_PATTERN = /\b(?:sha256|sha1|hash)\s*[:=]\s*[0-9a-f]{6,}\b|\b[0-9a-f]{24,64}\b/i;
-const CONFIDENCE_SCORE_PATTERN =
-  /(?:置信度|把握度|confidence)\s*[:：=]?\s*(?:\d+(?:\.\d+)?%?)|(?:\b0\.\d{2,}\b|\b\d{1,3}%\b)\s*(?:置信度|把握度|confidence)/i;
-const OBSERVER_TERM_PATTERN =
-  /\b(?:CharacterObserver|PlotObserver|WorldObserver|SceneObserver|WritingObserver)\b|Observer\s*(?:调度|队列|游标|状态|后台|分析器)/i;
-const META_ONTOLOGY_PATTERN = /\b(?:Root|Owner|ownerId|ownerIds)\b|群体意志|神秘意志|主导意志|归属主体/i;
-
-const LIST_ITEM_PREFIX_RE = /^(?:[-*+•]|\d+[.)、])\s+/;
-const LEADING_LABEL_RE =
-  /^(?:(?:【[^】\n]{1,10}】|\[[^\]\n]{1,10}\])\s*|(?:[*_`]*[^：:，,。！？!?；;/|｜\n]{1,10}[*_`]*)\s*[：:]\s*(?=\S))/;
-const TABLE_SEPARATOR_RE = /^\|[\s:|-]+\|$/;
-
-function sanitizeInlineMarkdown(raw: string): string {
-  return raw
-    .replace(/https?:\/\/\S+/gi, 'url')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`~]+/g, '')
-    .trim();
-}
-
-function previewSnippet(text: string, maxLen = 28): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
-}
-
-/**
- * Count effective semantic length units for conciseness validation:
- * each CJK/non-ASCII letter counts as 1, while each ASCII identifier/number/word counts as at most 2
- * so Latin names, years, or short codes never cause false positives.
- */
-export function countEffectiveUnits(text: string): number {
-  const sanitized = sanitizeInlineMarkdown(text);
-  let units = 0;
-  const withoutAscii = sanitized.replace(/[A-Za-z0-9.-]+/g, (token) => {
-    const alnum = token.replace(/[^A-Za-z0-9]/g, '');
-    if (alnum.length > 0) {
-      units += alnum.length <= 2 ? 1 : 2;
-    }
-    return ' ';
-  });
-  const cjkAndLetters = withoutAscii.replace(/[\s\p{P}\p{S}]+/gu, '');
-  return units + [...cjkAndLetters].length;
-}
-
-function extractLogicalEntries(sectionText: string): string[] {
-  const entries: string[] = [];
-  let current = '';
-
-  const flush = () => {
-    const trimmed = current.trim();
-    if (trimmed) entries.push(trimmed);
-    current = '';
-  };
-
-  for (const rawLine of sectionText.replace(/\r\n/g, '\n').split('\n')) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('```')) {
-      flush();
-      continue;
-    }
-
-    const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      flush();
-      entries.push(headingMatch[1].trim());
-      continue;
-    }
-
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      flush();
-      if (TABLE_SEPARATOR_RE.test(trimmed)) continue;
-      for (const cell of trimmed.slice(1, -1).split('|')) {
-        const cleanCell = cell.trim();
-        if (cleanCell) entries.push(cleanCell);
-      }
-      continue;
-    }
-
-    const unquoted = trimmed.replace(/^>\s*/, '');
-    if (LIST_ITEM_PREFIX_RE.test(unquoted)) {
-      flush();
-      current = unquoted.replace(LIST_ITEM_PREFIX_RE, '').trim();
-      continue;
-    }
-
-    if (LEADING_LABEL_RE.test(unquoted)) {
-      flush();
-      current = unquoted;
-      continue;
-    }
-
-    if (current && !/[。！？!?；;]$/.test(current)) {
-      const continuesCommaOrDash = /[，,、—-]$/.test(current);
-      const bothShortStandalone =
-        !continuesCommaOrDash &&
-        !/[，,。！？!?]/.test(current) &&
-        !/[，,。！？!?]/.test(unquoted) &&
-        countEffectiveUnits(current) <= 15 &&
-        countEffectiveUnits(unquoted) <= 15;
-      if (bothShortStandalone) {
-        flush();
-        current = unquoted;
-      } else {
-        const joiner = /[A-Za-z0-9]$/.test(current) && /^[A-Za-z0-9]/.test(unquoted) ? ' ' : '';
-        current = `${current}${joiner}${unquoted}`;
-      }
-    } else {
-      flush();
-      current = unquoted;
-    }
-  }
-
-  flush();
-  return entries;
-}
-
 function validateConciseSection(sectionLabel: string, sectionText: string): void {
-  const entries = extractLogicalEntries(sectionText);
-  if (entries.length === 0 || countEffectiveUnits(sectionText) === 0) {
-    throw new Error(`PROPOSAL.md 的「## ${sectionLabel}」缺少实质内容，请使用直白词汇或短句填写客观设定。`);
-  }
-
-  for (const rawEntry of entries) {
-    const strippedLabel = rawEntry.replace(LEADING_LABEL_RE, '').trim();
-    const cleanedEntry = sanitizeInlineMarkdown(strippedLabel);
-    if (!cleanedEntry) continue;
-
-    const fullStopCount = (cleanedEntry.match(/[。！？!?]/g) ?? []).length;
-    if (fullStopCount >= 3) {
-      throw new Error(
-        `PROPOSAL.md 的「## ${sectionLabel}」出现多句连贯段落描写（“${previewSnippet(cleanedEntry)}”）；请改为「- 维度：词组 / 短句」列表或用「/」「；」切分，禁止写成段落。`,
-      );
-    }
-
-    const statements = cleanedEntry
-      .split(/[。！？!?；;|｜/]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    for (const statement of statements) {
-      if (statement.includes('、') && !/[，,]/.test(statement)) {
-        const enumItems = statement
-          .split('、')
-          .map((item) => item.trim())
-          .filter(Boolean);
-        if (
-          enumItems.length > 1 &&
-          enumItems.every((item) => countEffectiveUnits(item) <= MAX_CHARACTER_ENUM_ITEM_UNITS)
-        ) {
-          continue;
-        }
-      }
-
-      const sentenceUnits = countEffectiveUnits(statement);
-      if (sentenceUnits > MAX_CHARACTER_SENTENCE_UNITS) {
-        throw new Error(
-          `PROPOSAL.md 的「## ${sectionLabel}」存在超长句（约 ${sentenceUnits} 字，上限 ${MAX_CHARACTER_SENTENCE_UNITS} 字：“${previewSnippet(statement)}”）；请遵循「能用词汇就用词汇，其次是短句，严禁使用长句描述」，删去修辞渲染并用词组、「/」或「；」拆分。`,
-        );
-      }
-
-      const commaCount = (statement.match(/[，,]/g) ?? []).length;
-      if (commaCount >= 3 && sentenceUnits > 20) {
-        throw new Error(
-          `PROPOSAL.md 的「## ${sectionLabel}」存在多逗号连绵复句（“${previewSnippet(statement)}”）；请拆分为独立短词条或用「/」「；」分隔，禁止长复句描写。`,
-        );
-      }
-
-      const clauses = statement
-        .split(/[，,、：:（）()——]+/)
-        .map((c) => c.trim())
-        .filter(Boolean);
-      for (const clause of clauses) {
-        const clauseUnits = countEffectiveUnits(clause);
-        if (clauseUnits > MAX_CHARACTER_CLAUSE_UNITS) {
-          throw new Error(
-            `PROPOSAL.md 的「## ${sectionLabel}」存在过长修饰分句（约 ${clauseUnits} 字，上限 ${MAX_CHARACTER_CLAUSE_UNITS} 字：“${previewSnippet(clause)}”）；请删去定语堆叠与文学化修饰，优先改用关键词词组或极简短句。`,
-          );
-        }
-      }
-    }
-  }
+  assertConciseProse(sectionText, characterSectionConcisenessPolicy(sectionLabel));
 }
 
 /**
  * Enforce style-free, structured, keyword/short-clause character proposals (`PROPOSAL.md`)
- * and prevent leaking internal filenames, machine IDs, hashes, or numeric confidence scores.
+ * and prevent leaking internal filenames, machine IDs, hashes, numeric confidence scores,
+ * Observer terms, or meta-ontology terms.
  */
 export function assertConciseCharacterProposal(record: CharacterProposalRecord): void {
   const body = record.content ?? '';
   if (body.trim()) {
-    const fileMatch = INTERNAL_FILENAME_PATTERN.exec(body);
-    if (fileMatch) {
-      throw new Error(`PROPOSAL.md 正文不得包含内部文件名 "${fileMatch[0]}"，请移除所有底层文件名引用。`);
-    }
-    const idMatch = MACHINE_ID_PATTERN.exec(body);
-    if (idMatch) {
-      throw new Error(
-        `PROPOSAL.md 正文不得暴露内部机器编号 "${idMatch[0]}"（主体 ID 仅可填入 frontmatter 的 affiliations，正文中请使用自然名称）。`,
-      );
-    }
-    const hashMatch = HASH_SIGNATURE_PATTERN.exec(body);
-    if (hashMatch) {
-      throw new Error(`PROPOSAL.md 正文不得包含哈希或机器签名 "${hashMatch[0]}"。`);
-    }
-    const confMatch = CONFIDENCE_SCORE_PATTERN.exec(body);
-    if (confMatch) {
-      throw new Error(`PROPOSAL.md 正文不得包含数值置信度 "${confMatch[0]}"。`);
-    }
-    const obsMatch = OBSERVER_TERM_PATTERN.exec(body);
-    if (obsMatch) {
-      throw new Error(`PROPOSAL.md 正文不得包含后台观察器术语 "${obsMatch[0]}"。`);
-    }
-    const ontoMatch = META_ONTOLOGY_PATTERN.exec(body);
-    if (ontoMatch) {
-      throw new Error(
-        `PROPOSAL.md 正文不得使用 "${ontoMatch[0]}" 等元术语，请直接用具体人物、组织、家户或事物的自然名称写明隶属与来源。`,
-      );
-    }
+    assertNoMetadataLeak(body, {
+      categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
+      label: 'PROPOSAL.md 正文',
+    });
 
     const doc = parseMarkdownDocument(body);
     if (doc.preamble.trim()) {
@@ -256,6 +65,27 @@ export function assertConciseCharacterProposal(record: CharacterProposalRecord):
         validateConciseSection(heading, sectionBody);
       }
     }
+  } else {
+    for (const [sectionLabel, text] of [
+      ['身份与背景', record.identity],
+      ['外貌与穿搭', record.appearance],
+      ['性格与处事', record.personality],
+      ['相关线索与物品', record.heldItemsAndInfo ?? ''],
+    ] as const) {
+      if (text.trim()) {
+        assertNoMetadataLeak(text, {
+          categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
+          label: `PROPOSAL.md 正文（## ${sectionLabel}）`,
+        });
+      }
+    }
+  }
+
+  if (record.name.trim()) {
+    assertNoMetadataLeak(record.name, {
+      categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
+      label: 'PROPOSAL.md 人物姓名 (name)',
+    });
   }
 
   validateConciseSection('身份与背景', record.identity);
@@ -269,13 +99,11 @@ export function assertConciseCharacterProposal(record: CharacterProposalRecord):
     ['candidateKeywords', record.candidateKeywords],
     ['explorationKeywords', record.explorationKeywords],
   ] as const) {
-    for (const kw of list) {
-      if (countEffectiveUnits(kw) > MAX_CHARACTER_CLAUSE_UNITS) {
-        throw new Error(
-          `PROPOSAL.md frontmatter 的 ${fieldName} 仅允许填写简短特征词（“${previewSnippet(kw)}”过长）。`,
-        );
-      }
-    }
+    assertConciseTags(list, {
+      label: fieldName,
+      maxUnits: MAX_CHARACTER_CLAUSE_UNITS,
+      targetDisplay: `PROPOSAL.md frontmatter 的 ${fieldName}`,
+    });
   }
 }
 
@@ -378,14 +206,11 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPubli
   }
 
   protected override validateAgentExecution(agent: Agent): string | undefined {
-    const snapshot = (agent.session as any).snapshotEvents?.();
-    if (!Array.isArray(snapshot) || snapshot.length === 0) return undefined;
-    const toolCalls = snapshot.filter((e: any) => e.type === 'tool/call');
-    const hasBashCall = toolCalls.some((e: any) => e.data?.name === 'bash');
-    if (!hasBashCall) {
-      return '完成人物提案前，必须先使用 bash 工具在灵感资料目录中执行至少一次针对性检索。';
-    }
-    return undefined;
+    const snapshot = (agent.session as { snapshotEvents?: () => readonly unknown[] }).snapshotEvents?.();
+    return validateRequiredToolCalls(snapshot, {
+      requiredAnyOf: ['bash'],
+      message: '完成人物提案前，必须先使用 bash 工具在灵感资料目录中执行至少一次针对性检索。',
+    });
   }
 
   private assertPersonaCapsDirectory(): string {

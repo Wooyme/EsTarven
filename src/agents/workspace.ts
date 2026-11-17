@@ -32,6 +32,16 @@ import {
   type TurnCheckpoint,
   type WorldSettingCard,
 } from '../ui/remote.ts';
+import {
+  DEFAULT_MIN_PROPORTIONAL_UNITS,
+  DEFAULT_PROPORTIONAL_RATIO,
+  assertProportionalLength,
+  assertSafeIdentifier,
+  computeProportionalCap,
+  countNonWhitespaceChars,
+  measureSourceUnits,
+  stripSourceSpeakerPrefix,
+} from '../validators/index.ts';
 
 export interface ParsedMarkdownDoc {
   frontmatter: Record<string, unknown>;
@@ -79,20 +89,14 @@ export interface ArchiveDraftState extends ArchiveDraftData {
   title?: string;
 }
 
-export const MIN_EVENT_LOG_CHARS = 30;
+export const MIN_EVENT_LOG_CHARS = DEFAULT_MIN_PROPORTIONAL_UNITS;
 
-export function countNonWhitespaceChars(text: string): number {
-  return [...text.replace(/\s+/g, '')].length;
-}
+export { countNonWhitespaceChars, stripSourceSpeakerPrefix };
 
-export function stripSourceSpeakerPrefix(line: string): string {
-  return line.replace(/^\s*(?:【(?:玩家|叙述|叙事)】|\[(?:玩家|叙述|叙事)\])\s*/, '');
-}
-
-export function measureEventSourceAndCap(
+function extractReferencedSourceLines(
   sourceText: string,
   ranges: readonly SourceRange[],
-): { sourceChars: number; maxAllowedChars: number } {
+): string[] {
   const allLines = sourceText ? sourceText.replace(/\r\n/g, '\n').split('\n') : [];
   const validRanges = ranges
     .filter(
@@ -116,15 +120,28 @@ export function measureEventSourceAndCap(
     }
   }
 
-  let sourceChars = 0;
+  const referencedLines: string[] = [];
   for (const seg of merged) {
     for (let lineNo = seg.startLine; lineNo <= seg.endLine; lineNo++) {
-      const stripped = stripSourceSpeakerPrefix(allLines[lineNo - 1] ?? '');
-      sourceChars += countNonWhitespaceChars(stripped);
+      referencedLines.push(allLines[lineNo - 1] ?? '');
     }
   }
+  return referencedLines;
+}
 
-  const maxAllowedChars = Math.max(MIN_EVENT_LOG_CHARS, Math.floor(sourceChars / 5));
+export function measureEventSourceAndCap(
+  sourceText: string,
+  ranges: readonly SourceRange[],
+): { sourceChars: number; maxAllowedChars: number } {
+  const referencedLines = extractReferencedSourceLines(sourceText, ranges);
+  const sourceChars = measureSourceUnits(referencedLines, {
+    stripSpeakerPrefix: true,
+    metric: 'non_whitespace',
+  });
+  const maxAllowedChars = computeProportionalCap(sourceChars, {
+    ratio: DEFAULT_PROPORTIONAL_RATIO,
+    minUnits: MIN_EVENT_LOG_CHARS,
+  });
   return { sourceChars, maxAllowedChars };
 }
 
@@ -134,22 +151,22 @@ export function assertConciseEventLogText(
   sourceText: string,
   ranges: readonly SourceRange[],
 ): { logChars: number; sourceChars: number; maxAllowedChars: number } {
-  const logChars = countNonWhitespaceChars(text);
-  const { sourceChars, maxAllowedChars } = measureEventSourceAndCap(sourceText, ranges);
-  if (logChars > maxAllowedChars) {
-    throw new Error(
-      `事件 ${eventId} 摘要过长（当前字数：${logChars}，所引原文字数：${sourceChars}，允许上限字数：${maxAllowedChars}；规则：不超过所引原文有效字数的 1/5，最低允许 ${MIN_EVENT_LOG_CHARS} 字）。已通过 lines 标注原文位置，请删去环境与氛围描写、感官修饰、心理铺垫及对话复述，仅用极简索引式的一句话概括谁做了什么或发生了什么关键事实/状态变化后重试。`,
-    );
-  }
-  return { logChars, sourceChars, maxAllowedChars };
+  const { sourceChars } = measureEventSourceAndCap(sourceText, ranges);
+  const { summaryUnits, maxAllowedUnits } = assertProportionalLength(text, {
+    label: `事件 ${eventId}`,
+    sourceUnits: sourceChars,
+    ratio: DEFAULT_PROPORTIONAL_RATIO,
+    ratioDisplay: '1/5',
+    minUnits: MIN_EVENT_LOG_CHARS,
+    metric: 'non_whitespace',
+    guidance:
+      '已通过 lines 标注原文位置，请删去环境与氛围描写、感官修饰、心理铺垫及对话复述，仅用极简索引式的一句话概括谁做了什么或发生了什么关键事实/状态变化后重试。',
+  });
+  return { logChars: summaryUnits, sourceChars, maxAllowedChars: maxAllowedUnits };
 }
 
 function assertSafeId(id: string, label = 'ID'): string {
-  const trimmed = id.trim();
-  if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\0]/.test(trimmed)) {
-    throw new Error(`非法${label}：${id}`);
-  }
-  return trimmed;
+  return assertSafeIdentifier(id, { label, mode: 'path_segment' });
 }
 
 /**

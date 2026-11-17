@@ -3,9 +3,11 @@
  * numeric confidence scores, Observer scheduling terms, and design-primitive meta-ontology
  * from leaking to player-facing text or cross-boundary prompts (`AGENTS.md` #0 & #1).
  *
- * Pure TypeScript / ECMAScript module — strictly zero `node:*` dependencies so both
+ * Pure TypeScript / ECMAScript module — strictly zero Node built-in dependencies so both
  * the Node host and the browser client bundle (`lib/client.js`) share a single source of truth.
  */
+
+import type { ValidationIssue } from './types.ts';
 
 export type MetadataLeakCategory =
   | 'internal_filename'
@@ -15,7 +17,7 @@ export type MetadataLeakCategory =
   | 'observer_term'
   | 'meta_ontology';
 
-export interface MetadataLeakIssue {
+export interface MetadataLeakIssue extends ValidationIssue {
   purpose: 'metadata_leak';
   code: MetadataLeakCategory;
   label?: string;

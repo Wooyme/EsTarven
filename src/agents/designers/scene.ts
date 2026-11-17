@@ -2,6 +2,15 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { createSceneContextTool } from '../../tools/designer-tools.ts';
 import type { ConsultationHistoryItem, SceneProposalPublic } from '../../ui/remote.ts';
+import {
+  MAX_SCENE_CLAUSE_UNITS,
+  MAX_SCENE_COMMA_CLAUSES,
+  MAX_SCENE_SENTENCE_UNITS,
+  STRICT_NARRATIVE_LEAK_CATEGORIES,
+  assertConciseProse,
+  assertNoMetadataLeak,
+  sceneFieldConcisenessPolicy,
+} from '../../validators/index.ts';
 import { DesignerAgent } from './base.ts';
 
 export interface SceneGenerationInput {
@@ -18,122 +27,16 @@ export interface SceneGenerationInput {
   signal?: AbortSignal;
 }
 
-export const MAX_SCENE_CLAUSE_CHARS = 20;
-export const MAX_SCENE_SENTENCE_CHARS = 30;
-export const MAX_SCENE_COMMA_CLAUSES = 3;
-
-const INTERNAL_TECH_DETAIL_RE =
-  /\b(?:PROFILE|MEMORY|HYPOTHESES|SUMMARY|PROPOSAL|REVIEW|WORLD|DIRECTION|OPENING|CHAPTER|ARCHIVE_DRAFT)\.md\b|\bevents\.jsonl\b|\btext-snapshots\.jsonl\b/i;
-
-function measureEffectiveChars(raw: string): number {
-  const normalized = raw
-    .replace(/[*_`~]/g, '')
-    .replace(/[A-Za-z0-9_./:@#-]+/g, 'xx')
-    .replace(/[\s()（）[\]【】「」『』<>《》"'“”‘’—…·]/g, '');
-  return [...normalized].length;
-}
-
-function previewSnippet(raw: string, maxLen = 28): string {
-  const compact = raw.replace(/\s+/g, ' ').trim();
-  return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
-}
+export const MAX_SCENE_CLAUSE_CHARS = MAX_SCENE_CLAUSE_UNITS;
+export const MAX_SCENE_SENTENCE_CHARS = MAX_SCENE_SENTENCE_UNITS;
+export { MAX_SCENE_COMMA_CLAUSES };
 
 function assertConciseField(fieldLabel: string, text: string): void {
-  if (INTERNAL_TECH_DETAIL_RE.test(text)) {
-    throw new Error(
-      `场景提案「${fieldLabel}」不得暴露内部文件名或底层技术标识，请改用面向玩家的直白客观表述。`,
-    );
-  }
-
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (
-      !trimmed ||
-      trimmed.startsWith('```') ||
-      /^-{3,}$/.test(trimmed) ||
-      /^\|?(?:\s*:?-{2,}:?\s*[|｜])+\s*:?-{2,}:?\s*[|｜]?$/.test(trimmed)
-    ) {
-      continue;
-    }
-
-    const cells = /[|｜]/.test(trimmed)
-      ? trimmed
-          .split(/[|｜]/)
-          .map((c) => c.trim())
-          .filter(Boolean)
-      : [trimmed];
-
-    for (const rawCell of cells) {
-      const strippedCell = rawCell
-        .replace(/^#{1,6}\s+/, '')
-        .replace(/^(?:[-*+]|\d+[.)、])\s*/, '')
-        .trim();
-      if (!strippedCell) continue;
-
-      const statements = strippedCell
-        .split(/[。！？!?；;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      for (const rawStatement of statements) {
-        let statement = rawStatement;
-        const labelMatch = /^([^：:，,、/→←↔]{1,16})[：:](?!\/)\s*(.+)$/.exec(statement);
-        if (labelMatch && measureEffectiveChars(labelMatch[1]) <= 12) {
-          statement = labelMatch[2].trim();
-        }
-        if (!statement) continue;
-
-        const commaClauses = statement
-          .split(/[，,]+/)
-          .map((c) => c.trim())
-          .filter(Boolean);
-
-        if (commaClauses.length > MAX_SCENE_COMMA_CLAUSES) {
-          throw new Error(
-            `场景提案「${fieldLabel}」存在连续逗号长句（「${previewSnippet(rawStatement)}」，含 ${commaClauses.length} 个逗号分句，上限 ${MAX_SCENE_COMMA_CLAUSES} 个）。请遵循「能用词汇就用词汇，其次是短句，严禁长句描述」，改为顿号「、」词组罗列或分条短项。`,
-          );
-        }
-
-        let sentenceEffectiveChars = 0;
-        for (const clause of commaClauses) {
-          const enumItems = clause
-            .split(/(?:[、/→←↔]+|<->|->|<-|=>)/)
-            .map((item) => item.trim())
-            .filter(Boolean);
-          let maxItemChars = 0;
-          let totalEnumChars = 0;
-          let longEnumCount = 0;
-
-          for (const item of enumItems) {
-            const chars = measureEffectiveChars(item);
-            if (chars > MAX_SCENE_CLAUSE_CHARS) {
-              throw new Error(
-                `场景提案「${fieldLabel}」单分句或词条过长（「${previewSnippet(item)}」，有效字数 ${chars}，上限 ${MAX_SCENE_CLAUSE_CHARS}）。请遵循「能用词汇就用词汇，其次是短句，严禁长句描述」，删去文学修饰与环境渲染，拆分为简短词汇或短词条。`,
-              );
-            }
-            if (chars > maxItemChars) maxItemChars = chars;
-            totalEnumChars += chars;
-            if (chars > 10) longEnumCount += 1;
-          }
-
-          if (longEnumCount >= 2 && totalEnumChars > MAX_SCENE_SENTENCE_CHARS) {
-            throw new Error(
-              `场景提案「${fieldLabel}」使用顿号串联了多个较长分句（「${previewSnippet(clause)}」）。请改为简短名词词组或拆分为独立列表项，严禁变相撰写长句描述。`,
-            );
-          }
-
-          sentenceEffectiveChars += longEnumCount >= 2 ? totalEnumChars : maxItemChars;
-        }
-
-        if (commaClauses.length > 1 && sentenceEffectiveChars > MAX_SCENE_SENTENCE_CHARS) {
-          throw new Error(
-            `场景提案「${fieldLabel}」单句过长（「${previewSnippet(rawStatement)}」，有效字数 ${sentenceEffectiveChars}，上限 ${MAX_SCENE_SENTENCE_CHARS}）。请遵循「能用词汇就用词汇，其次是短句，严禁长句描述」，去除文学化环境描写，改用词汇或极简短分句。`,
-          );
-        }
-      }
-    }
-  }
+  assertNoMetadataLeak(text, {
+    categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
+    label: `场景提案「${fieldLabel}」`,
+  });
+  assertConciseProse(text, sceneFieldConcisenessPolicy(fieldLabel));
 }
 
 export function assertConciseSceneProposal(proposal: SceneProposalPublic): void {

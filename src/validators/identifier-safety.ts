@@ -4,7 +4,15 @@
  * 纯 TypeScript 实现，零宿主内置模块依赖，可同时在服务端宿主与浏览器前端中安全导入。
  */
 
+import type { ValidationIssue } from './types.ts';
+
 export type IdentifierSafetyMode = 'path_segment' | 'markdown_safe_id' | 'ascii_slug';
+
+export type IdentifierSafetyIssueCode =
+  | 'empty_identifier'
+  | 'invalid_ascii_slug'
+  | 'unsafe_path_segment'
+  | 'unsafe_markdown_identifier';
 
 export interface SafeIdentifierOptions {
   label: string;
@@ -12,9 +20,9 @@ export interface SafeIdentifierOptions {
   message?: string;
 }
 
-export interface IdentifierSafetyIssue {
+export interface IdentifierSafetyIssue extends ValidationIssue {
   purpose: 'identifier_safety';
-  code: string;
+  code: IdentifierSafetyIssueCode;
   label: string;
   message: string;
 }
