@@ -7,6 +7,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   BUILTIN_WORKSPACE_TOOL_NAMES,
+  resolveAgentTone,
   type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
   type SessionBinding,
@@ -28,7 +29,14 @@ import {
   writeFileAtomic,
   type ObservationEnvelope,
 } from '../src/agents/workspace.ts';
-import type { ConsultationReviewRow } from '../src/ui/remote.ts';
+import {
+  TONE_PRESETS,
+  TONE_ROLES,
+  findTonePreset,
+  resolveTonePrompt,
+  type ConsultationReviewRow,
+  type ToneRoutes,
+} from '../src/ui/remote.ts';
 
 interface MockAgentRecord {
   id: string;
@@ -1545,6 +1553,188 @@ test('ArchiveAgent enforces concise index-style EventLog prompt and <= 1/5 sourc
       ),
     });
     assert.match(playerEdited.events[0].text, /玩家自行补充的详细批注/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('StoryAgent & CoCreationAgent enforce setting-draft vs writing-style isolation across prompts and tool schemas', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-style-isolation-'));
+  try {
+    const h = createMockHarness(tmpDir);
+
+    // 1. StoryAgent system prompt separates style-free setting drafts from narrative writing preferences
+    const storySys = h.storyAgent.buildSystemPrompt();
+    assert.match(storySys, /设定底稿与正文文风隔离/);
+    assert.match(storySys, /严禁向设计工具传入任何关于文风、文笔、句式长短或修辞偏好的要求/);
+    assert.match(storySys, /去文风的直白结构化设定底稿（以词汇与短句呈现）/);
+    assert.match(storySys, /严禁照搬设定底稿的词条体或简短措辞/);
+    assert.match(storySys, /完全依据玩家的「文笔\/文风」偏好/);
+    assert.doesNotMatch(storySys, /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体/i);
+
+    // 2. StoryAgent delegation & entity-reading tools forbid passing writing-style directives to Designers
+    const toolsByName = new Map(h.storyAgent.extraTools(h.ctx).map((t) => [t.name, t]));
+    const designCharTool = toolsByName.get('design_character')!;
+    const consultSceneTool = toolsByName.get('consult_scene')!;
+    const enterSceneTool = toolsByName.get('enter_scene')!;
+    const readEntityTool = toolsByName.get('read_entity')!;
+
+    assert.match(designCharTool.description, /去文风的结构化人物设定提案/);
+    assert.match(designCharTool.description, /严禁夹带文风或文笔要求/);
+    for (const key of ['worldContext', 'roleInStory', 'constraints']) {
+      const desc = String(
+        (designCharTool.parameters as any).properties?.[key]?.description ??
+          (designCharTool.parameters as any)[key]?.description ??
+          '',
+      );
+      assert.match(desc, /严禁传入文风/, `design_character.${key} must forbid passing writing style`);
+    }
+
+    assert.match(consultSceneTool.description, /去文风的结构化场所设定提案/);
+    assert.match(consultSceneTool.description, /严禁夹带文风或文笔要求/);
+    assert.match(
+      String(
+        (consultSceneTool.parameters as any).properties?.spatialConstraints?.description ??
+          (consultSceneTool.parameters as any).spatialConstraints?.description ??
+          '',
+      ),
+      /严禁传入文风/,
+    );
+
+    assert.match(enterSceneTool.description, /去文风事实记录/);
+    assert.match(readEntityTool.description, /去文风结构化事实记录/);
+
+    // 3. CoCreationAgent restricts writing-style directives exclusively to DIRECTION.md (out of WORLD.md & subjects/*.md)
+    const coSys = h.coCreationAgent.buildSystemPrompt();
+    assert.match(coSys, /严禁将玩家关于文风、文笔、句式或修辞偏好的要求写入 `WORLD\.md`/);
+    assert.match(coSys, /文风与行文要求必须且只能记入 `DIRECTION\.md`/);
+    assert.match(coSys, /不夹带文风修辞要求/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone property & boundary guardrails work cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-tone-test-'));
+  try {
+    // 1. Validate `src/tones.ts` preset catalog & helpers
+    assert.deepEqual(Object.keys(TONE_ROLES), ['coCreation', 'story']);
+    assert.equal(TONE_PRESETS.length >= 20, true);
+
+    const seenIds = new Set<string>();
+    const seenLabels = new Set<string>();
+    const categories = new Set<string>();
+    for (const preset of TONE_PRESETS) {
+      assert.equal(seenIds.has(preset.id), false, `duplicate preset id: ${preset.id}`);
+      assert.equal(seenLabels.has(preset.label), false, `duplicate preset label: ${preset.label}`);
+      seenIds.add(preset.id);
+      seenLabels.add(preset.label);
+      categories.add(preset.category);
+
+      // Every preset prompt MUST be a concise single-line directive without newlines or internal leaks
+      assert.equal(/[\r\n]/.test(preset.prompt), false, `${preset.id} prompt must be single-line`);
+      const len = [...preset.prompt].length;
+      assert.equal(len >= 18 && len <= 55, true, `${preset.id} prompt length (${len}) must stay concise`);
+      assert.doesNotMatch(
+        preset.prompt,
+        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|DIRECTION\.md/i,
+      );
+    }
+    assert.equal(categories.size >= 5, true);
+
+    // Helper resolution: blank -> '', preset id -> preset.prompt, custom string -> single-line normalized
+    assert.equal(findTonePreset(''), undefined);
+    assert.equal(findTonePreset('  gentle-older-sister  ')?.label, '温柔年上姐姐');
+    assert.equal(resolveTonePrompt(undefined), '');
+    assert.equal(resolveTonePrompt('   \n  '), '');
+    assert.equal(
+      resolveTonePrompt('gentle-older-sister'),
+      findTonePreset('gentle-older-sister')!.prompt,
+    );
+    assert.equal(
+      resolveTonePrompt('  语气松弛风趣，\n  像多年酒友般自然接话。  '),
+      '语气松弛风趣， 像多年酒友般自然接话。',
+    );
+
+    // 2. `resolveAgentTone` supports both `.get()` volatile config accessor, plain object, and explicit instance override
+    let liveTones: ToneRoutes = {
+      coCreation: 'gentle-older-sister',
+      story: '语气冷硬简练，像雨夜老侦探般低沉叙述。',
+    };
+    const configWithGetter = {
+      tones: { get: () => liveTones },
+    };
+    assert.equal(
+      resolveAgentTone(configWithGetter, 'coCreation'),
+      findTonePreset('gentle-older-sister')!.prompt,
+    );
+    assert.equal(resolveAgentTone(configWithGetter, 'story'), '语气冷硬简练，像雨夜老侦探般低沉叙述。');
+    assert.equal(
+      resolveAgentTone({ tones: { story: 'teahouse-storyteller' } }, 'story'),
+      findTonePreset('teahouse-storyteller')!.prompt,
+    );
+    // Explicit instance `tone` override (`!== undefined`, including empty string '') takes precedence over config
+    assert.equal(
+      resolveAgentTone(configWithGetter, 'story', 'sly-fox-partner'),
+      findTonePreset('sly-fox-partner')!.prompt,
+    );
+    assert.equal(resolveAgentTone(configWithGetter, 'story', ''), '');
+
+    // 3. `CoCreationAgent` & `StoryAgent` dynamic config wiring, instance `tone` property, and strict boundary guardrails
+    const h = createMockHarness(tmpDir);
+    const runtimeRef = (): TarvenHostRuntime => ({
+      ...h.coCreationAgent['runtime'](),
+      config: {
+        observerTimeoutMs: 600_000,
+        workspaceDirectory: tmpDir,
+        personaCapsDirectory: path.join(tmpDir, 'caps'),
+        models: { get: () => ({}) },
+        tones: { get: () => liveTones },
+      },
+    });
+
+    const coAgent = new CoCreationAgent(runtimeRef);
+    const stAgent = new StoryAgent(runtimeRef);
+
+    // Configured tones inject concise Tone block + strict isolation guardrails
+    const coPromptWithPreset = coAgent.buildSystemPrompt();
+    assert.match(coPromptWithPreset, /引导语气（Tone）/);
+    assert.ok(coPromptWithPreset.includes(findTonePreset('gentle-older-sister')!.prompt));
+    assert.match(
+      coPromptWithPreset,
+      /严禁将引导者自身人设或口吻写入 `WORLD\.md`、`PROTAGONIST\.md`、`OPENING\.md`、`DIRECTION\.md` 或 `subjects\/\*\.md`/,
+    );
+    assert.match(coPromptWithPreset, /不得替玩家做任何设定决定/);
+
+    const storyPromptWithCustom = stAgent.buildSystemPrompt();
+    assert.match(storyPromptWithCustom, /叙述者口吻（Tone）/);
+    assert.match(storyPromptWithCustom, /语气冷硬简练，像雨夜老侦探般低沉叙述。/);
+    assert.match(storyPromptWithCustom, /若与玩家明确提出的本篇文风要求冲突，以玩家要求为准/);
+    assert.match(storyPromptWithCustom, /调用 `design_character` 与 `consult_scene` 时严禁将该语气或任何文风要求传入参数/);
+
+    // Instance `tone` property & constructor option override config, and `''` cleanly suppresses Tone block
+    coAgent.tone = 'deadpan-roaster';
+    assert.ok(coAgent.buildSystemPrompt().includes(findTonePreset('deadpan-roaster')!.prompt));
+    coAgent.tone = '';
+    assert.doesNotMatch(coAgent.buildSystemPrompt(), /引导语气（Tone）/);
+
+    const ctorOverrideStory = new StoryAgent(runtimeRef, { tone: 'lovecraftian-keeper' });
+    assert.ok(ctorOverrideStory.buildSystemPrompt().includes(findTonePreset('lovecraftian-keeper')!.prompt));
+
+    // Clearing config when `instance.tone === undefined` removes Tone block cleanly
+    liveTones = {};
+    assert.doesNotMatch(stAgent.buildSystemPrompt(), /叙述者口吻（Tone）/);
+
+    // Every built-in preset injected into `StoryAgent` preserves zero forbidden meta-ontology / filename leaks
+    for (const preset of TONE_PRESETS) {
+      stAgent.tone = preset.id;
+      const rendered = stAgent.buildSystemPrompt();
+      assert.ok(rendered.includes(preset.prompt));
+      assert.doesNotMatch(
+        rendered,
+        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
+      );
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

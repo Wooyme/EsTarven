@@ -1826,3 +1826,115 @@ test('DockBar & styles align .tarven-dock with DSH composer card width/radius an
     emptyDockEnv.disposeAll();
   }
 });
+
+test('ModelSettings Tone section supports categorized preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
+  // Force fresh client bundle compilation so `src/tones.ts` & `ModelSettings.tsx` changes are compiled
+  cachedBundleCode = null;
+  const env = await bootUiPlugin({
+    configSnapshot: {
+      status: 'ready',
+      writable: true,
+      revision: 11,
+      user: {
+        models: {},
+        tones: {
+          coCreation: 'gentle-older-sister',
+          story: '像深夜电台主持人般低缓克制',
+        },
+      },
+      value: {},
+    },
+  });
+
+  try {
+    const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
+
+    // Summary mentions tone presets
+    const summaryTree = env.harness.mount(bundleConfigSlot.component, { view: 'summary' });
+    assert.match(summaryTree.text(), /语气预设/);
+    summaryTree.unmount();
+
+    // Mount page mode
+    const pageTree = env.harness.mount(bundleConfigSlot.component, { view: 'page' });
+    await flushAsync();
+    pageTree.rerender();
+
+    // Keeps all 10 `data-role` model rows intact alongside 2 `data-tone-role` tone rows, zero Modals
+    assert.equal(pageTree.findAll((n) => Boolean(n.props['data-role'])).length, 10);
+    const toneSection = pageTree.findByTestId('tarven-tone-settings');
+    assert.ok(toneSection);
+    const toneRows = pageTree.findAll((n) => Boolean(n.props['data-tone-role']));
+    assert.deepEqual(
+      toneRows.map((r) => r.props['data-tone-role']),
+      ['coCreation', 'story'],
+    );
+    assert.equal(pageTree.findAll((n) => n.props.role === 'dialog').length, 0, 'Tone settings must not open Modal');
+
+    // Initial state from stored config:
+    // - `coCreation`: preset `gentle-older-sister` -> button label `预设：温柔年上姐姐`, preview rendered, custom input empty
+    // - `story`: custom tone -> button label `自定义一句话语气`, no preset preview, custom input populated
+    const coPresetBtn = pageTree.findByTestId('tarven-tone-preset-btn-coCreation')!;
+    const storyPresetBtn = pageTree.findByTestId('tarven-tone-preset-btn-story')!;
+    assert.match(env.harness.mount(() => coPresetBtn, {}).text(), /预设：温柔年上姐姐/);
+    assert.match(env.harness.mount(() => storyPresetBtn, {}).text(), /自定义一句话语气/);
+    assert.ok(pageTree.findByTestId('tarven-tone-preview-coCreation'));
+    assert.equal(pageTree.findByTestId('tarven-tone-preview-story'), undefined);
+    assert.equal(pageTree.findByTestId('tarven-tone-custom-input-coCreation')!.props.value, '');
+    assert.equal(
+      pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value,
+      '像深夜电台主持人般低缓克制',
+    );
+    assert.equal(pageTree.findByTestId('settings-save-btn')!.props.disabled, true);
+
+    // 1. Open `story` preset Menu, verify category labels exist, and select `茶馆醒木说书人` (`teahouse-storyteller`)
+    storyPresetBtn.props.onClick();
+    pageTree.rerender();
+    const categoryLabels = pageTree
+      .findAll((n) => n.props['data-menu-entry'] === 'label')
+      .map((n) => String(n.props.children));
+    assert.ok(categoryLabels.includes('二次元与亲密向'));
+    assert.ok(categoryLabels.includes('跑团与说书氛围'));
+
+    const storytellerItem = pageTree.findButton('茶馆醒木说书人')!;
+    storytellerItem.props.onClick();
+    pageTree.rerender();
+    assert.ok(pageTree.findByTestId('tarven-tone-preview-story'));
+    assert.equal(pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value, '');
+
+    // 2. Type custom single-sentence tone into `coCreation` input (with extra whitespace to verify normalization)
+    pageTree.findByTestId('tarven-tone-custom-input-coCreation')!.props.onChange({
+      target: { value: '  语气松弛幽默，   像熟稔酒友般自然接话  ' },
+    });
+    pageTree.rerender();
+    assert.equal(pageTree.findByTestId('tarven-tone-preview-coCreation'), undefined);
+
+    // 3. Click `恢复默认` (`tarven-tone-clear-btn-story`) on `story` -> stages `unset` against stored `'像深夜电台主持人般低缓克制'`
+    pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
+    pageTree.rerender();
+    assert.equal(pageTree.findByTestId('tarven-tone-clear-btn-story'), undefined);
+
+    // 4. Save via `SettingsForm` -> dispatches atomic `set` (`coCreation`) + `unset` (`story`) with `expectedRevision: 11`
+    const saveBtn = pageTree.findByTestId('settings-save-btn')!;
+    assert.equal(saveBtn.props.disabled, false);
+    saveBtn.props.onClick();
+    await flushAsync();
+
+    assert.equal(env.configMutations.length, 1);
+    assert.equal(env.configMutations[0]!.expectedRevision, 11);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
+      {
+        op: 'set',
+        path: ['tones', 'coCreation'],
+        value: '语气松弛幽默， 像熟稔酒友般自然接话',
+      },
+      {
+        op: 'unset',
+        path: ['tones', 'story'],
+      },
+    ]);
+
+    pageTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
