@@ -83,3 +83,6 @@
               role: writingObserver
     - id: dsh-tarven-plugin
       name: dsh-tarven-plugin
+      config:
+        workspaceDirectory: !!js "process.env.TARVEN_WORKSPACE_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/workspace` : process.cwd())"
+        personaCapsDirectory: !!js "process.env.TARVEN_PERSONA_CAPS_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/node_modules/dsh-tarven-plugin/../AniGamePersonaCaps` : '../AniGamePersonaCaps')"

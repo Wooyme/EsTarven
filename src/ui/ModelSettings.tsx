@@ -270,7 +270,7 @@ export function ModelSettings({
   };
 
   const ensureRevisionCaptured = () => {
-    if (Object.keys(staged).length === 0 && Object.keys(stagedTones).length === 0) {
+    if (!isDirty) {
       setStagedRevision(activeSnapshot?.revision);
     }
   };
@@ -326,6 +326,7 @@ export function ModelSettings({
         stagedRevision ?? activeSnapshot?.revision,
       );
       if (!accepted) {
+        setStagedRevision(undefined);
         setSaveFailed(true);
         return;
       }
@@ -333,6 +334,7 @@ export function ModelSettings({
       setStagedTones({});
       setStagedRevision(undefined);
     } catch {
+      setStagedRevision(undefined);
       setSaveFailed(true);
     } finally {
       setSaving(false);

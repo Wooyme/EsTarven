@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { Context, Service } from '@deepseek-ai/cordis';
 import { build } from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Config } from '../src/agents/base.ts';
+import { resolveDshProfile, setupDshProfile } from '../src/agents/profile.ts';
 import { cleanNarrativeMarkdown, SafeMarkdown } from '../src/ui/markdown.tsx';
 import {
   MODEL_ROLES,
@@ -559,6 +565,7 @@ async function bootUiPlugin(options: {
   }>;
   modelCatalog?: () => Promise<any>;
   configSnapshot?: any;
+  configForm?: any;
 } = {}) {
   const code = await compileClientBundleInMemory();
   const harness = createReactTestHarness();
@@ -863,6 +870,7 @@ async function bootUiPlugin(options: {
       if (merged.has('configForms')) {
         subCtx.configForms = {
           get(_pkg: string) {
+            if (options.configForm) return options.configForm;
             return {
               getSnapshot: () =>
                 options.configSnapshot ?? {
@@ -1934,6 +1942,367 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
     ]);
 
     pageTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + SettingsForms + EsTarven setupDshProfile succeeds end-to-end (regression for --patch overlay shadowing)', async () => {
+  cachedBundleCode = null;
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const req = createRequire(import.meta.url);
+  const dshCliPkgPath = fs.realpathSync(req.resolve('@deepseek-ai/dsh/package.json'));
+  const dshRepoRoot = path.resolve(path.dirname(dshCliPkgPath), '../..');
+
+  const appBoot: any = await import(
+    pathToFileURL(path.join(dshRepoRoot, 'packages/boot/app-boot/lib/index.js')).href
+  );
+  const { default: ConfigEditor } = await import(
+    pathToFileURL(path.join(dshRepoRoot, 'packages/boot/config-editor/lib/index.js')).href
+  );
+  const { default: SettingsForms } = await import(
+    pathToFileURL(path.join(dshRepoRoot, 'packages/settings/settings/lib/index.js')).href
+  );
+
+  const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-tone-save-e2e-')));
+  const prevWsEnv = process.env.TARVEN_WORKSPACE_DIR;
+  const prevCapsEnv = process.env.TARVEN_PERSONA_CAPS_DIR;
+
+  const bootMinimalProfile = async (extraOverlays: any[] = []) => {
+    const profilePaths = resolveDshProfile(repoRoot, {
+      DSH_HOME: tmpHome,
+      TARVEN_PROFILE: extraOverlays.length > 0 ? 'ShadowedProfile' : 'EsTarven',
+    });
+    setupDshProfile(profilePaths);
+
+    process.env.TARVEN_WORKSPACE_DIR = profilePaths.workspaceDir;
+    process.env.TARVEN_PERSONA_CAPS_DIR = profilePaths.personaCapsDirectory;
+
+    fs.writeFileSync(path.join(tmpHome, 'package.json'), JSON.stringify({ name: 'test-dsh-install' }));
+
+    // Minimal host base bundle providing `config-editor`, `settings`, and runtime patch targets,
+    // composed with the real `cordis.patch.yml` parsed directly from `repoRoot` (including `!!js` tags).
+    const realPluginPatches = appBoot.loadOverlayPatches('dsh', path.join(repoRoot, 'cordis.patch.yml'));
+    const mappedPluginInserts = (realPluginPatches[0]?.insert ?? []).map((entry: any) => ({
+      ...entry,
+      name: entry.id === 'dsh-tarven-plugin' ? 'cordis:tarven' : 'cordis:noop',
+    }));
+
+    const baseBundleDir = path.join(profilePaths.profileDir, 'node_modules', 'test-dsh-base');
+    fs.mkdirSync(baseBundleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(baseBundleDir, 'package.json'),
+      JSON.stringify({
+        name: 'test-dsh-base',
+        version: '1.0.0',
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }),
+    );
+    const realTarvenEntry = mappedPluginInserts.find((e: any) => e.id === 'dsh-tarven-plugin')!;
+    const rawPatchYaml = fs.readFileSync(path.join(repoRoot, 'cordis.patch.yml'), 'utf-8');
+    const tarvenBlockIdx = rawPatchYaml.indexOf('    - id: dsh-tarven-plugin');
+    assert.ok(tarvenBlockIdx >= 0, 'cordis.patch.yml must declare dsh-tarven-plugin');
+    const tarvenYamlSnippet = rawPatchYaml
+      .slice(tarvenBlockIdx)
+      .replace('name: dsh-tarven-plugin', 'name: cordis:tarven');
+    assert.ok(realTarvenEntry.config?.workspaceDirectory, 'cordis.patch.yml must provide workspaceDirectory');
+    assert.ok(realTarvenEntry.config?.personaCapsDirectory, 'cordis.patch.yml must provide personaCapsDirectory');
+
+    fs.writeFileSync(
+      path.join(baseBundleDir, 'cordis.patch.yml'),
+      [
+        '- insert:',
+        '    - id: config-editor',
+        '      name: cordis:editor',
+        '    - id: settings',
+        '      name: cordis:settings',
+        '    - id: storage-json',
+        '      name: cordis:noop',
+        '    - id: session-persistence-jsonl',
+        '      name: cordis:noop',
+        '    - id: working-directory',
+        '      name: cordis:noop',
+        tarvenYamlSnippet,
+      ].join('\n'),
+    );
+
+    fs.writeFileSync(
+      path.join(profilePaths.profileDir, 'package.json'),
+      JSON.stringify({
+        name: `dsh-profile-${profilePaths.profileName}`,
+        private: true,
+        version: '1.0.0',
+        type: 'module',
+        dsh: { profile: { bundles: ['test-dsh-base'] } },
+      }),
+    );
+    fs.writeFileSync(path.join(profilePaths.profileDir, 'cordis.yml'), '[]\n');
+
+    const runtimeOverlays = [
+      ...appBoot.loadOverlayPatches('dsh', profilePaths.runtimePatchPath),
+      ...extraOverlays,
+    ];
+    const profileCtx = {
+      name: profilePaths.profileName,
+      startedBundles: ['test-dsh-base'],
+      dir: profilePaths.profileDir,
+      patchPath: path.join(profilePaths.profileDir, 'cordis.patch.yml'),
+      installAnchor: path.join(tmpHome, 'package.json'),
+      cwd: profilePaths.workspaceDir,
+      home: tmpHome,
+      overlays: runtimeOverlays,
+      telemetryDisabledEnv: undefined,
+    };
+
+    let liveConfig: any;
+    let mountCount = 0;
+    const ctx = await appBoot.boot(
+      'dsh',
+      path.join(profilePaths.profileDir, 'cordis.yml'),
+      appBoot.readProfilePatches('dsh', profileCtx),
+      (hostCtx: any) => {
+        hostCtx.provide('profileContext', profileCtx);
+        hostCtx.provide('appReady', { onReady: (l: () => void) => (l(), () => {}) });
+        Object.assign(hostCtx.loader.builtins, {
+          editor: ConfigEditor,
+          settings: SettingsForms,
+          noop: { apply() {} },
+          tarven: {
+            Config,
+            name: 'dsh-tarven-plugin',
+            apply(_c: any, cfg: any) {
+              mountCount += 1;
+              liveConfig = cfg;
+            },
+          },
+        });
+      },
+    );
+
+    return { ctx, profilePaths, getLiveConfig: () => liveConfig, getMountCount: () => mountCount };
+  };
+
+  try {
+    // 1. Reproduce exact pre-fix failure when `--patch` overlay shadows `dsh-tarven-plugin`
+    const shadowed = await bootMinimalProfile([
+      {
+        id: 'dsh-tarven-plugin',
+        config: {
+          workspaceDirectory: path.join(tmpHome, 'ws'),
+          personaCapsDirectory: path.join(tmpHome, 'caps'),
+        },
+      },
+    ]);
+    try {
+      await assert.rejects(
+        () =>
+          shadowed.ctx.settings.mutate(
+            'dsh-tarven-plugin',
+            [{ op: 'set', path: ['tones', 'coCreation'], value: 'gentle-older-sister' }],
+            0,
+          ),
+        /overridden by a home patch or command-line overlay/,
+      );
+    } finally {
+      await shadowed.ctx.fiber.dispose();
+    }
+
+    // 2. Verify fixed `setupDshProfile` + bundle `cordis.patch.yml` + `ModelSettings` UI end-to-end
+    const live = await bootMinimalProfile();
+    try {
+      assert.equal(live.getLiveConfig().workspaceDirectory, live.profilePaths.workspaceDir);
+      assert.equal(live.getLiveConfig().personaCapsDirectory, live.profilePaths.personaCapsDirectory);
+      assert.equal(live.getMountCount(), 1);
+
+      const listeners = new Set<() => void>();
+      const readDescriptor = () =>
+        live.ctx.settings
+          .describe({ redactSecrets: true })
+          .find((d: any) => d.ns === 'dsh-tarven-plugin')!;
+
+      const realBackedForm = {
+        getSnapshot() {
+          const d = readDescriptor();
+          return {
+            status: 'ready' as const,
+            writable: live.ctx.settings.writable,
+            revision: d.revision,
+            value: d.value,
+            base: d.base,
+            user: d.user,
+          };
+        },
+        subscribe(listener: () => void) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        async mutate(ops: any[], expectedRevision?: number) {
+          try {
+            await live.ctx.settings.mutate('dsh-tarven-plugin', ops, expectedRevision);
+            for (const l of listeners) l();
+            return true;
+          } catch {
+            // Mirrors `ConfigFormController.recover`: refresh descriptor on rejection and return false
+            readDescriptor();
+            for (const l of listeners) l();
+            return false;
+          }
+        },
+      };
+
+      const env = await bootUiPlugin({ configForm: realBackedForm });
+      try {
+        const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
+        const pageTree = env.harness.mount(bundleConfigSlot.component, { view: 'page' });
+        await flushAsync();
+        pageTree.rerender();
+
+        // Save 1: Select preset `温柔年上姐姐` (`gentle-older-sister`) for `coCreation` when `tones` key is absent in cordis.patch.yml
+        pageTree.findByTestId('tarven-tone-preset-btn-coCreation')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findButton('温柔年上姐姐')!.props.onClick();
+        pageTree.rerender();
+
+        pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await flushAsync();
+        pageTree.rerender();
+
+        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
+        assert.equal(readDescriptor().revision, 1);
+        assert.deepEqual(live.getLiveConfig().tones.get(), { coCreation: 'gentle-older-sister' });
+        assert.equal(live.getMountCount(), 1, 'volatile tone edit must update live without remounting');
+
+        const persistedYaml = fs.readFileSync(
+          path.join(live.profilePaths.profileDir, 'cordis.patch.yml'),
+          'utf-8',
+        );
+        assert.match(persistedYaml, /gentle-older-sister/);
+        assert.match(persistedYaml, /!!js/);
+
+        // Save 2 (consecutive save): Enter custom `story` tone and save again with updated revision
+        pageTree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
+          target: { value: '沉静克制，带冷冽海风质感' },
+        });
+        pageTree.rerender();
+        pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await flushAsync();
+        pageTree.rerender();
+
+        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
+        assert.equal(readDescriptor().revision, 2);
+        assert.deepEqual(live.getLiveConfig().tones.get(), {
+          coCreation: 'gentle-older-sister',
+          story: '沉静克制，带冷冽海风质感',
+        });
+
+        // Save 3: Clear both tones back to default (`unset`)
+        pageTree.findByTestId('tarven-tone-clear-btn-coCreation')!.props.onClick();
+        pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findByTestId('settings-save-btn')!.props.onClick();
+        await flushAsync();
+        pageTree.rerender();
+
+        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
+        assert.equal(readDescriptor().revision, 3);
+        assert.deepEqual(live.getLiveConfig().tones.get(), {});
+        assert.equal(live.getLiveConfig().workspaceDirectory, live.profilePaths.workspaceDir);
+
+        pageTree.unmount();
+      } finally {
+        env.disposeAll();
+      }
+    } finally {
+      await live.ctx.fiber.dispose();
+    }
+  } finally {
+    if (prevWsEnv === undefined) delete process.env.TARVEN_WORKSPACE_DIR;
+    else process.env.TARVEN_WORKSPACE_DIR = prevWsEnv;
+    if (prevCapsEnv === undefined) delete process.env.TARVEN_PERSONA_CAPS_DIR;
+    else process.env.TARVEN_PERSONA_CAPS_DIR = prevCapsEnv;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('ModelSettings refreshes stagedRevision after reverted edits or failed save recovery so retry succeeds', async () => {
+  let currentRevision = 5;
+  let rejectNext = false;
+  const seenRevisions: (number | undefined)[] = [];
+  const listeners = new Set<() => void>();
+
+  const formMock = {
+    getSnapshot: () => ({
+      status: 'ready' as const,
+      writable: true,
+      revision: currentRevision,
+      user: { models: {}, tones: {} },
+      value: { models: {}, tones: {} },
+    }),
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    async mutate(_ops: any[], expectedRevision?: number) {
+      seenRevisions.push(expectedRevision);
+      if (rejectNext) {
+        rejectNext = false;
+        currentRevision = 12;
+        for (const l of listeners) l();
+        return false;
+      }
+      currentRevision += 1;
+      for (const l of listeners) l();
+      return true;
+    },
+  };
+
+  const env = await bootUiPlugin({ configForm: formMock });
+  try {
+    const slot = env.registeredSlots.get('plugins.bundle.config')![0]!;
+    const tree = env.harness.mount(slot.component, { view: 'page' });
+    await flushAsync();
+    tree.rerender();
+
+    // 1. Edit tone then revert back to empty (`!isDirty`), advance external revision `5` -> `8`, then edit again
+    const input = tree.findByTestId('tarven-tone-custom-input-coCreation')!;
+    input.props.onChange({ target: { value: '临时草稿' } });
+    tree.rerender();
+    input.props.onChange({ target: { value: '' } });
+    tree.rerender();
+
+    currentRevision = 8;
+    for (const l of listeners) l();
+    tree.rerender();
+
+    tree.findByTestId('tarven-tone-custom-input-coCreation')!.props.onChange({
+      target: { value: '像温和耐心的向导' },
+    });
+    tree.rerender();
+
+    // 2. Simulate first save failing (e.g. concurrent revision bump to `12` recovered by ConfigFormController)
+    rejectNext = true;
+    tree.findByTestId('settings-save-btn')!.props.onClick();
+    await flushAsync();
+    tree.rerender();
+
+    assert.equal(seenRevisions[0], 8, 'must capture fresh revision 8 after reverted draft, not stale 5');
+    assert.match(tree.text(), /保存配置失败，请刷新后重试。/);
+    assert.equal(
+      tree.findByTestId('tarven-tone-custom-input-coCreation')!.props.value,
+      '像温和耐心的向导',
+      'staged draft must stay preserved after save failure',
+    );
+
+    // 3. Clicking save again uses recovered revision `12` instead of wedging on `8`
+    tree.findByTestId('settings-save-btn')!.props.onClick();
+    await flushAsync();
+    tree.rerender();
+
+    assert.equal(seenRevisions[1], 12, 'retry must use recovered snapshot revision 12');
+    assert.doesNotMatch(tree.text(), /保存配置失败/);
+
+    tree.unmount();
   } finally {
     env.disposeAll();
   }
