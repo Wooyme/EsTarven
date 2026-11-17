@@ -6,6 +6,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import * as PresetPlugin from '../src/agents/preset.ts';
+import {
+  assertConciseCharacterProposal,
+  countEffectiveUnits,
+} from '../src/agents/designers/character.ts';
+import { assertConciseSceneProposal } from '../src/agents/designers/scene.ts';
 import { TarvenService } from '../src/agents/registry.ts';
 import { writeFileAtomic } from '../src/agents/workspace.ts';
 import * as HostPlugin from '../src/index.ts';
@@ -829,6 +834,577 @@ test('Host plugin entry, polymorphic 10-role registry, preset bridge, model rout
     assert.equal(wsState?.game?.gameId, game.gameId);
 
     await (env.ctx as any).disposeEffects();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CharacterDesignerAgent & SceneDesignerAgent isolate writing preferences from System Prompt and initial task Prompt', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-designer-isolation-test-'));
+  const capsDir = path.join(root, 'caps');
+  fs.mkdirSync(capsDir, { recursive: true });
+  fs.writeFileSync(path.join(capsDir, 'sample.md'), '工匠，铜边单镜，寡言。\n', 'utf-8');
+
+  try {
+    const capturedSubagentSpecs: any[] = [];
+    const env = createMockHostEnvironment({
+      workspaceDir: path.join(root, 'ws'),
+      personaCapsDir: capsDir,
+      subagentBehavior: async (spec) => {
+        capturedSubagentSpecs.push(spec);
+        if (spec.agentPreset === 'tarven-character') {
+          writeFileAtomic(
+            path.join(spec.cwd, 'PROPOSAL.md'),
+            `---
+name: 程墨
+gender: 男
+affiliations: []
+candidateKeywords: ["沉静"]
+explorationKeywords: ["手艺人"]
+rationale: 修钟学徒短词条
+---
+
+# 程墨
+
+## 身份与背景
+
+- 当下身份：钟表铺修表师 / 校验走时
+- 来历与隶属：本地学徒出身；独立从业
+
+## 外貌与穿搭
+
+- 体态面貌：青年 / 清瘦 / 鼻梁浅痕
+- 衣着配饰：深灰亚麻工作衫、鹿皮工具袋
+
+## 性格与处事
+
+- 性情底色：沉静、专注
+- 言行分寸：语速平缓；守时重诺
+`,
+          );
+        } else if (spec.agentPreset === 'tarven-scene') {
+          writeFileAtomic(
+            path.join(spec.cwd, 'PROPOSAL.md'),
+            `---
+name: 钟表铺前堂
+spaceType: 店铺
+parentSceneId: null
+ownerId: protagonist
+---
+
+# 钟表铺前堂
+
+## 空间结构
+
+- 拓扑连接：北接石板主街，木门通后坊
+- 功能分区：临窗修表台、西侧挂钟陈列墙、木制柜台
+
+## 氛围与细节
+
+- 采光通风：临街玻璃橱窗自然光，通风平缓
+- 物理要素：钟摆滴答声、机油气味、黄铜零件盒
+`,
+          );
+        }
+      },
+    });
+
+    const service = new TarvenService(env.ctx, env.config);
+    const { game } = await service.gamesCoCreateStart({ gameId: 'g-iso' });
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 雾钟巷\n\n临河老城区。\n');
+    writeFileAtomic(
+      path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 林渡\n---\n\n钟表学徒。\n',
+    );
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n晨间开铺。\n');
+    const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+
+    // Seed writing-related files (`PROFILE.md`, `observers/writing/*`, `DIRECTION.md`) with unique sentinels
+    const writingSentinels = [
+      'WRITING_SENTINEL_PROFILE_9001',
+      'WRITING_SENTINEL_SUMMARY_9002',
+      'WRITING_SENTINEL_HYPOTHESES_9003',
+      'WRITING_SENTINEL_MEMORY_9004',
+      'WRITING_SENTINEL_DIRECTION_9005',
+    ];
+    writeFileAtomic(
+      path.join(service.workspace.playerDir(game.gameId), 'PROFILE.md'),
+      `# 阅读偏好画像\n\n${writingSentinels[0]}：偏爱冷峻白描与克制留白。\n`,
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'writing'), 'SUMMARY.md'),
+      `# 文笔偏好摘要\n\n- ${writingSentinels[1]}：忌华丽排比与煽情长句\n`,
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'writing'), 'HYPOTHESES.md'),
+      `# 文笔待验证假设\n\n- ${writingSentinels[2]}：偏好短促对话节奏\n`,
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'writing'), 'MEMORY.md'),
+      `# 文笔观察记录\n\n- ${writingSentinels[3]}：曾拒绝抒情散文化段落\n`,
+    );
+    service.workspace.writeDirectionMd(game.gameId, `${writingSentinels[4]}：行文保持平淡日常笔触`, 'replace');
+
+    // Seed character & scene domain preferences to confirm legitimate domain preferences ARE still injected
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'character'), 'SUMMARY.md'),
+      '# 人物偏好摘要\n\n- CHAR_DOMAIN_SUMMARY_111：偏爱手艺人干练反差\n',
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'character'), 'HYPOTHESES.md'),
+      '# 人物假设\n\n- CHAR_DOMAIN_HYP_112：温和守信\n',
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'scene'), 'SUMMARY.md'),
+      '# 场景偏好摘要\n\n- SCENE_DOMAIN_SUMMARY_221：偏爱老街作坊格局\n',
+    );
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(game.gameId, 'scene'), 'HYPOTHESES.md'),
+      '# 场景假设\n\n- SCENE_DOMAIN_HYP_222：器物分区清晰\n',
+    );
+
+    const parentSession = env.registerMockAgent('sess-parent-iso', { cwd: root });
+    await service.bind({ dshSessionId: parentSession.id, gameId: game.gameId, chapterId: chapter.id });
+
+    // 1. System prompts & runtime contexts
+    const charSysPrompt = service.characterDesigner.buildSystemPrompt();
+    const sceneSysPrompt = service.sceneDesigner.buildSystemPrompt();
+    const charRuntimeCtx = service.characterDesigner.buildRuntimeContext({
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      reviewId: 'r-iso-char',
+    });
+    const sceneRuntimeCtx = service.sceneDesigner.buildRuntimeContext({
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      reviewId: 'r-iso-scene',
+    });
+
+    assert.equal(charRuntimeCtx, '');
+    assert.equal(sceneRuntimeCtx, '');
+    assert.match(charSysPrompt, /能用词汇就用词汇/);
+    assert.match(charSysPrompt, /其次是短句/);
+    assert.match(charSysPrompt, /严禁使用长句描述/);
+    assert.match(sceneSysPrompt, /能用词汇就用词汇/);
+    assert.match(sceneSysPrompt, /其次是短句/);
+    assert.match(sceneSysPrompt, /严禁使用长句描述/);
+
+    // 2. Trigger initial proposal runs and inspect initial task prompts
+    await service.characterDesigner.generateProposal({
+      reviewId: 'r-iso-char',
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      parentSessionId: parentSession.id,
+      worldContext: '钟表铺早市',
+      roleInStory: '修表师',
+    });
+    await service.sceneDesigner.generateProposal({
+      reviewId: 'r-iso-scene',
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      parentSessionId: parentSession.id,
+      name: '钟表铺前堂',
+      spaceType: '店铺',
+      parentSceneId: null,
+    });
+
+    assert.equal(capturedSubagentSpecs.length, 2);
+    const charTaskPrompt: string = capturedSubagentSpecs[0]!.prompt.map((b: any) => b.text).join('\n');
+    const sceneTaskPrompt: string = capturedSubagentSpecs[1]!.prompt.map((b: any) => b.text).join('\n');
+
+    // Verify character & scene domain preferences go ONLY to their respective Designer
+    assert.match(charTaskPrompt, /CHAR_DOMAIN_SUMMARY_111/);
+    assert.match(charTaskPrompt, /CHAR_DOMAIN_HYP_112/);
+    assert.doesNotMatch(charTaskPrompt, /SCENE_DOMAIN_SUMMARY_221/);
+
+    assert.match(sceneTaskPrompt, /SCENE_DOMAIN_SUMMARY_221/);
+    assert.match(sceneTaskPrompt, /SCENE_DOMAIN_HYP_222/);
+    assert.doesNotMatch(sceneTaskPrompt, /CHAR_DOMAIN_SUMMARY_111/);
+
+    // Verify `read_scene_context` output also contains zero writing preferences
+    const sceneSub = env.registerMockAgent('sub-scene-iso', {
+      cwd: service.sceneDesigner.resolveCwd({ gameId: game.gameId, reviewId: 'r-iso-scene' }),
+      origin: 'subagent',
+      agentPreset: 'tarven-scene',
+    });
+    const sceneTool = createSceneContextTool(() => service);
+    const sceneCtxPayloads = [
+      await (sceneTool as any).execute({ section: 'world' }, { agent: sceneSub }),
+      await (sceneTool as any).execute({ section: 'subjects', offset: 0 }, { agent: sceneSub }),
+      await (sceneTool as any).execute({ section: 'subject', subjectId: 'protagonist' }, { agent: sceneSub }),
+      await (sceneTool as any).execute({ section: 'scenes', offset: 0 }, { agent: sceneSub }),
+    ].join('\n');
+
+    for (const sentinel of writingSentinels) {
+      for (const inspected of [charSysPrompt, sceneSysPrompt, charTaskPrompt, sceneTaskPrompt, sceneCtxPayloads]) {
+        assert.equal(
+          inspected.includes(sentinel),
+          false,
+          `Designer prompt/context leaked writing sentinel: ${sentinel}`,
+        );
+      }
+    }
+
+    await service.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CharacterDesignerAgent & SceneDesignerAgent enforce vocabulary-first conciseness, block long/compound sentences & internal leaks, and steer turn-stop self-correction', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-designer-concise-test-'));
+  const capsDir = path.join(root, 'caps');
+  fs.mkdirSync(capsDir, { recursive: true });
+  fs.writeFileSync(path.join(capsDir, 'sample.md'), '茶商，青布衫，算盘流利。\n', 'utf-8');
+
+  try {
+    const env = createMockHostEnvironment({
+      workspaceDir: path.join(root, 'ws'),
+      personaCapsDir: capsDir,
+    });
+    const service = new TarvenService(env.ctx, env.config);
+
+    const { game } = await service.gamesCoCreateStart({ gameId: 'g-concise' });
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 临津渡\n\n水陆码头。\n');
+    writeFileAtomic(
+      path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 许岸\n---\n\n码头货栈记账员。\n',
+    );
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n早船靠岸。\n');
+    const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+    service.workspace.upsertSubject(game.gameId, {
+      id: 'subj-guild',
+      name: '临津漕帮',
+      kind: 'collective',
+      knownFacts: '本地水运商帮',
+    });
+
+    // Helper check on ASCII/Latin token folding so short codes/years don't cause false positives
+    assert.equal(countEffectiveUnits('No.1892 货栈钥匙') <= 10, true);
+
+    // ── 1. CharacterDesignerAgent conciseness & self-correction ───────────────
+    const charRev = 'r-concise-char';
+    const charStaging = service.characterDesigner.resolveCwd({ gameId: game.gameId, reviewId: charRev });
+    const charSub = env.registerMockAgent('sub-concise-char', {
+      cwd: charStaging,
+      origin: 'subagent',
+      agentPreset: 'tarven-character',
+    });
+    // Attach turn-stopping validation steering via `installTurnValidation`
+    (service.characterDesigner as any).installTurnValidation(charSub);
+    charSub.session.append('turn/start', { turn: 1 });
+    charSub.session.append('tool/call', { callId: 'bash-1', name: 'bash' });
+
+    // 1a. Reject overly long literary sentence (> 35 units) and steer self-correction on turn-stop
+    writeFileAtomic(
+      path.join(charStaging, 'PROPOSAL.md'),
+      `---
+name: 梁秋水
+gender: 女
+affiliations: ["subj-guild"]
+candidateKeywords: ["干练"]
+explorationKeywords: ["果决"]
+rationale: 货运管事
+---
+
+# 梁秋水
+
+## 身份与背景
+
+她自幼跟随老船工在烟波浩渺的江面上漂泊往来并独自撑起了整座临津北岸货栈的繁杂账目与船期调度
+
+## 外貌与穿搭
+
+- 衣着配饰：靛蓝短袄、牛皮护腕、铜哨
+
+## 性格与处事
+
+- 性情底色：干练、守信
+`,
+    );
+    assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /超长句|过长修饰分句/);
+    env.emitter.emit('agent/turn-stopping', { turn: 1 });
+    await Promise.resolve();
+    assert.equal(charSub.steered.length, 1);
+    assert.match(charSub.steered[0]!.content[0].text, /校验未通过，请先修正后再结束本轮/);
+
+    // 1b. Reject multi-comma run-on compound sentence (>= 3 commas & > 20 units)
+    writeFileAtomic(
+      path.join(charStaging, 'PROPOSAL.md'),
+      `---
+name: 梁秋水
+gender: 女
+affiliations: ["subj-guild"]
+candidateKeywords: ["干练"]
+explorationKeywords: ["果决"]
+rationale: 货运管事
+---
+
+# 梁秋水
+
+## 身份与背景
+
+- 当下身份：北岸货栈管事 / 船期调度
+
+## 外貌与穿搭
+
+- 衣着配饰：靛蓝短袄、牛皮护腕
+
+## 性格与处事
+
+她说话向来简短有力，眼神里透着几分审视，遇事从不拖泥带水，对账目更是分毫不让
+`,
+    );
+    assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /多逗号连绵复句/);
+
+    // 1c. Reject multi-sentence paragraph (>= 3 sentence stops in one entry)
+    writeFileAtomic(
+      path.join(charStaging, 'PROPOSAL.md'),
+      `---
+name: 梁秋水
+gender: 女
+affiliations: ["subj-guild"]
+candidateKeywords: ["干练"]
+explorationKeywords: ["果决"]
+rationale: 货运管事
+---
+
+# 梁秋水
+
+## 身份与背景
+
+- 当下身份：北岸货栈管事。早年随船跑江。如今专管大宗茶叶入库。
+
+## 外貌与穿搭
+
+- 衣着配饰：靛蓝短袄、牛皮护腕
+
+## 性格与处事
+
+- 性情底色：干练、果决
+`,
+    );
+    assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /多句连贯段落描写/);
+
+    // 1d. Reject internal filename or machine ID leak in body
+    writeFileAtomic(
+      path.join(charStaging, 'PROPOSAL.md'),
+      `---
+name: 梁秋水
+gender: 女
+affiliations: ["subj-guild"]
+candidateKeywords: ["干练"]
+explorationKeywords: []
+rationale: 货运管事
+---
+
+# 梁秋水
+
+## 身份与背景
+
+- 来历与隶属：隶属 subj-guild，参见 PROFILE.md
+
+## 外貌与穿搭
+
+- 衣着配饰：靛蓝短袄
+
+## 性格与处事
+
+- 性情底色：干练
+`,
+    );
+    assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /不得包含内部文件名|不得暴露内部机器编号/);
+
+    // 1e. Accept valid vocabulary-first / `、` enumeration / short-clause proposal (including affiliations & natural names)
+    writeFileAtomic(
+      path.join(charStaging, 'PROPOSAL.md'),
+      `---
+name: 梁秋水
+gender: 女
+affiliations: ["subj-guild"]
+candidateKeywords: ["干练", "重诺"]
+explorationKeywords: ["冷面心热"]
+rationale: 水运管事特征词
+---
+
+# 梁秋水
+
+## 身份与背景
+
+- 当下身份：北岸货栈大管事 / 船期与仓单核验
+- 来历与隶属：渔家出身；隶属临津漕帮
+- 当前处境：核对早船茶箱；与许岸交接货单
+
+## 外貌与穿搭
+
+- 体态面貌：三十上下 / 高挑利落 / 右手虎口老茧
+- 衣着配饰：靛蓝布短袄、牛皮护腕、黄铜船哨、腰挂木牌
+
+## 性格与处事
+
+- 性情底色：干练、守信、外冷内热
+- 言行分寸：报数简短清晰；按规章验货；照顾学徒
+
+## 相关线索与物品
+
+- 随身物品：三号仓黄铜钥匙（梁秋水本人保管 / 启闭茶仓）
+- 知晓情况：昨夜上游水涨延误两艘货船（临津漕帮哨船传讯）
+`,
+    );
+    assert.equal(service.characterDesigner.validateTurnStop(charSub), undefined);
+    const parsedChar = service.characterDesigner.parseProposal(game.gameId, charRev);
+    assert.doesNotThrow(() => assertConciseCharacterProposal(parsedChar));
+    assert.deepEqual(parsedChar.affiliations, ['subj-guild']);
+    const promotedChar = service.workspace.promoteCharacterProposal(game.gameId, charRev, { charId: 'char-liang' });
+    assert.equal(promotedChar.name, '梁秋水');
+
+    // ── 2. SceneDesignerAgent conciseness & self-correction ───────────────────
+    const sceneRev = 'r-concise-scene';
+    const sceneStaging = service.sceneDesigner.resolveCwd({ gameId: game.gameId, reviewId: sceneRev });
+    const sceneSub = env.registerMockAgent('sub-concise-scene', {
+      cwd: sceneStaging,
+      origin: 'subagent',
+      agentPreset: 'tarven-scene',
+    });
+    (service.sceneDesigner as any).installTurnValidation(sceneSub);
+
+    // 2a. Reject literary prose / overly long single clause (> 20 effective chars) & steer self-correction
+    writeFileAtomic(
+      path.join(sceneStaging, 'PROPOSAL.md'),
+      `---
+name: 三号茶仓
+spaceType: 仓房
+parentSceneId: null
+ownerId: char-liang
+---
+
+# 三号茶仓
+
+## 空间结构
+
+- 拓扑连接：推开厚重斑驳的包铁榆木大门便能看见高耸入云的杉木横梁与层层叠叠的竹制货架
+
+## 氛围与细节
+
+- 物理要素：干茶清香、石灰防潮包
+`,
+    );
+    assert.match(service.sceneDesigner.validateTurnStop(sceneSub) ?? '', /单分句或词条过长/);
+    charSub.steered.length = 0;
+    env.emitter.emit('agent/turn-stopping', { turn: 2 });
+    await Promise.resolve();
+    assert.equal(sceneSub.steered.length, 1);
+    assert.match(sceneSub.steered[0]!.content[0].text, /校验未通过，请先修正后再结束本轮/);
+
+    // 2b. Reject multi-comma sentence (> 3 comma clauses)
+    writeFileAtomic(
+      path.join(sceneStaging, 'PROPOSAL.md'),
+      `---
+name: 三号茶仓
+spaceType: 仓房
+parentSceneId: null
+ownerId: char-liang
+---
+
+# 三号茶仓
+
+## 空间结构
+
+- 格局：前门通栈桥，东侧堆茶箱，西侧设账台，后墙开气窗
+
+## 氛围与细节
+
+- 物理要素：干茶气味、石灰包
+`,
+    );
+    assert.match(service.sceneDesigner.validateTurnStop(sceneSub) ?? '', /连续逗号长句/);
+
+    // 2c. Reject `、` enumeration of multiple >10-char clauses (anti-bypass)
+    writeFileAtomic(
+      path.join(sceneStaging, 'PROPOSAL.md'),
+      `---
+name: 三号茶仓
+spaceType: 仓房
+parentSceneId: null
+ownerId: char-liang
+---
+
+# 三号茶仓
+
+## 空间结构
+
+- 拓扑连接：北接码头栈桥 → 前门验货廊 → 仓内主通道
+
+## 氛围与细节
+
+- 光影气息：微弱天光透过高处木格气窗斜照地面、江面潮气混着陈年干茶香气弥漫四周
+`,
+    );
+    assert.match(service.sceneDesigner.validateTurnStop(sceneSub) ?? '', /顿号串联了多个较长分句/);
+
+    // 2d. Reject internal filename leak (`SUMMARY.md`)
+    writeFileAtomic(
+      path.join(sceneStaging, 'PROPOSAL.md'),
+      `---
+name: 三号茶仓
+spaceType: 仓房
+parentSceneId: null
+ownerId: char-liang
+---
+
+# 三号茶仓
+
+## 空间结构
+
+- 拓扑连接：北接栈桥，见 SUMMARY.md
+
+## 氛围与细节
+
+- 物理要素：干茶气味
+`,
+    );
+    assert.match(service.sceneDesigner.validateTurnStop(sceneSub) ?? '', /不得暴露内部文件名/);
+
+    // 2e. Accept valid concise vocabulary / `、` / `→` scene proposal with concise `newSubject`
+    writeFileAtomic(
+      path.join(sceneStaging, 'PROPOSAL.md'),
+      `---
+name: 三号茶仓
+spaceType: 仓房
+parentSceneId: null
+newSubject:
+  name: 临津茶行公所
+  kind: collective
+  knownFacts: 码头茶商联合仓储管理行会
+---
+
+# 三号茶仓
+
+## 空间结构
+
+- 拓扑连接：北接码头主栈桥 → 前门验货檐廊 → 仓内十字通道
+- 尺度格局：单层高顶砖木库房，架空防潮木地板
+- 功能分区：入口过磅区、东西双排茶箱木架、南角核账桌
+
+## 氛围与细节
+
+- 采光通风：高墙木百叶气窗、门廊油灯、干燥通风
+- 物理要素：干茶气味、杉木板味、算盘拨珠声
+- 陈设状态：封条木箱、生石灰防潮麻袋、铜秤、挂墙仓牌
+`,
+    );
+    assert.equal(service.sceneDesigner.validateTurnStop(sceneSub), undefined);
+    const parsedScene = service.sceneDesigner.parseProposal(game.gameId, sceneRev);
+    assert.doesNotThrow(() => assertConciseSceneProposal(parsedScene));
+    const promotedScene = service.workspace.promoteSceneProposal(game.gameId, sceneRev, {
+      chapterId: chapter.id,
+      sceneId: 'scene-tea-warehouse',
+      operationSeq: 0,
+    });
+    assert.equal(promotedScene.name, '三号茶仓');
+    assert.equal(promotedScene.ownerName, '临津茶行公所');
+
+    await service.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
