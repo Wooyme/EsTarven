@@ -22,7 +22,11 @@ import {
   type AgentRunTarget,
   type TarvenHostRuntime,
 } from '../base.ts';
-import type { ArchiveDraftState } from '../workspace.ts';
+import {
+  MIN_EVENT_LOG_CHARS,
+  assertConciseEventLogText,
+  type ArchiveDraftState,
+} from '../workspace.ts';
 import { extractChapterTranscript } from './story.ts';
 
 const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting'] as const;
@@ -36,10 +40,12 @@ const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的�
    - 主线章节若正文明确揭示某个已有简单记录其实就是某位已有完整人物，可在 \`transfers\` 中提交归并关系；若有已确立的设定细节更新，可在 \`changes\` 中提交。
    - 若本章为单元剧（\`kind: "episode"\`），不得提交 \`newSubjects\`、\`transfers\` 或 \`changes\`。
    - 必填 \`continuation\`（接续状态），也可按需填写贴合本章实际内容的章节标题 \`title\`。
-3. 逐条登记事件（每次调用 \`record_archive_event\` 登记一条事件）：
-   - 按时间顺序逐条调用 \`record_archive_event\`，系统会自动拼装持久化草稿并即时校验行号与主体归属。
+3. 逐条登记极简事件（每次调用 \`record_archive_event\` 登记一条事件）：
+   - 按时间顺序逐条调用 \`record_archive_event\`，系统会自动拼装持久化草稿并即时校验行号、主体归属与字数上限。
    - \`lines\` 填写从 1 开始、双端包含的真实原文行号范围（如 \`[{"start": 1, "end": 12}]\`），严禁超出 \`lineCount\`。
    - \`owners\` 填写主导或承受该事迹的主体编号（可多人共享），可选填写 \`participants\`；对话中的传闻、猜测须写明是发言者的说法并归在该发言者名下，不得写成已证实的客观事实。
+   - **事件摘要极简索引原则（硬性校验）**：因为 \`lines\` 已经精确索引了原文位置，\`text\` 必须是**极简索引式事实摘要**——只用一句简短的话点明「谁(和谁)做了什么 / 发生了什么关键事实或状态变化」（通常 10～30 字）。
+   - **严禁写入环境描写与冗余细节**：\`text\` 中严禁包含环境与氛围描写（光影、气味、声响、建筑陈设、天气景物等）、感官修饰、文学修辞、心理铺垫、细碎动作过程或逐句对话复述。
 4. 对话微调：
    - 若玩家要求修改某条事件，调用 \`record_archive_event\` 并传入原 \`eventId\`（如 \`evt-2\`）直接覆盖更新；若要求删除某条事件，调用 \`remove_archive_event\`；若要求修改接续状态、标题或主体/设定变更，调用 \`update_archive_overview\`。
 5. 严禁长线规划：\`continuation\`（接续状态）只记录本章结束时在场人物的当下位置与即时处境，绝不编写下一章大纲、伏笔或未来剧情预测。
@@ -646,7 +652,7 @@ export class ArchiveAgent extends TarvenAgent {
     return defineTool({
       name: 'record_archive_event',
       description:
-        '登记或更新单条章节事件记录（EventLog）。每次调用只处理一条事件：省略 eventId 时自动分配 evt-1、evt-2…；传入已有 eventId 时原地替换更新该事件。工具会即时校验行号范围与主体编号并自动拼装草稿。',
+        `登记或更新单条章节事件记录（EventLog）。每次调用只处理一条事件：省略 eventId 时自动分配 evt-1、evt-2…；传入已有 eventId 时原地替换更新该事件。因 lines 已索引原文位置，text 必须是极简索引式事实摘要（严禁环境与氛围描写、感官修饰、心理铺垫或对话复述），且有效字数不得超过所引原文的 1/5（保底允许 ${MIN_EVENT_LOG_CHARS} 字）。工具会即时校验行号范围、主体编号与摘要字数并自动拼装草稿。`,
       isConcurrencySafe: () => false,
       parameters: {
         eventId: {
@@ -687,7 +693,8 @@ export class ArchiveAgent extends TarvenAgent {
         },
         text: {
           type: 'string',
-          description: '简明客观的事件摘要正文（传闻与猜测须注明发言者说法）',
+          description:
+            `极简索引式事实摘要：仅用一句简短的话说明谁做了什么或发生了什么关键事实/状态变化（传闻须注明发言者说法）；严禁包含环境与氛围描写、感官修辞、心理铺垫或对话复述，有效字数不得超过所引 lines 原文有效字数的 1/5（最低允许 ${MIN_EVENT_LOG_CHARS} 字）`,
           required: true,
         },
         newSubjects: {
@@ -801,6 +808,9 @@ export class ArchiveAgent extends TarvenAgent {
             );
           }
 
+          // Enforce <= 1/5 referenced source length with minimum floor
+          assertConciseEventLogText(eventId, cleanedText, source.text, sourceRanges);
+
           const eventRecord: EventLogRecord = {
             id: eventId,
             chapterId: chapter.id,
@@ -887,7 +897,9 @@ export class ArchiveAgent extends TarvenAgent {
     const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
     if (chapter.status === 'archived' || chapter.summarySessionId !== agent.id) return undefined;
     try {
-      host.workspace.parseArchiveDraft(binding.gameId, binding.chapterId);
+      host.workspace.parseArchiveDraft(binding.gameId, binding.chapterId, {
+        enforceConciseLength: true,
+      });
       return undefined;
     } catch (error) {
       return (error as Error).message;
@@ -926,7 +938,9 @@ export class ArchiveAgent extends TarvenAgent {
     const draftDir = host.workspace.chapterDraftDir(gameId, chapterId);
 
     try {
-      const parsed = host.workspace.parseArchiveDraft(gameId, chapterId);
+      const parsed = host.workspace.parseArchiveDraft(gameId, chapterId, {
+        enforceConciseLength: true,
+      });
       const version = this.computeDraftVersion(draftDir);
       return {
         sessionId: chapter.summarySessionId,
@@ -1017,7 +1031,7 @@ export class ArchiveAgent extends TarvenAgent {
       });
 
       const initialPrompt =
-        '请完整阅读本章有效对话原文，逐条登记章节事件记录并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
+        '请完整阅读本章有效对话原文，逐条登记极简索引式的章节事件记录（已通过行号关联原文，事件摘要只需一句话概括核心事实或状态变化，严禁包含环境与氛围描写，字数不超过所引原文的 1/5）并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
 
       try {
         if (parentAgent && ctx.subagents?.startActivation) {

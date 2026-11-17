@@ -26,7 +26,7 @@ src/
    - `dsh-tarven-plugin/preset` 提供统一的预设桥接入口，将 `cordis.patch.yml` 中的 8 个子会话预设直接委托给对应的 `TarvenAgent` 实例。
 2. **受限 `cwd` 下的自主 Markdown 持久化与最小工具面**
    - 8 个负责直接文件编辑维护或提案生成的 Agent（`CoCreationAgent`、`CharacterDesignerAgent`、`SceneDesignerAgent` 及 5 个 `ObserverAgent`）启用 DSH 内置 `bash` 与文件编辑工具（`read`、`write`、`edit`、`apply_patch`），并通过 `workspace-write` 沙箱严格限制在各自专属 `cwd` 目录内。
-   - **`ArchiveAgent` 采用单事件结构化工具拼装 Markdown 草稿**：通过 `read_chapter_source`、`update_archive_overview`、`record_archive_event`（一次录入单条 EventLog 并即时校验行号范围与主体归属）及 `remove_archive_event` 由程序精确拼装 `draft/ARCHIVE_DRAFT.md`（及可选 `draft/changes/*.md`），避免手写 Markdown / YAML 格式错误导致的返工循环。
+   - **`ArchiveAgent` 采用单事件结构化工具拼装极简索引式 Markdown 草稿**：通过 `read_chapter_source`、`update_archive_overview`、`record_archive_event`（一次录入单条无环境描写的极简索引式 EventLog，即时校验行号范围、主体归属以及不超过所引原文有效字数 1/5、保底 30 字的长度上限）及 `remove_archive_event` 由程序精确拼装 `draft/ARCHIVE_DRAFT.md`（及可选 `draft/changes/*.md`），避免手写 Markdown / YAML 格式错误导致的返工循环。
    - **`StoryAgent` 保持纯粹对话叙事模式**：不挂载 `bash` 或文件编辑工具，仅使用 `src/tools/story-tools.ts` 按需查阅已归档资料或发起人物/场景构思委托；其提示词、动态上下文与工具返回完全使用平实自然的叙事语言，不注入底层存储归属术语，避免引导模型走向宏大叙事。
 3. **拒绝长线规划与伏笔预设**
    - 所有 Agent 均不做跨章节主线规划、命运剧本或刻意埋设伏笔，专注当下的具体场景细节、人物即时反应与自然互动，随时顺应玩家的任意行动。

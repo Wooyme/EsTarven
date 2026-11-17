@@ -830,6 +830,9 @@ async function bootUiPlugin(options: {
       binding(sessionId: string) {
         return {
           session: {
+            async rename(title: string) {
+              return { ok: true, value: { title, seq: 1 } };
+            },
             async prompt(blocks: { type: 'text'; text: string }[]) {
               sentPrompts.push({ sessionId, text: blocks.map((b) => b.text).join('\n') });
               return { ok: true, value: {} };

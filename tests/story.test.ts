@@ -20,7 +20,14 @@ import {
   effectiveDialogueEvents,
   extractChapterTranscript,
 } from '../src/agents/story/index.ts';
-import { GameWorkspace, writeFileAtomic, type ObservationEnvelope } from '../src/agents/workspace.ts';
+import {
+  GameWorkspace,
+  MIN_EVENT_LOG_CHARS,
+  countNonWhitespaceChars,
+  measureEventSourceAndCap,
+  writeFileAtomic,
+  type ObservationEnvelope,
+} from '../src/agents/workspace.ts';
 import type { ConsultationReviewRow } from '../src/ui/remote.ts';
 
 interface MockAgentRecord {
@@ -1082,8 +1089,8 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
         {
           owners: ['subj-innkeeper'],
           participants: ['protagonist', lordHallSubjectId],
-          lines: [{ start: 1, end: 4 }],
-          text: '乔伊下楼喝热汤，店主谈起后山菜地被拱及领主府请外人修旧渠的传闻（均为店家说法）。',
+          lines: [{ start: 1, end: 5 }],
+          text: '店主盛汤时谈起菜地被拱与领主府修渠传闻（店家说法）。',
         } as any,
         { agent: archiveLive } as any,
       ),
@@ -1101,7 +1108,7 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
           owners: ['subj-mystery'],
           participants: ['protagonist'],
           lines: [{ start: 9, end: totalLines }],
-          text: '泰伦·奥克利挪凳凑近自报姓名，向乔伊提出分成、担责与预支定钱三问。',
+          text: '泰伦·奥克利凑近自报姓名，向乔伊提出分成、担责与定钱三问。',
         } as any,
         { agent: archiveLive } as any,
       ),
@@ -1255,6 +1262,289 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
         ),
       /单元剧不能新增或修改主体/,
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ArchiveAgent enforces concise index-style EventLog prompt and <= 1/5 source-length validation with minimum floor & range deduplication', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-archive-concise-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    h.workspace.createGame({ gameId: 'g-concise' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g-concise'), 'WORLD.md'), '# 溪谷镇\n\n山脚小镇。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-concise'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 乔伊\n---\n\n外乡旅人。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g-concise'), 'OPENING.md'), '# 开篇情境\n\n客栈清晨。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g-concise');
+    h.workspace.upsertSubject('g-concise', {
+      id: 'subj-arthur',
+      name: '阿瑟',
+      kind: 'individual',
+      knownFacts: '镇上修表学徒。',
+    });
+
+    // 1. Prompt & schema explicitly require ultra-brief index-style factual summaries and forbid environmental descriptions
+    const sysPrompt = h.archiveAgent.buildSystemPrompt();
+    assert.match(sysPrompt, /极简索引式事实摘要/);
+    assert.match(sysPrompt, /1\/5/);
+    assert.match(sysPrompt, new RegExp(String(MIN_EVENT_LOG_CHARS)));
+    assert.match(sysPrompt, /严禁.*环境与氛围描写/);
+
+    const archiveTools = new Map(h.archiveAgent.extraTools(h.ctx).map((t) => [t.name, t]));
+    const recordTool = archiveTools.get('record_archive_event')!;
+    const textParamDesc = String(
+      (recordTool.parameters as any).properties?.text?.description ??
+        (recordTool.parameters as any).text?.description ??
+        '',
+    );
+    assert.match(recordTool.description, /1\/5/);
+    assert.match(recordTool.description, /环境与氛围描写/);
+    assert.match(textParamDesc, /极简索引式事实摘要/);
+    assert.match(textParamDesc, /1\/5/);
+
+    // 2. Populate chapter with:
+    //    - Turn 1: a long atmospheric passage (~260 non-whitespace chars)
+    //    - Turn 2: a very short 8-char exchange ("谁？" + "门后是阿瑟。")
+    //    - Turn 3: a medium passage (~160 non-whitespace chars) to test disjoint multi-segment ranges
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g-concise',
+      chapterId: chapter.id,
+    });
+    const storySession = h.agentsMap.get(sessionId)!.session;
+
+    const longUser = '我走下楼梯，去灶台边打一碗热汤喝。';
+    const longAsst = [
+      '楼梯很窄，踩下去每一步都咯吱作响，扶手被摸得发亮，掌心贴上去有点微凉。下到一半，堂屋的气味就整个扑了上来：柴烟、麦粥，还有昨夜没散干净的酒酸味。敞开的木门外，坡道上的晨光斜斜铺到靠门那两张旧木桌上。',
+      '灶台那头还在暗影里，大铁壶的壶盖半跳着直冒白气。店家系着围裙站在灶边搅动铜锅，听见脚步声便抬了抬下巴，让你自己去矮柜上取木碗盛热汤；堂屋靠里的长桌旁坐着个低头看卷边旧纸的人，听见动静抬眼瞥了你一下。',
+    ].join('\n\n');
+
+    const terseUser = '谁？'; // 2 chars
+    const terseAsst = '门后是阿瑟。'; // 6 chars -> Turn 2 total = 8 chars!
+
+    const tailUser = '问问阿瑟怀表修好了没有。';
+    const tailAsst =
+      '阿瑟从门后走出来，从绒布袋里取出那只银壳怀表递给你，说发条已经换新，只是表盖内侧刻着一行磨损的旧字，需要你自己辨认；说完他便收起工具包准备回钟表铺去。';
+
+    const appendTurn = (turn: number, u: string, a: string) => {
+      storySession.append('turn/start', { turn });
+      storySession.append(
+        'user/message',
+        createUserMessage({ content: [{ type: 'text', text: u }], source: { kind: 'user' } as any }),
+        { surfaceOp: 'append' },
+      );
+      storySession.append(
+        'assistant/message',
+        { turn, message: { id: `msg-${turn}`, role: 'assistant', content: [{ type: 'text', text: a }] } },
+        { surfaceOp: 'append' },
+      );
+      storySession.append('turn/end', { turn, reason: { kind: 'completed' } });
+    };
+
+    appendTurn(1, longUser, longAsst);
+    appendTurn(2, terseUser, terseAsst);
+    appendTurn(3, tailUser, tailAsst);
+
+    const opened = await h.archiveAgent.openOrResumeArchiveSession({
+      gameId: 'g-concise',
+      chapterId: chapter.id,
+      parentSessionId: sessionId,
+    });
+    const archiveLive = h.agentsMap.get(opened.summarySessionId)!;
+    const source = h.workspace.readChapterSource('g-concise', chapter.id);
+
+    const turn1Range = { start: 1, end: source.ranges[1].endLine };
+    const turn2Range = { start: source.ranges[2].startLine, end: source.ranges[3].endLine };
+    const turn3Range = { start: source.ranges[4].startLine, end: source.ranges[5].endLine };
+
+    // Verify speaker prefixes (`【玩家】` / `【叙述】`) and whitespace are NOT counted in sourceChars
+    const expectedTurn1Chars = countNonWhitespaceChars(longUser) + countNonWhitespaceChars(longAsst);
+    const measuredTurn1 = measureEventSourceAndCap(source.text, [
+      { startLine: turn1Range.start, endLine: turn1Range.end },
+    ]);
+    assert.equal(measuredTurn1.sourceChars, expectedTurn1Chars);
+    assert.ok(expectedTurn1Chars > 200);
+    assert.equal(measuredTurn1.maxAllowedChars, Math.floor(expectedTurn1Chars / 5));
+
+    // (a) Long source passage: verbose EventLog (> 1/5) is rejected with exact char counts & environmental reminder
+    const verboseText =
+      '清晨乔伊踩着咯吱作响的窄楼梯走进充满柴烟麦粥与酒酸气味的堂屋，坡道晨光铺在旧木桌上；灶边店家搅动铜锅让他自取木碗盛热汤，靠里长桌旁看卷边纸的人抬头瞥了他一眼。';
+    const verboseLen = countNonWhitespaceChars(verboseText);
+    assert.ok(verboseLen > measuredTurn1.maxAllowedChars);
+
+    await assert.rejects(
+      () =>
+        recordTool.execute(
+          {
+            owners: ['protagonist'],
+            lines: [turn1Range],
+            text: verboseText,
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(
+        `当前字数：${verboseLen}，所引原文字数：${expectedTurn1Chars}，允许上限字数：${measuredTurn1.maxAllowedChars}[\\s\\S]*环境与氛围描写`,
+      ),
+    );
+
+    // Exact 1/5 boundary succeeds, and ultra-brief summary succeeds
+    const exactCapText = '甲'.repeat(measuredTurn1.maxAllowedChars);
+    await recordTool.execute(
+      {
+        eventId: 'evt-1',
+        owners: ['protagonist'],
+        lines: [turn1Range],
+        text: exactCapText,
+      } as any,
+      { agent: archiveLive } as any,
+    );
+    await assert.rejects(
+      () =>
+        recordTool.execute(
+          {
+            eventId: 'evt-1',
+            owners: ['protagonist'],
+            lines: [turn1Range],
+            text: `${exactCapText}乙`,
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(`当前字数：${measuredTurn1.maxAllowedChars + 1}`),
+    );
+    await recordTool.execute(
+      {
+        eventId: 'evt-1',
+        owners: ['protagonist'],
+        lines: [turn1Range],
+        text: '乔伊下楼到灶边取碗盛热汤，留意到里桌看纸的人。',
+      } as any,
+      { agent: archiveLive } as any,
+    );
+
+    // (b) Very short source passage (8 non-whitespace chars): minimum floor (30 chars) allows 18-char log, rejects 45-char log
+    const measuredTurn2 = measureEventSourceAndCap(source.text, [
+      { startLine: turn2Range.start, endLine: turn2Range.end },
+    ]);
+    assert.equal(measuredTurn2.sourceChars, 8);
+    assert.equal(measuredTurn2.maxAllowedChars, MIN_EVENT_LOG_CHARS);
+
+    const conciseShortText = '乔伊询问声响来源，发现阿瑟站在门后。'; // 18 chars (> 8/5, <= 30)
+    assert.equal(countNonWhitespaceChars(conciseShortText), 18);
+    const shortRes = JSON.parse(
+      String(
+        await recordTool.execute(
+          {
+            eventId: 'evt-2',
+            owners: ['protagonist', 'subj-arthur'],
+            lines: [turn2Range],
+            text: conciseShortText,
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      ),
+    );
+    assert.equal(shortRes.ok, true);
+
+    const overFloorShortText =
+      '乔伊警觉地开口追问门外走廊的动静究竟是谁发出来的，随后看见修表学徒阿瑟静静站在木门后面望着这边。'; // > 30 chars
+    const overFloorLen = countNonWhitespaceChars(overFloorShortText);
+    assert.ok(overFloorLen > MIN_EVENT_LOG_CHARS);
+    await assert.rejects(
+      () =>
+        recordTool.execute(
+          {
+            eventId: 'evt-2',
+            owners: ['protagonist', 'subj-arthur'],
+            lines: [turn2Range],
+            text: overFloorShortText,
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(`当前字数：${overFloorLen}，所引原文字数：8，允许上限字数：${MIN_EVENT_LOG_CHARS}`),
+    );
+
+    // (c) Deduplicated overlapping & disjoint multi-segment `lines` calculation
+    // Overlapping/duplicate segments must NOT inflate sourceChars or maxAllowedChars
+    await assert.rejects(
+      () =>
+        recordTool.execute(
+          {
+            eventId: 'evt-overlap',
+            owners: ['protagonist'],
+            lines: [
+              turn1Range,
+              { start: turn1Range.start, end: turn1Range.end },
+              { start: turn1Range.start + 1, end: turn1Range.end - 1 },
+            ],
+            text: verboseText,
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      new RegExp(`所引原文字数：${expectedTurn1Chars}，允许上限字数：${measuredTurn1.maxAllowedChars}`),
+    );
+
+    // Disjoint multi-segment ranges sum only the unique referenced lines (Turn 2 + Turn 3, excluding Turn 1)
+    const expectedDisjointChars =
+      8 + countNonWhitespaceChars(tailUser) + countNonWhitespaceChars(tailAsst);
+    const measuredDisjoint = measureEventSourceAndCap(source.text, [
+      { startLine: turn3Range.start, endLine: turn3Range.end },
+      { startLine: turn2Range.start, endLine: turn2Range.end },
+      { startLine: turn3Range.start + 1, endLine: turn3Range.end },
+    ]);
+    assert.equal(measuredDisjoint.sourceChars, expectedDisjointChars);
+    assert.equal(
+      measuredDisjoint.maxAllowedChars,
+      Math.max(MIN_EVENT_LOG_CHARS, Math.floor(expectedDisjointChars / 5)),
+    );
+
+    await recordTool.execute(
+      {
+        eventId: 'evt-3',
+        owners: ['subj-arthur'],
+        participants: ['protagonist'],
+        lines: [turn2Range, turn3Range],
+        text: '阿瑟交还换好发条的怀表，提醒表盖内侧刻有旧字。',
+      } as any,
+      { agent: archiveLive } as any,
+    );
+    await archiveTools.get('update_archive_overview')!.execute(
+      { continuation: '乔伊在堂屋接过修好的银壳怀表，阿瑟准备返回钟表铺。' } as any,
+      { agent: archiveLive } as any,
+    );
+    assert.equal(h.archiveAgent.validateTurnStop(archiveLive as any), undefined);
+
+    // Verify `validateTurnStop` catches manually/corrupted overly verbose draft on disk, then recovers when concise
+    const draftPath = path.join(h.workspace.chapterDraftDir('g-concise', chapter.id), 'ARCHIVE_DRAFT.md');
+    const validDraftContent = fs.readFileSync(draftPath, 'utf-8');
+    writeFileAtomic(
+      draftPath,
+      validDraftContent.replace('乔伊下楼到灶边取碗盛热汤，留意到里桌看纸的人。', verboseText),
+    );
+    assert.match(h.archiveAgent.validateTurnStop(archiveLive as any) ?? '', /摘要过长/);
+    assert.equal(h.archiveAgent.getDraftView('g-concise', chapter.id)?.ready, false);
+
+    // Restore valid concise draft, confirm archive, and verify manual player `editArchivedChapter` is NOT blocked
+    writeFileAtomic(draftPath, validDraftContent);
+    assert.equal(h.archiveAgent.validateTurnStop(archiveLive as any), undefined);
+    const readyView = h.archiveAgent.getDraftView('g-concise', chapter.id)!;
+    assert.equal(readyView.ready, true);
+    const archived = await h.archiveAgent.confirmArchive({
+      gameId: 'g-concise',
+      chapterId: chapter.id,
+      version: readyView.version,
+    });
+    assert.equal(archived.status, 'archived');
+
+    const playerEdited = h.workspace.editArchivedChapter('g-concise', chapter.id, {
+      revision: archived.revision,
+      continuation: archived.continuation,
+      events: archived.events.map((evt, idx) =>
+        idx === 0 ? { ...evt, text: `${verboseText}（玩家自行补充的详细批注）` } : evt,
+      ),
+    });
+    assert.match(playerEdited.events[0].text, /玩家自行补充的详细批注/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

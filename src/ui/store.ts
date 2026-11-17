@@ -10,6 +10,22 @@ import type {
 
 export type CodexSubTab = 'player' | 'character' | 'location' | 'world';
 
+function formatChapterNumber(number: number): string {
+  const digits = '零一二三四五六七八九';
+  const units: [number, string][] = [
+    [100000000, '亿'], [10000, '万'], [1000, '千'], [100, '百'], [10, '十'],
+  ];
+  const format = (value: number): string => {
+    if (value < 10) return digits[value]!;
+    const [divisor, unit] = units.find(([divisor]) => value >= divisor)!;
+    const remainder = value % divisor;
+    return format(Math.floor(value / divisor)) + unit +
+      (remainder ? (remainder < divisor / 10 ? '零' : '') + format(remainder) : '');
+  };
+  const result = format(number);
+  return result.startsWith('一十') ? result.slice(1) : result;
+}
+
 export interface CodexFocusRequest {
   subTab: CodexSubTab;
   entityId?: string;
@@ -331,6 +347,30 @@ export class TarvenUiController {
     throw new Error('会话创建服务不可用');
   }
 
+  private async nameChapterSession(
+    sessionId: string,
+    kind: 'mainline' | 'episode',
+    number: number,
+  ): Promise<void> {
+    const title = `${kind === 'mainline' ? '主线' : '单元剧'}第${formatChapterNumber(number)}章`;
+    const sessions = this.bridge.sessions;
+    const binding = sessions?.binding?.(sessionId);
+    const rename = (session: any) => {
+      if (!session?.rename) throw new Error('会话命名服务不可用');
+      return session.rename(title);
+    };
+    const result = binding?.session?.rename
+      ? await rename(binding.session)
+      : sessions?.using
+        ? await sessions.using(
+            sessionId,
+            { source: 'tarvenInit' },
+            (ref: any) => rename(ref.binding.session),
+          )
+        : await rename(undefined);
+    if (!result?.ok) throw new Error(result?.error?.message || '会话命名失败');
+  }
+
   openSessionInMain(sessionId: string): void {
     this.activatePeerViews(sessionId);
     this.bridge.uiWorkspace?.openSession?.(sessionId);
@@ -411,6 +451,7 @@ export class TarvenUiController {
     }
     const targetWorkspaceId = workspaceId ?? confirmed.game.workspaceId;
     const storySessionId = await this.createSessionInWorkspace(targetWorkspaceId);
+    await this.nameChapterSession(storySessionId, 'mainline', 1);
     await this.call('bind', {
       dshSessionId: storySessionId,
       gameId,
@@ -455,6 +496,10 @@ export class TarvenUiController {
       const nextSessionId = await this.createSessionInWorkspace(
         workspaceId ?? latest.game?.workspaceId,
       );
+      const mainlineNumber = latest.chapters.filter(
+        (c) => c.kind === 'mainline' && c.number < activeMainline.number,
+      ).length + 1;
+      await this.nameChapterSession(nextSessionId, 'mainline', mainlineNumber);
       await this.call('bind', {
         dshSessionId: nextSessionId,
         gameId,
@@ -481,6 +526,7 @@ export class TarvenUiController {
     locationId: string;
     opening?: string;
   }): Promise<string> {
+    const latest = await this.call('state', { gameId: params.gameId });
     const created = await this.call('chaptersCreate', {
       gameId: params.gameId,
       kind: 'episode',
@@ -495,6 +541,10 @@ export class TarvenUiController {
       return chapter.sessionId;
     }
     const sessionId = await this.createSessionInWorkspace(params.workspaceId);
+    const episodeNumber = latest.chapters.filter(
+      (c) => c.kind === 'episode' && c.number < chapter.number,
+    ).length + 1;
+    await this.nameChapterSession(sessionId, 'episode', episodeNumber);
     await this.call('bind', {
       dshSessionId: sessionId,
       gameId: params.gameId,

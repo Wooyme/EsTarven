@@ -79,6 +79,71 @@ export interface ArchiveDraftState extends ArchiveDraftData {
   title?: string;
 }
 
+export const MIN_EVENT_LOG_CHARS = 30;
+
+export function countNonWhitespaceChars(text: string): number {
+  return [...text.replace(/\s+/g, '')].length;
+}
+
+export function stripSourceSpeakerPrefix(line: string): string {
+  return line.replace(/^\s*(?:【(?:玩家|叙述|叙事)】|\[(?:玩家|叙述|叙事)\])\s*/, '');
+}
+
+export function measureEventSourceAndCap(
+  sourceText: string,
+  ranges: readonly SourceRange[],
+): { sourceChars: number; maxAllowedChars: number } {
+  const allLines = sourceText ? sourceText.replace(/\r\n/g, '\n').split('\n') : [];
+  const validRanges = ranges
+    .filter(
+      (r) =>
+        Number.isInteger(r.startLine) &&
+        Number.isInteger(r.endLine) &&
+        r.startLine >= 1 &&
+        r.endLine >= r.startLine &&
+        r.endLine <= allLines.length,
+    )
+    .map((r) => ({ startLine: r.startLine, endLine: r.endLine }))
+    .sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+
+  const merged: SourceRange[] = [];
+  for (const r of validRanges) {
+    const last = merged.at(-1);
+    if (last && r.startLine <= last.endLine + 1) {
+      last.endLine = Math.max(last.endLine, r.endLine);
+    } else {
+      merged.push({ ...r });
+    }
+  }
+
+  let sourceChars = 0;
+  for (const seg of merged) {
+    for (let lineNo = seg.startLine; lineNo <= seg.endLine; lineNo++) {
+      const stripped = stripSourceSpeakerPrefix(allLines[lineNo - 1] ?? '');
+      sourceChars += countNonWhitespaceChars(stripped);
+    }
+  }
+
+  const maxAllowedChars = Math.max(MIN_EVENT_LOG_CHARS, Math.floor(sourceChars / 5));
+  return { sourceChars, maxAllowedChars };
+}
+
+export function assertConciseEventLogText(
+  eventId: string,
+  text: string,
+  sourceText: string,
+  ranges: readonly SourceRange[],
+): { logChars: number; sourceChars: number; maxAllowedChars: number } {
+  const logChars = countNonWhitespaceChars(text);
+  const { sourceChars, maxAllowedChars } = measureEventSourceAndCap(sourceText, ranges);
+  if (logChars > maxAllowedChars) {
+    throw new Error(
+      `事件 ${eventId} 摘要过长（当前字数：${logChars}，所引原文字数：${sourceChars}，允许上限字数：${maxAllowedChars}；规则：不超过所引原文有效字数的 1/5，最低允许 ${MIN_EVENT_LOG_CHARS} 字）。已通过 lines 标注原文位置，请删去环境与氛围描写、感官修饰、心理铺垫及对话复述，仅用极简索引式的一句话概括谁做了什么或发生了什么关键事实/状态变化后重试。`,
+    );
+  }
+  return { logChars, sourceChars, maxAllowedChars };
+}
+
 function assertSafeId(id: string, label = 'ID'): string {
   const trimmed = id.trim();
   if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\0]/.test(trimmed)) {
@@ -1892,7 +1957,11 @@ export class GameWorkspace {
     };
   }
 
-  parseArchiveDraft(gameId: string, chapterId: string): ArchiveDraftState {
+  parseArchiveDraft(
+    gameId: string,
+    chapterId: string,
+    options?: { enforceConciseLength?: boolean },
+  ): ArchiveDraftState {
     const chapter = this.readChapter(gameId, chapterId);
     const draftDir = this.chapterDraftDir(gameId, chapterId);
     const file = path.join(draftDir, 'ARCHIVE_DRAFT.md');
@@ -1985,7 +2054,10 @@ export class GameWorkspace {
       };
     });
 
-    this.validateEventsAgainstSource(events, effectiveSubjectIds, source.lineCount);
+    this.validateEventsAgainstSource(events, effectiveSubjectIds, source.lineCount, {
+      enforceConciseLength: options?.enforceConciseLength,
+      sourceText: source.text,
+    });
     const continuation = sectionOf(doc, ['接续状态']).trim();
     if (!continuation) {
       throw new Error('章节归档草稿缺少「接续状态」，请调用 update_archive_overview 填写本章收尾时的即时处境');
@@ -2006,6 +2078,7 @@ export class GameWorkspace {
     events: readonly EventLogRecord[],
     validSubjectIds: ReadonlySet<string>,
     lineCount: number,
+    options?: { enforceConciseLength?: boolean; sourceText?: string },
   ): void {
     if (events.length === 0) {
       throw new Error('章节事件记录不能为空');
@@ -2047,6 +2120,9 @@ export class GameWorkspace {
             `事件 ${evt.id} 的原文行号范围 ${range.startLine}:${range.endLine} 超出有效范围 (1..${lineCount})`,
           );
         }
+      }
+      if (options?.enforceConciseLength && options.sourceText !== undefined) {
+        assertConciseEventLogText(evt.id, evt.text, options.sourceText, evt.sourceRanges);
       }
     }
   }
