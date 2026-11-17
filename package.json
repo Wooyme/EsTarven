@@ -64,12 +64,15 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh-api-gateway": "link:../deepseek-harness/packages/api/gateway",
+    "@deepseek-ai/dsh-client-ui-chat": "link:../deepseek-harness/packages/client/ui-chat",
+    "@deepseek-ai/dsh-client-ui-conversation": "link:../deepseek-harness/packages/client/ui-conversation",
     "@deepseek-ai/dsh-client-ui-primitives": "link:../deepseek-harness/packages/client/ui-primitives",
     "@deepseek-ai/dsh-client-ui-slots": "link:../deepseek-harness/packages/client/ui-slots",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "esbuild": "^0.28.2",
+    "jsdom": "29.1.1",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
   },

@@ -808,6 +808,7 @@ async function bootUiPlugin(options: {
       },
     },
     uiConversation: {
+      events: { register: () => () => {} },
       views: {
         register(def: any) {
           registeredViewDefinitions.push(def);
@@ -978,9 +979,9 @@ test('Client bundle compiles cleanly and registers all native DSH slots, workspa
     assert.equal(viewDef.target, 'tarven-shell-active');
     assert.equal(viewDef.isActive(true), true);
     const viewBuilder = viewDef.create();
-    assert.equal(viewBuilder.empty, true);
-    assert.equal(viewBuilder.replace({ nodes: [], timeline: { turnOrder: [], turns: new Map() } }), true);
-    assert.equal(viewBuilder.apply({ upserts: [], timeline: { turnOrder: [], turns: new Map() } }), true);
+    assert.deepEqual(Array.from(viewBuilder.empty), []);
+    assert.deepEqual(Array.from(viewBuilder.replace({ nodes: [], timeline: { turnOrder: [], turns: new Map() } })), []);
+    assert.deepEqual(Array.from(viewBuilder.apply({ upserts: [], timeline: { turnOrder: [], turns: new Map() } })), []);
 
     const mainPanels = (env.registeredSlots.get('main') ?? []).map((m) => m.options.key);
     assert.deepEqual(mainPanels, ['tarven-new-story', 'tarven-chapter-setup']);
@@ -1574,6 +1575,7 @@ test('Regression: Client bundle activates cleanly inside real @deepseek-ai/cordi
       },
     });
     pCtx.provide('uiConversation', {
+      events: { register: () => () => {} },
       views: { register: () => () => {} },
       binding: () => ({ activate: () => {} }),
     });

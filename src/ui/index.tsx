@@ -10,6 +10,7 @@ import remote, { type TarvenRemoteClient } from './remote.ts';
 import { type PendingReviewInteraction, TarvenUiController } from './store.ts';
 import { ensureStylesInjected } from './styles.ts';
 import { TarvenTimelineTabView } from './TimelineView.tsx';
+import { storyVisibilityDefinition, storyVisibilityView, TarvenStoryVisibility } from './story-visibility.tsx';
 
 export const name = 'dsh-tarven-plugin';
 
@@ -68,16 +69,10 @@ function mountTarvenUi(uiCtx: any): void {
 
   // Register target-neutral shell view activation (`ConversationViewDefinition` contract)
   if (uiCtx.uiConversation?.views?.register) {
-    const disposeViewDef = uiCtx.uiConversation.views.register({
-      target: 'tarven-shell-active',
-      isActive: () => true,
-      create: () => ({
-        empty: true,
-        replace: () => true,
-        apply: () => true,
-      }),
-    });
+    const disposeViewDef = uiCtx.uiConversation.views.register(storyVisibilityView);
     uiCtx.effect?.(() => disposeViewDef);
+    const disposeEvents = uiCtx.uiConversation.events.register(storyVisibilityDefinition);
+    uiCtx.effect?.(() => disposeEvents);
   }
 
   // Poll workspace <-> game mapping every 2s for workspace right-click context menu
@@ -199,6 +194,13 @@ function mountTarvenUi(uiCtx: any): void {
     (props: any) => (
       <TarvenQuietDockBar sessionId={String(props.sessionId ?? '')} controller={controller} />
     ),
+  );
+
+  registerInSlot(
+    uiCtx,
+    'conversation.input.dock',
+    { id: 'tarven-story-visibility', order: 16 },
+    TarvenStoryVisibility,
   );
 
   // 6. Assistant Message Actions (`conversation.chat.assistant-actions`)

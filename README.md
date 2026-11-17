@@ -36,6 +36,8 @@ src/
 
 ---
 
+撤回与按反馈重新生成后，插件通过原生 Conversation 事件注册与 Slot 内的会话级样式隐藏旧消息、反馈注入和已完全撤回的工具过程；重新打开会话或加载更早的历史时按已保存的回退记录恢复隐藏。此显示层适配依赖 DSH 的 `data-conversation-session`、`data-chat-node-key`、`data-chat-group-key` 属性，不修改 DSH 或原始事件日志；DSH 原生轮次导航及轨迹仍可能列出被撤回的历史记录。
+
 ## 2. 工作区文件结构（`<workspace>/games/<gameId>/`）
 
 ```text
