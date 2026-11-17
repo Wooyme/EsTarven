@@ -8,6 +8,7 @@ import {
   type SettingsFormLabels,
   type SettingsFormPathOp,
 } from '@deepseek-ai/dsh-client-ui-primitives';
+import { normalizeSingleLine } from '../validators/conciseness.ts';
 import {
   MODEL_ROLES,
   TONE_PRESETS,
@@ -104,11 +105,6 @@ function extractStoredModels(raw: unknown): ModelRoutes {
   return out;
 }
 
-function normalizeToneValue(value: string | null | undefined): string {
-  if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim();
-}
-
 function extractStoredTones(raw: unknown): ToneRoutes {
   if (!raw || typeof raw !== 'object') return {};
   const tonesObj = (raw as Record<string, unknown>).tones;
@@ -117,7 +113,7 @@ function extractStoredTones(raw: unknown): ToneRoutes {
   for (const role of Object.keys(TONE_ROLES) as ToneRole[]) {
     const val = (tonesObj as Record<string, unknown>)[role];
     if (typeof val === 'string') {
-      const normalized = normalizeToneValue(val);
+      const normalized = normalizeSingleLine(val);
       if (normalized) {
         out[role] = normalized;
       }
@@ -209,8 +205,8 @@ export function ModelSettings({
 
   const dirtyToneRoles = toneRoleKeys.filter((role) => {
     if (!(role in stagedTones)) return false;
-    const target = normalizeToneValue(stagedTones[role]);
-    const base = normalizeToneValue(acceptedTones[role]);
+    const target = normalizeSingleLine(stagedTones[role]);
+    const base = normalizeSingleLine(acceptedTones[role]);
     return target !== base;
   });
 
@@ -266,7 +262,7 @@ export function ModelSettings({
   };
 
   const displayToneButtonLabel = (rawTone: string): string => {
-    const normalized = normalizeToneValue(rawTone);
+    const normalized = normalizeSingleLine(rawTone);
     if (!normalized) return '默认中性语气（无预设）';
     const preset = findTonePreset(normalized);
     if (preset) return `预设：${preset.label}`;
@@ -315,7 +311,7 @@ export function ModelSettings({
         };
       });
       const toneOps: SettingsFormPathOp[] = dirtyToneRoles.map((role) => {
-        const normalized = normalizeToneValue(stagedTones[role]);
+        const normalized = normalizeSingleLine(stagedTones[role]);
         if (!normalized) {
           return { op: 'unset', path: ['tones', role] };
         }
@@ -447,7 +443,7 @@ export function ModelSettings({
 
           {toneRoleKeys.map((toneRole) => {
             const rawTone = effectiveToneRaw(toneRole);
-            const normalized = normalizeToneValue(rawTone);
+            const normalized = normalizeSingleLine(rawTone);
             const matchedPreset = findTonePreset(normalized);
             const isToneOpen = openToneMenuRole === toneRole;
             const selectedToneId = !normalized

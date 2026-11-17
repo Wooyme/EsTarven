@@ -1,3 +1,5 @@
+import { normalizeSingleLine } from './validators/conciseness.ts';
+
 export const TONE_ROLES = {
   coCreation: '开篇共创引导',
   story: '正式叙事推进',
@@ -203,18 +205,13 @@ const PRESET_BY_ID: ReadonlyMap<string, TonePreset> = new Map(
   TONE_PRESETS.map((preset) => [preset.id, preset]),
 );
 
-function normalizeSingleLine(input: string): string {
-  return input.replace(/\s+/g, ' ').trim();
-}
-
 /**
  * Look up a built-in `TonePreset` when `rawValue` matches a preset `id`.
  */
 export function findTonePreset(rawValue: string | undefined | null): TonePreset | undefined {
-  if (typeof rawValue !== 'string') return undefined;
-  const trimmed = rawValue.trim();
-  if (!trimmed) return undefined;
-  return PRESET_BY_ID.get(trimmed);
+  const normalized = normalizeSingleLine(rawValue);
+  if (!normalized) return undefined;
+  return PRESET_BY_ID.get(normalized);
 }
 
 /**
@@ -224,7 +221,6 @@ export function findTonePreset(rawValue: string | undefined | null): TonePreset 
  * - Otherwise -> normalized single-line custom user tone text
  */
 export function resolveTonePrompt(rawValue: string | undefined | null): string {
-  if (typeof rawValue !== 'string') return '';
   const normalized = normalizeSingleLine(rawValue);
   if (!normalized) return '';
   const preset = PRESET_BY_ID.get(normalized);
