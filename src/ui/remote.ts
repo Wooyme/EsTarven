@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 
+export {
+  TONE_PRESETS,
+  TONE_ROLES,
+  findTonePreset,
+  resolveTonePrompt,
+  type TonePreset,
+  type ToneRole,
+  type ToneRoutes,
+} from '../tones.ts';
+
 export const OBSERVER_DOMAINS = ['character', 'plot', 'world', 'scene', 'writing'] as const;
 export type ObserverDomain = (typeof OBSERVER_DOMAINS)[number];
 

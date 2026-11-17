@@ -56,12 +56,12 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
   const designCharacter = defineTool({
     name: 'design_character',
     description:
-      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人或仅以职业称呼的简短互动无需调用），或需要正式命名、展开独立性格背景的已有简单人物记录生成人物提案。等待玩家在界面确认接受后保存；若玩家拒绝，不得采用该提案或自动重新调用。',
+      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人或仅以职业称呼的简短互动无需调用），或需要正式命名、展开独立性格背景的已有简单人物记录生成去文风的结构化人物设定提案（词汇与短句事实底稿）。调用参数严禁夹带文风或文笔要求；等待玩家在界面确认接受后保存，正文中需依据玩家文笔偏好自然展开叙述；若玩家拒绝，不得采用该提案或自动重新调用。',
     parameters: {
-      worldContext: strParam('当前故事情境与人物出场契机', true),
-      roleInStory: strParam('该人物在当下情境中的定位与互动关系', true),
+      worldContext: strParam('当前故事情境与人物出场契机（仅填客观情境事实，严禁传入文风、文笔或修辞要求）', true),
+      roleInStory: strParam('该人物在当下情境中的定位与互动关系（仅填客观定位与关系，严禁传入文风或行文要求）', true),
       subjectId: strParam('若基于已有简单记录深化，填写对应记录编号；全新人物省略'),
-      constraints: strParam('正文中已提及的称呼、外貌细节或其他已知事实约束'),
+      constraints: strParam('正文中已提及的称呼、外貌细节或其他已知事实约束（仅限客观事实，严禁传入文风、文笔或修辞要求）'),
     },
     output: renderText,
     async execute(
@@ -92,12 +92,12 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
   const consultScene = defineTool({
     name: 'consult_scene',
     description:
-      '在首次进入尚未建档的重要新场所时提交空间需求，生成场所结构与氛围提案。等待玩家在界面确认接受后保存；若玩家拒绝，不得采用该提案或自动重新调用。',
+      '在首次进入尚未建档的重要新场所时提交客观空间需求，生成去文风的结构化场所设定提案（词汇与短句事实底稿）。调用参数严禁夹带文风或文笔要求；等待玩家在界面确认接受后保存，正文中需依据玩家文笔偏好自然展开叙述；若玩家拒绝，不得采用该提案或自动重新调用。',
     parameters: {
       name: strParam('场所名称', true),
       spaceType: strParam('场所类型（如房间、店铺、街巷、庭院等）', true),
       parentSceneId: strParam('所属上层场所编号；顶层场所可省略'),
-      spatialConstraints: strParam('正文中已确定的方位、陈设或环境细节约束'),
+      spatialConstraints: strParam('正文中已确定的方位、陈设或环境细节约束（仅限客观物理与情境事实，严禁传入文风、文笔或修辞要求）'),
     },
     output: renderText,
     async execute(
@@ -127,7 +127,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
 
   const enterScene = defineTool({
     name: 'enter_scene',
-    description: '进入已建档的既有场所，更新当前所在位置并读取场所环境，不重新构思。',
+    description: '进入已建档的既有场所，更新当前所在位置并读取场所结构与环境设定底稿（去文风事实记录，正文中需按玩家文笔偏好展开），不重新构思。',
     parameters: {
       sceneId: strParam('已有场所编号', true),
     },
@@ -155,7 +155,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
 
   const readEntity = defineTool({
     name: 'read_entity',
-    description: '按编号读取已建档的人物、场所或设定全文。',
+    description: '按编号读取已建档的人物、场所或设定底稿全文（均为去文风结构化事实记录，正文中需按玩家文笔偏好自然展开）。',
     parameters: {
       entityId: strParam('档案编号', true),
     },

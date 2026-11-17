@@ -9,6 +9,8 @@ import * as FileTools from '@deepseek-ai/dsh-tool-fs';
 import z from '@deepseek-ai/schemastery';
 import {
   MODEL_ROLES,
+  TONE_ROLES,
+  resolveTonePrompt,
   type ConsultationReviewRow,
   type FeedbackFailureNotice,
   type FeedbackPolarity,
@@ -17,6 +19,8 @@ import {
   type ModelRoute,
   type ModelRoutes,
   type TarvenRpcMap,
+  type ToneRole,
+  type ToneRoutes,
 } from '../ui/remote.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
 
@@ -25,6 +29,7 @@ export interface TarvenPluginConfig {
   workspaceDirectory: string;
   personaCapsDirectory: string;
   models: { get(): ModelRoutes };
+  tones?: { get(): ToneRoutes } | ToneRoutes;
 }
 
 export const Config = z.object({
@@ -48,6 +53,18 @@ export const Config = z.object({
     .default({})
     .description('各 Agent 的模型；留空时沿用当前或父会话模型')
     .volatile(),
+  tones: z
+    .object(
+      Object.fromEntries(
+        Object.entries(TONE_ROLES).map(([key, label]) => [
+          key,
+          z.string().description(`${label}语气（可填预设 ID 或自定义一句话语气；留空沿用默认中性语气）`),
+        ]),
+      ),
+    )
+    .default({})
+    .description('开篇共创与正式叙事 Agent 的语气（Tone）配置')
+    .volatile(),
 });
 
 /**
@@ -66,6 +83,26 @@ export function resolveModelRoute(
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
   };
+}
+
+/**
+ * Resolve the concise single-sentence tone directive for `coCreation` or `story`.
+ * Explicit instance `tone` override (`!== undefined`) takes precedence over `config.tones`.
+ */
+export function resolveAgentTone(
+  config: Partial<TarvenPluginConfig> | undefined,
+  role: ToneRole,
+  instanceTone?: string,
+): string {
+  if (instanceTone !== undefined) {
+    return resolveTonePrompt(instanceTone);
+  }
+  const rawTones = config?.tones;
+  const routes: ToneRoutes =
+    rawTones && typeof (rawTones as { get?: unknown }).get === 'function'
+      ? ((rawTones as { get(): ToneRoutes }).get() ?? {})
+      : ((rawTones as ToneRoutes | undefined) ?? {});
+  return resolveTonePrompt(routes[role]);
 }
 
 export interface SessionBinding {
