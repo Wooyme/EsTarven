@@ -1,6 +1,62 @@
 export const STYLE_ID = 'dsh-tarven-native-styles';
 
 export const TARVEN_STYLES_CSS = `
+/* Only finalized story replies containing our Slot contribution are customized. */
+[data-clock="end"]:has(> .tv-message-actions) {
+  height: auto;
+  min-height: calc(28px + var(--dsh-content-font-delta, 0px));
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Stable sprite identifiers cover both recorded and unrecorded native ratings. */
+[data-clock="end"]:has(> .tv-message-actions) > button:has(> svg:is(
+  [data-icon="dsw-icon-branch-outline-regular"],
+  [data-icon="dsw-icon-like-outline-regular"],
+  [data-icon="dsw-icon-like-fill-regular"],
+  [data-icon="dsw-icon-dislike-outline-regular"],
+  [data-icon="dsw-icon-dislike-fill-regular"]
+)) {
+  display: none;
+}
+
+.tv-message-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+[data-clock="end"]:has(> .tv-message-actions) .tv-message-action {
+  flex: none;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 6px;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.tv-message-action svg {
+  width: calc(17px + var(--dsh-content-font-delta, 0px));
+  height: calc(17px + var(--dsh-content-font-delta, 0px));
+}
+
+@media (hover: hover) {
+  [data-clock="end"]:has(> .tv-message-actions) .tv-message-action:hover:not(:disabled) {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+@media (pointer: coarse) {
+  [data-clock="end"]:has(> .tv-message-actions) > button,
+  [data-clock="end"]:has(> .tv-message-actions) .tv-message-action {
+    width: max(36px, calc(28px + var(--dsh-content-font-delta, 0px)));
+    height: max(36px, calc(28px + var(--dsh-content-font-delta, 0px)));
+    flex-shrink: 0;
+  }
+}
+
 /* Hide chat composer when a Tarven full-workspace peer tab view is active */
 :has(.tv-peer-tab-view) [data-composer-seat],
 .tv-peer-tab-view ~ [data-composer-seat] {

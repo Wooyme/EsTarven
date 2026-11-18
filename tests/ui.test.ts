@@ -150,6 +150,8 @@ function createReactTestHarness() {
     };
 
   const PrimitivesMock = {
+    Tooltip: ({ children, label }: any) => makeVNode('span', { 'data-tooltip': label, children }),
+    ICON_REGULAR_STROKE: 1,
     Button: ({ children, icon, variant, size, ...rest }: any) =>
       makeVNode('button', { 'data-variant': variant ?? 'ghost', 'data-size': size ?? 'md', ...rest }, undefined) &&
       makeVNode(
@@ -223,6 +225,8 @@ function createReactTestHarness() {
     IconLikeOutlineRegular: IconStub('like'),
     IconChevronRightOutlineRegular: IconStub('chevron-right'),
     IconListPenOutlineRegular: IconStub('list-pen'),
+    IconPlanOutlineRegular: IconStub('plan'),
+    IconEditOutlineRegular: IconStub('edit'),
   };
 
   function mount(Component: (props: any) => any, initialProps: Record<string, any> = {}): RenderedTree {
@@ -324,7 +328,8 @@ function createReactTestHarness() {
       findAll: (pred) => walkNodes(currentTree, pred),
       findByTestId: (testId) => walkNodes(currentTree, (n) => n.props['data-testid'] === testId)[0],
       findButton: (label) =>
-        walkNodes(currentTree, (n) => n.type === 'button' && walkText(n).includes(label))[0],
+        walkNodes(currentTree, (n) => n.type === 'button' &&
+          String(n.props['aria-label'] ?? walkText(n)).includes(label))[0],
       rerender: doRender,
       unmount: () => {
         for (const inst of instances.values()) {
@@ -1355,6 +1360,12 @@ test('MessageActions, DockBar & ChapterSetupView cover turn feedback modals, und
     });
     assert.ok(olderTree.findButton('情节感受'));
     assert.ok(olderTree.findButton('文笔感受'));
+    for (const label of ['情节感受', '文笔感受']) {
+      const button = olderTree.findButton(label)!;
+      assert.equal(button.props['aria-label'], label);
+      assert.equal(button.props.className, 'tv-message-action');
+      assert.equal(olderTree.text().includes(label), false, 'closed actions have no visible labels');
+    }
     assert.equal(olderTree.findButton('撤回上一次操作'), undefined);
     assert.equal(olderTree.findButton('按反馈重新生成'), undefined);
 
@@ -1379,6 +1390,8 @@ test('MessageActions, DockBar & ChapterSetupView cover turn feedback modals, und
       messageId: 'msg-latest',
       inputActions: { setDraft: (txt: string) => { restoredDraft = txt; } },
     });
+    assert.equal(latestTree.findAll(n => n.props.className === 'tv-message-action').length, 4);
+    assert.equal(latestTree.findAll(n => n.props['data-tooltip']).length, 4);
     latestTree.findButton('撤回上一次操作')!.props.onClick();
     await flushAsync();
     assert.equal(restoredDraft, '推开阁楼木窗看看外面');

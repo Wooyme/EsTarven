@@ -1,5 +1,8 @@
 import { useState } from 'react';
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
+import {
+  Button, Modal, Tooltip, ICON_REGULAR_STROKE,
+  IconPlanOutlineRegular, IconEditOutlineRegular, IconRefreshOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives';
 import {
   OBSERVER_DOMAINS,
   type FeedbackPolarity,
@@ -21,6 +24,31 @@ const REGENERATE_DOMAINS: { value: ObserverDomain; label: string }[] = [
   { value: 'scene', label: '场景氛围' },
   { value: 'world', label: '世界设定' },
 ];
+
+function MessageAction({ label, disabled, onClick, children }: {
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: React.JSX.Element;
+}) {
+  return (
+    <Tooltip label={label} side="bottom" portal>
+      <Button variant="ghost" size="sm" className="tv-message-action"
+        aria-label={label} disabled={disabled} onClick={onClick}>
+        {children}
+      </Button>
+    </Tooltip>
+  );
+}
+
+function UndoIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true"
+      stroke="currentColor" strokeWidth={ICON_REGULAR_STROKE} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5.5 2.5 2 6l3.5 3.5M2 6h7a4.5 4.5 0 0 1 0 9" />
+    </svg>
+  );
+}
 
 export function TarvenAssistantMessageActions({
   sessionId,
@@ -124,32 +152,29 @@ export function TarvenAssistantMessageActions({
   };
 
   return (
-    <span className="tv-chip-row" style={{ display: 'inline-flex', gap: 4 }}>
-      <Button
-        variant="toolbar"
-        size="sm"
+    <span className="tv-message-actions" role="group" aria-label="本幕操作">
+      <MessageAction
+        label="情节感受"
         disabled={busy}
         onClick={() => openFeedbackModal('plot')}
       >
-        情节感受
-      </Button>
-      <Button
-        variant="toolbar"
-        size="sm"
+        <IconPlanOutlineRegular size={17} />
+      </MessageAction>
+      <MessageAction
+        label="文笔感受"
         disabled={busy}
         onClick={() => openFeedbackModal('writing')}
       >
-        文笔感受
-      </Button>
+        <IconEditOutlineRegular size={17} />
+      </MessageAction>
 
       {isLatestActiveTurn && (
         <>
-          <Button variant="toolbar" size="sm" disabled={busy} onClick={() => void handleUndo()}>
-            撤回上一次操作
-          </Button>
-          <Button
-            variant="toolbar"
-            size="sm"
+          <MessageAction label="撤回上一次操作" disabled={busy} onClick={() => void handleUndo()}>
+            <UndoIcon />
+          </MessageAction>
+          <MessageAction
+            label="按反馈重新生成"
             disabled={busy}
             onClick={() => {
               setRegenDomain('plot');
@@ -157,8 +182,8 @@ export function TarvenAssistantMessageActions({
               setRegenerateOpen(true);
             }}
           >
-            按反馈重新生成
-          </Button>
+            <IconRefreshOutlineRegular size={17} />
+          </MessageAction>
         </>
       )}
 
