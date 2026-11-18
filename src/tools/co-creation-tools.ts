@@ -25,8 +25,8 @@ export function createCompleteCoCreationTool(runtime: () => TarvenHostRuntime): 
         throw new Error('缺少当前共创会话标识');
       }
       const binding = host.resolveSession(sessionId);
-      if (binding.isSummarySession) {
-        throw new Error('整理会话不能调用 complete_co_creation');
+      if (binding.isSummarySession || binding.isWishAssistant) {
+        throw new Error('请在开篇共创会话中完成设定');
       }
       const { game, chapter } = host.workspace.confirmCoCreation(binding.gameId);
       return JSON.stringify({

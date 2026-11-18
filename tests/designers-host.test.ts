@@ -11,6 +11,7 @@ import {
   countEffectiveUnits,
 } from '../src/agents/designers/character.ts';
 import { assertConciseSceneProposal } from '../src/agents/designers/scene.ts';
+import { completedActionSeqs } from '../src/agents/story/wish-assistant.ts';
 import { TarvenService } from '../src/agents/registry.ts';
 import { writeFileAtomic } from '../src/agents/workspace.ts';
 import * as HostPlugin from '../src/index.ts';
@@ -1557,4 +1558,118 @@ test('FlowDesignerAgent & flowWishSubmit compare emotional/logical arcs, enforce
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('wish assistant schedules chapter-local batches, resumes discussion and commits only the confirmed draft', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-wish-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const launches: string[] = [];
+  const env = createMockHostEnvironment({
+    workspaceDir: root, personaCapsDir: root,
+    subagentBehavior: async spec => {
+      assert.equal(spec.agentPreset, 'tarven-wish-assistant');
+      assert.ok(spec.signal instanceof AbortSignal);
+      launches.push(spec.childId);
+    },
+  });
+  const service = new TarvenService(env.ctx, env.config);
+  const ws = service.workspace;
+  const { gameId } = ws.createGame({});
+  const chapter = ws.createChapter(gameId, { kind: 'mainline' });
+  const story = env.registerMockAgent('wish-story');
+  ws.bindChapterSession(gameId, chapter.id, story.id);
+  let turn = 0;
+  function action(kind = 'user', reason = 'completed', rpcId?: string) {
+    const s = story.session;
+    s.append('turn/start', { turn: ++turn });
+    s.append('user/message', { source: { kind, rpcId }, content: [{ type: 'text', text: '继续走' }] });
+    s.append('assistant/message', { turn, message: { id: String(turn), content: [{ type: 'text', text: '她推开门。' }] } });
+    s.append('turn/end', { turn, reason: { kind: reason } });
+  }
+  action('tarven-chapter-opening');
+  action('user', 'completed', 'tarven-session-opening');
+  action('user', 'error');
+  for (let n = 0; n < 4; n++) action();
+  const events = story.session.snapshotEvents();
+  const lastInput = events.findLast((event: any) => event.type === 'user/message');
+  story.session.append('user/message', { source: { kind: 'tarven-rewind', fromSeq: lastInput.seq } });
+  assert.equal(completedActionSeqs(events).length, 3);
+  action();
+  assert.equal(completedActionSeqs(events).length, 4);
+  await service.checkWishAssistant(story.id);
+  assert.deepEqual(launches, []);
+  action();
+  await Promise.all([service.checkWishAssistant(story.id), service.checkWishAssistant(story.id)]);
+  assert.equal(launches.length, 1);
+  const child = env.registerMockAgent(launches[0]!, { origin: 'subagent', agentPreset: 'tarven-wish-assistant' });
+  const tools = service.wishAssistant.extraTools();
+  const publish = (ideas: string[]) => (tools.find(t => t.name === 'publish_wish_suggestions') as any)
+    .execute({ suggestions: ideas }, { agent: child });
+  const draft = (text: string) => (tools.find(t => t.name === 'save_wish_draft') as any).execute({ text }, { agent: child });
+  const view = () => service.wishAssistant.view(gameId, chapter.id);
+  await assert.rejects(publish(['甲', '乙', '丙', '丁']), /三个/);
+  await publish(['我想知道她为何推门。']);
+  assert.equal(view().unread, true);
+  service.wishAssistant.endTurn(child.id);
+  let refreshes = 0;
+  (env.ctx as any).subagents.sendMessage = async () => { refreshes++; };
+  for (let n = 0; n < 4; n++) action();
+  await service.checkWishAssistant(story.id);
+  assert.equal(refreshes, 0);
+  action();
+  await service.checkWishAssistant(story.id);
+  assert.equal(refreshes, 1);
+  await publish(['我想听她聊聊旧日的伙伴。']);
+  service.wishAssistant.endTurn(child.id);
+  assert.deepEqual(await service.wishAssistantOpen({ dshSessionId: story.id }), { childSessionId: child.id });
+  assert.equal(view().unread, false);
+  await draft('我想让她遇到旧友。');
+  const first = view().draft!;
+  await draft('我想让她给旧友写信。');
+  const confirm = (version: string) => service.wishAssistantConfirm({
+    dshSessionId: child.id, version, expectedActiveWishId: null,
+  });
+  await assert.rejects(confirm(first.version), /定稿已更新/);
+  const current = view().draft!;
+  service.flowDesigner.generateFlow = async () => { throw new Error('设计失败'); };
+  await assert.rejects(confirm(current.version), /设计失败/);
+  assert.deepEqual(view().draft, current);
+  service.flowDesigner.generateFlow = async input => {
+    input.beforePromote!();
+    return ws.writeChapterFlow(gameId, chapter.id, {
+      wishId: 'wish-test', wish: input.wish, status: 'active', createdAt: new Date().toISOString(),
+      wishStartSeq: input.wishStartSeq!, lastDesignSeq: input.lastDesignSeq!, currentNodeIndex: 0,
+      turnCounter: 0, designVersion: 1, emotionalComparison: '怀念', logicalComparison: '想要重逢',
+      nodes: [{ id: 'node-1', ownerNames: ['她'], maxTurns: 3, summary: '她寄出信。' }],
+    });
+  };
+  await confirm(current.version);
+  assert.equal(view().draft, undefined);
+  assert.equal(ws.readChapterFlow(gameId, chapter.id)?.wish, current.text);
+  await assert.rejects(confirm(current.version), /定稿已更新/);
+  for (let n = 0; n < 4; n++) action();
+  ws.advanceChapterFlowNode(gameId, chapter.id);
+  await service.checkWishAssistant(story.id);
+  assert.equal(refreshes, 1);
+  action();
+  await service.checkWishAssistant(story.id);
+  assert.equal(refreshes, 2);
+  ws.updateChapter(gameId, chapter.id, ch => { ch.summarySessionId = 'archiving'; });
+  await assert.rejects(publish(['我想让她读回信。']), /无法使用/);
+  writeFileAtomic(path.join(ws.charactersDir(gameId), 'char-friend.md'), '# 旧友\n');
+  writeFileAtomic(path.join(ws.scenesDir(gameId), 'scene-home.md'), '# 老宅\n');
+  const other = ws.createChapter(gameId, {
+    kind: 'episode', characterIds: ['char-friend'], locationId: 'scene-home',
+  });
+  const secondStory = env.registerMockAgent('other-story');
+  ws.bindChapterSession(gameId, other.id, secondStory.id);
+  await service.checkWishAssistant(secondStory.id);
+  assert.equal(launches.length, 1);
+  const { childSessionId } = await service.wishAssistantOpen({ dshSessionId: secondStory.id });
+  assert.notEqual(childSessionId, child.id);
+  assert.equal(launches.length, 2);
+  const nextEnv = createMockHostEnvironment({ workspaceDir: root, personaCapsDir: root });
+  const restarted = new TarvenService(nextEnv.ctx, nextEnv.config);
+  assert.equal(restarted.resolveSession(child.id).isWishAssistant, true);
+  assert.deepEqual(restarted.wishAssistant.view(gameId, chapter.id), view());
 });

@@ -27,6 +27,7 @@ export interface FlowGenerationInput {
   recentTurns: readonly TranscriptTurnInput[];
   observerSummary?: string;
   signal?: AbortSignal;
+  beforePromote?: () => void;
 }
 
 export function assertValidFlowProposal(proposal: FlowProposalRecord): void {
@@ -194,6 +195,13 @@ export class FlowDesignerAgent extends DesignerAgent<FlowProposalRecord> {
       signal: input.signal,
     });
 
+    input.beforePromote?.();
+    if (input.wishId) {
+      const current = ws.readChapterFlow(input.gameId, input.chapterId);
+      if (current?.wishId !== input.wishId || current.status !== 'active') {
+        throw new Error('心愿已变更，旧的流向方案已失效');
+      }
+    }
     return ws.promoteFlowProposal(input.gameId, input.chapterId, reviewId, {
       wish: input.wish,
       ...(input.wishId ? { wishId: input.wishId } : {}),

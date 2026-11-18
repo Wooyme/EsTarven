@@ -729,6 +729,8 @@ async function bootUiPlugin(options: {
     }),
     feedback: () => ({ accepted: true, feedbackEventId: 'evt-fb-1' }),
     preferenceCorrection: () => ({ ok: true, feedbackEventId: 'evt-pref-1' }),
+    wishAssistantOpen: () => ({ childSessionId: 'sess-wish' }),
+    wishAssistantConfirm: () => ({ wishId: 'wish-new', wish: '新愿望', status: 'active', createdAt: '2026-11-18' }),
     flowWishSubmit: (input) => ({
       wishId: 'wish-mock-1',
       wish: input.wish,
@@ -1545,7 +1547,7 @@ test('Archived mainline DockBar & ChapterSetupView support selecting next-chapte
   }
 });
 
-test('ModelSettings renders all 10 roles, refreshes catalog, and saves staged set/unset ops with expectedRevision', async () => {
+test('ModelSettings renders all model roles, refreshes catalog, and saves staged set/unset ops with expectedRevision', async () => {
   const env = await bootUiPlugin();
   try {
     const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
@@ -1562,7 +1564,7 @@ test('ModelSettings renders all 10 roles, refreshes catalog, and saves staged se
 
     const rows = pageTree.findAll((n) => Boolean(n.props['data-role']));
     assert.equal(rows.length, Object.keys(MODEL_ROLES).length);
-    assert.equal(rows.length, 12);
+    assert.ok(rows.some(row => row.props['data-role'] === 'wishAssistant'));
 
     // Open `coCreation` role dropdown and pick `deepseek-reasoner`
     const coCreationRow = rows.find((r) => r.props['data-role'] === 'coCreation')!;
@@ -1951,103 +1953,7 @@ test('DockBar & styles align .tarven-dock with DSH composer card width/radius an
   }
 });
 
-test('ModelSettings story tone section supports categorized preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
-  // Force fresh client bundle compilation so `src/tones.ts` & `ModelSettings.tsx` changes are compiled
-  cachedBundleCode = null;
-  const env = await bootUiPlugin({
-    configSnapshot: {
-      status: 'ready',
-      writable: true,
-      revision: 11,
-      user: {
-        models: {},
-        coCreationScene: 'qq-chat',
-        tones: {
-          story: '像深夜电台主持人般低缓克制',
-        },
-      },
-      value: {},
-    },
-  });
-
-  try {
-    const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
-
-    // Summary mentions tone presets
-    const summaryTree = env.harness.mount(bundleConfigSlot.component, { view: 'summary' });
-    assert.match(summaryTree.text(), /语气预设/);
-    summaryTree.unmount();
-
-    // Mount page mode
-    const pageTree = env.harness.mount(bundleConfigSlot.component, { view: 'page' });
-    await flushAsync();
-    pageTree.rerender();
-
-    assert.equal(pageTree.findAll((n) => Boolean(n.props['data-role'])).length, 12);
-    const toneSection = pageTree.findByTestId('tarven-tone-settings');
-    assert.ok(toneSection);
-    const toneRows = pageTree.findAll((n) => Boolean(n.props['data-tone-role']));
-    assert.deepEqual(
-      toneRows.map((r) => r.props['data-tone-role']),
-      ['story'],
-    );
-    assert.equal(pageTree.findByTestId('tarven-scene-settings'), undefined);
-    assert.equal(pageTree.findAll((n) => n.props.role === 'dialog').length, 0, 'Tone settings must not open Modal');
-
-    // Initial state from stored config:
-    // - `story`: custom tone -> button label `自定义一句话语气`, no preset preview, custom input populated
-    const storyPresetBtn = pageTree.findByTestId('tarven-tone-preset-btn-story')!;
-    assert.match(env.harness.mount(() => storyPresetBtn, {}).text(), /自定义一句话语气/);
-    assert.equal(pageTree.findByTestId('tarven-tone-preview-story'), undefined);
-    assert.equal(
-      pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value,
-      '像深夜电台主持人般低缓克制',
-    );
-    assert.equal(pageTree.findByTestId('settings-save-btn')!.props.disabled, true);
-
-    // 1. Open `story` preset Menu, verify category labels exist, and select `茶馆醒木说书人` (`teahouse-storyteller`)
-    storyPresetBtn.props.onClick();
-    pageTree.rerender();
-    const categoryLabels = pageTree
-      .findAll((n) => n.props['data-menu-entry'] === 'label')
-      .map((n) => String(n.props.children));
-    assert.ok(categoryLabels.includes('二次元与亲密向'));
-    assert.ok(categoryLabels.includes('跑团与说书氛围'));
-
-    const storytellerItem = pageTree.findButton('茶馆醒木说书人')!;
-    storytellerItem.props.onClick();
-    pageTree.rerender();
-    assert.ok(pageTree.findByTestId('tarven-tone-preview-story'));
-    assert.equal(pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value, '');
-
-    pageTree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
-      target: { value: '  语气松弛幽默，   像熟稔酒友般自然接话  ' },
-    });
-    pageTree.rerender();
-    assert.equal(pageTree.findByTestId('tarven-tone-preview-story'), undefined);
-
-    const saveBtn = pageTree.findByTestId('settings-save-btn')!;
-    assert.equal(saveBtn.props.disabled, false);
-    saveBtn.props.onClick();
-    await flushAsync();
-
-    assert.equal(env.configMutations.length, 1);
-    assert.equal(env.configMutations[0]!.expectedRevision, 11);
-    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
-      {
-        op: 'set',
-        path: ['tones', 'story'],
-        value: '语气松弛幽默， 像熟稔酒友般自然接话',
-      },
-    ]);
-
-    pageTree.unmount();
-  } finally {
-    env.disposeAll();
-  }
-});
-
-test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + SettingsForms + EsTarven setupDshProfile succeeds end-to-end (regression for --patch overlay shadowing)', async () => {
+test('ModelSettings saves models through the real EsTarven settings form with legacy tone settings', async () => {
   cachedBundleCode = null;
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2065,7 +1971,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
     pathToFileURL(path.join(dshRepoRoot, 'packages/settings/settings/lib/index.js')).href
   );
 
-  const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-tone-save-e2e-')));
+  const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-model-save-e2e-')));
   const prevWsEnv = process.env.TARVEN_WORKSPACE_DIR;
   const prevCapsEnv = process.env.TARVEN_PERSONA_CAPS_DIR;
 
@@ -2142,7 +2048,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
       fs.writeFileSync(
         path.join(profilePaths.profileDir, 'cordis.patch.yml'),
         tarvenYamlSnippet.replace(/^ {4}/gm, '').trimEnd() +
-          '\n    tones:\n      coCreation: gentle-older-sister\n    coCreationScene: qq-chat\n',
+          '\n    tones:\n      coCreation: gentle-older-sister\n      story: teahouse-storyteller\n    coCreationScene: qq-chat\n',
       );
     }
 
@@ -2206,7 +2112,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         () =>
           shadowed.ctx.settings.mutate(
             'dsh-tarven-plugin',
-            [{ op: 'set', path: ['tones', 'story'], value: 'teahouse-storyteller' }],
+            [{ op: 'set', path: ['models', 'story'], value: { provider: 'deepseek-official', model: 'deepseek-chat' } }],
             0,
           ),
         /overridden by a home patch or command-line overlay/,
@@ -2274,8 +2180,8 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         await flushAsync();
         pageTree.rerender();
 
-        assert.deepEqual(readDescriptor().user, { tones: {} });
-        assert.equal(pageTree.findByTestId('tarven-tone-preset-btn-coCreation'), undefined);
+        assert.deepEqual(readDescriptor().user, {});
+        assert.equal(pageTree.findByTestId('tarven-tone-settings'), undefined);
         assert.equal(pageTree.findByTestId('tarven-scene-settings'), undefined);
 
         const coCreationRow = pageTree.findAll((n) => n.props['data-role'] === 'coCreation')[0]!;
@@ -2283,11 +2189,6 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         modelButton.props.onClick();
         pageTree.rerender();
         pageTree.findButton('DeepSeek R1')!.props.onClick();
-        pageTree.rerender();
-
-        pageTree.findByTestId('tarven-tone-preset-btn-story')!.props.onClick();
-        pageTree.rerender();
-        pageTree.findButton('茶馆醒木说书人')!.props.onClick();
         pageTree.rerender();
 
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
@@ -2299,7 +2200,6 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         assert.ifError(lastMutationError);
         assert.doesNotMatch(pageTree.text(), /保存配置失败/);
         assert.equal(readDescriptor().revision, 1);
-        assert.equal(live.getLiveConfig().tones.get().story, 'teahouse-storyteller');
         assert.deepEqual(live.getLiveConfig().models.get().coCreation, expectedModel);
         assert.equal(live.getMountCount(), 1, 'volatile edits must update live without remounting');
 
@@ -2307,15 +2207,15 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
           path.join(live.profilePaths.profileDir, 'cordis.patch.yml'),
           'utf-8',
         );
-        assert.match(persistedYaml, /teahouse-storyteller/);
+        assert.match(persistedYaml, /deepseek-reasoner/);
         assert.match(persistedYaml, /!!js/);
 
-        pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
-        pageTree.rerender();
         const updatedModelRow = pageTree.findAll((n) => n.props['data-role'] === 'coCreation')[0]!;
         env.harness.mount(() => updatedModelRow, {}).findAll((n) => n.type === 'button')[0]!.props.onClick();
         pageTree.rerender();
-        pageTree.findButton('沿用默认')!.props.onClick();
+        pageTree.findAll(
+          (node) => node.props.role === 'menuitem' && node.props.children === '沿用默认',
+        )[0]!.props.onClick();
         pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
         await lastMutatePromise;
@@ -2325,7 +2225,6 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         assert.ifError(lastMutationError);
         assert.doesNotMatch(pageTree.text(), /保存配置失败/);
         assert.equal(readDescriptor().revision, 2);
-        assert.equal(live.getLiveConfig().tones.get().story, undefined);
         assert.equal(live.getLiveConfig().models.get().coCreation?.provider, undefined);
         assert.equal(live.getLiveConfig().models.get().coCreation?.model, undefined);
         assert.equal(live.getLiveConfig().workspaceDirectory, live.profilePaths.workspaceDir);
@@ -2358,8 +2257,8 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
       status: 'ready' as const,
       writable: true,
       revision: currentRevision,
-      user: { models: {}, tones: {} },
-      value: { models: {}, tones: {} },
+      user: { models: {} },
+      value: { models: {} },
     }),
     subscribe(fn: () => void) {
       listeners.add(fn);
@@ -2386,21 +2285,28 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     await flushAsync();
     tree.rerender();
 
-    // 1. Edit tone then revert back to empty (`!isDirty`), advance external revision `5` -> `8`, then edit again
-    const input = tree.findByTestId('tarven-tone-custom-input-story')!;
-    input.props.onChange({ target: { value: '临时草稿' } });
-    tree.rerender();
-    input.props.onChange({ target: { value: '' } });
-    tree.rerender();
+    const storyModelButton = () => {
+      const row = tree.findAll((node) => node.props['data-role'] === 'story')[0]!;
+      return env.harness.mount(() => row, {}).findAll((node) => node.type === 'button')[0]!;
+    };
+    const selectStoryModel = (label: string) => {
+      storyModelButton().props.onClick();
+      tree.rerender();
+      tree.findAll(
+        (node) => node.props.role === 'menuitem' && node.props.children === label,
+      )[0]!.props.onClick();
+      tree.rerender();
+    };
+
+    // Revert the pending change before making a new edit against revision 8.
+    selectStoryModel('DeepSeek V3');
+    selectStoryModel('沿用默认');
+    assert.equal(tree.findByTestId('settings-save-btn')!.props.disabled, true);
 
     currentRevision = 8;
     for (const l of listeners) l();
     tree.rerender();
-
-    tree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
-      target: { value: '叙述克制，节奏舒缓' },
-    });
-    tree.rerender();
+    selectStoryModel('DeepSeek R1');
 
     // 2. Simulate first save failing (e.g. concurrent revision bump to `12` recovered by ConfigFormController)
     rejectNext = true;
@@ -2410,11 +2316,7 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
 
     assert.equal(seenRevisions[0], 8, 'must capture fresh revision 8 after reverted draft, not stale 5');
     assert.match(tree.text(), /保存配置失败，请刷新后重试。/);
-    assert.equal(
-      tree.findByTestId('tarven-tone-custom-input-story')!.props.value,
-      '叙述克制，节奏舒缓',
-      'staged draft must stay preserved after save failure',
-    );
+    assert.match(tree.text(), /DeepSeek 官方 \/ DeepSeek R1/);
 
     // 3. Clicking save again uses recovered revision `12` instead of wedging on `8`
     tree.findByTestId('settings-save-btn')!.props.onClick();
@@ -2529,6 +2431,43 @@ test('FlowWishModal & Toolbar/Dock entry support submitting and replacing chapte
 
     dockTree.unmount();
     toolbarTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('Wish assistant dock opens a continuable child and confirms the displayed replacement', async () => {
+  const dashboard = makeSampleDashboard();
+  dashboard.chapter!.wishAssistantSessionId = 'sess-wish';
+  dashboard.chapter!.activeWish = { wishId: 'wish-old', wish: '想见旧友', status: 'active', createdAt: '2026-11-18' };
+  dashboard.wishAssistant = { unread: true, suggestions: ['想收到旧友的信'], draft: { text: '想收到旧友的回信', version: 'v2' } };
+  const env = await bootUiPlugin({ rpcHandlers: { state: () => dashboard } });
+  try {
+    const dock = env.registeredSlots.get('conversation.input.dock')![0]!.component;
+    const main = env.harness.mount(dock, { sessionId: 'sess-play' });
+    await flushAsync();
+    main.rerender();
+    assert.doesNotMatch(main.text(), /想收到旧友的信/);
+    main.findButton('愿望助手有新提议')!.props.onClick();
+    await flushAsync();
+    assert.deepEqual(JSON.parse(JSON.stringify(env.openedSessions.at(-1))), {
+      childSessionId: 'sess-wish', parentSessionId: 'sess-play', mode: 'continuable',
+    });
+    const child = env.harness.mount(dock, { sessionId: 'sess-wish' });
+    await flushAsync();
+    child.rerender();
+    assert.match(child.text(), /想收到旧友的回信/);
+    assert.match(child.text(), /将替换当前心愿「想见旧友」/);
+    assert.equal(child.findButton('结束章节'), undefined);
+    child.findButton('许下这个愿望')!.props.onClick();
+    await flushAsync();
+    const confirm = env.rpcCalls.find(c => c.method === 'wishAssistantConfirm');
+    assert.deepEqual(JSON.parse(JSON.stringify(confirm?.input)), {
+      dshSessionId: 'sess-wish', version: 'v2', expectedActiveWishId: 'wish-old',
+    });
+    assert.equal(env.openedSessions.at(-1), 'sess-play');
+    main.unmount();
+    child.unmount();
   } finally {
     env.disposeAll();
   }

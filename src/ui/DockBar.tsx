@@ -35,6 +35,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
   }
 
   const chapter = dashboard?.chapter;
+  const isWishAssistant = chapter?.wishAssistantSessionId === sessionId;
   const isSummarySession = Boolean(chapter?.summarySessionId && chapter.summarySessionId === sessionId);
   const isCoCreationSession =
     game.coCreationSessionId === sessionId || (!chapter && game.phase === 'co_creation');
@@ -43,15 +44,16 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
   );
   const showSummaryDock = !isCoCreationSession && isSummarySession && Boolean(chapter);
   const showPlayingDock =
-    !isCoCreationSession && !isSummarySession && Boolean(chapter && chapter.status === 'playing');
+    !isWishAssistant && !isCoCreationSession && !isSummarySession && Boolean(chapter && chapter.status === 'playing');
   const showArchivedMainlineDock =
-    !isCoCreationSession &&
+    !isWishAssistant && !isCoCreationSession &&
     !isSummarySession &&
     Boolean(chapter && chapter.status === 'archived' && chapter.kind === 'mainline');
   const hasVisibleDock =
     Boolean(toastError) ||
     activeFailures.length > 0 ||
     isCoCreationSession ||
+    isWishAssistant ||
     showSummaryDock ||
     showPlayingDock ||
     showArchivedMainlineDock;
@@ -123,6 +125,34 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
         </div>
       )}
 
+      {isWishAssistant && chapter?.sessionId && (
+        <div className="tarven-dock tv-dock-bar">
+          {Boolean(dashboard.wishAssistant?.suggestions.length) && (
+            <details>
+              <summary>本轮愿望提议</summary>
+              <ul>{dashboard.wishAssistant!.suggestions.map((idea, index) => <li key={index}>{idea}</li>)}</ul>
+            </details>
+          )}
+          {dashboard.wishAssistant?.draft && chapter.status === 'playing' && !chapter.summarySessionId && (
+            <div>
+              <div>待确认的心愿</div>
+              <p>{dashboard.wishAssistant.draft.text}</p>
+              {chapter.activeWish?.status === 'active' && <p>将替换当前心愿「{chapter.activeWish.wish}」</p>}
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => void runAction(async () => {
+                await controller.call('wishAssistantConfirm', {
+                  dshSessionId: sessionId, version: dashboard.wishAssistant!.draft!.version,
+                  expectedActiveWishId: chapter.activeWish?.status === 'active' ? chapter.activeWish.wishId : null,
+                });
+                controller.openSessionInMain(chapter.sessionId!);
+                await controller.refreshSessionState(chapter.sessionId!);
+              })}>{busy ? '正在构思剧情节点…' : '许下这个愿望'}</Button>
+            </div>
+          )}
+          <Button variant="ghost" size="sm" disabled={busy}
+            onClick={() => controller.openSessionInMain(chapter.sessionId!)}>返回正文</Button>
+        </div>
+      )}
+
       {showSummaryDock && chapter && (
         <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
           <span>《{chapter.title}》 · 章节整理确认</span>
@@ -182,6 +212,14 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
             >
               {chapter.activeWish?.status === 'active' ? '修改剧情心愿' : '许下心愿'}
             </Button>
+            {!chapter.summarySessionId && <Button variant="ghost" size="sm" disabled={busy}
+              onClick={() => void runAction(async () => {
+                const { childSessionId } = await controller.call('wishAssistantOpen', { dshSessionId: sessionId });
+                controller.openSessionInMain(childSessionId, sessionId);
+                await controller.refreshSessionState(childSessionId);
+              })}>
+              {dashboard.wishAssistant?.unread ? '愿望助手有新提议' : '愿望助手'}
+            </Button>}
             <Button
               variant="outline"
               size="sm"

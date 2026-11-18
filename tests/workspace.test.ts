@@ -375,7 +375,9 @@ test(
     assert.equal(TARVEN_RPC_METHODS.includes('entitiesUpsert' as any), false);
     assert.equal(TARVEN_RPC_METHODS.includes('gamesCoCreateDraft' as any), false);
     assert.equal(TARVEN_RPC_METHODS.includes('flowWishSubmit'), true);
-    assert.equal(TARVEN_RPC_METHODS.length, 20);
+    assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantOpen'));
+    assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantConfirm'));
+    assert.equal(TARVEN_RPC_METHODS.length, 22);
   }),
 );
 

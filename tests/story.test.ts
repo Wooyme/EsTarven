@@ -7,7 +7,6 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   BUILTIN_WORKSPACE_TOOL_NAMES,
-  resolveAgentTone,
   type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
   type SessionBinding,
@@ -31,15 +30,7 @@ import {
   writeFileAtomic,
   type ObservationEnvelope,
 } from '../src/agents/workspace.ts';
-import {
-  SUBJECT_KINDS,
-  TONE_PRESETS,
-  TONE_ROLES,
-  findTonePreset,
-  resolveTonePrompt,
-  type ConsultationReviewRow,
-  type ToneRoutes,
-} from '../src/ui/remote.ts';
+import { SUBJECT_KINDS, type ConsultationReviewRow } from '../src/ui/remote.ts';
 
 interface MockAgentRecord {
   id: string;
@@ -1732,105 +1723,24 @@ test('StoryAgent & CoCreationAgent enforce setting-draft vs writing-style isolat
   }
 });
 
-test('StoryAgent resolves tone presets and overrides while isolating writing style from design tools', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-tone-test-'));
+test('StoryAgent uses the current story direction with a legacy tone setting', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-direction-test-'));
   try {
-    // 1. Validate `src/tones.ts` preset catalog & helpers
-    assert.deepEqual(Object.keys(TONE_ROLES), ['story']);
-    assert.equal(TONE_PRESETS.length >= 20, true);
-
-    const seenIds = new Set<string>();
-    const seenLabels = new Set<string>();
-    const categories = new Set<string>();
-    for (const preset of TONE_PRESETS) {
-      assert.equal(seenIds.has(preset.id), false, `duplicate preset id: ${preset.id}`);
-      assert.equal(seenLabels.has(preset.label), false, `duplicate preset label: ${preset.label}`);
-      seenIds.add(preset.id);
-      seenLabels.add(preset.label);
-      categories.add(preset.category);
-
-      // Every preset prompt MUST be a concise single-line directive without newlines or internal leaks
-      assert.equal(/[\r\n]/.test(preset.prompt), false, `${preset.id} prompt must be single-line`);
-      const len = [...preset.prompt].length;
-      assert.equal(len >= 18 && len <= 55, true, `${preset.id} prompt length (${len}) must stay concise`);
-      assert.doesNotMatch(
-        preset.prompt,
-        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|DIRECTION\.md/i,
-      );
-    }
-    assert.equal(categories.size >= 5, true);
-
-    // Helper resolution: blank -> '', preset id -> preset.prompt, custom string -> single-line normalized
-    assert.equal(findTonePreset(''), undefined);
-    assert.equal(findTonePreset('  gentle-older-sister  ')?.label, '温柔年上姐姐');
-    assert.equal(resolveTonePrompt(undefined), '');
-    assert.equal(resolveTonePrompt('   \n  '), '');
-    assert.equal(
-      resolveTonePrompt('gentle-older-sister'),
-      findTonePreset('gentle-older-sister')!.prompt,
-    );
-    assert.equal(
-      resolveTonePrompt('  语气松弛风趣，\n  像多年酒友般自然接话。  '),
-      '语气松弛风趣， 像多年酒友般自然接话。',
-    );
-
-    // 2. `resolveAgentTone` supports both `.get()` volatile config accessor, plain object, and explicit instance override
-    let liveTones: ToneRoutes = {
-      story: '语气冷硬简练，像雨夜老侦探般低沉叙述。',
-    };
-    const configWithGetter = {
-      tones: { get: () => liveTones },
-    };
-    assert.equal(resolveAgentTone(configWithGetter, 'story'), '语气冷硬简练，像雨夜老侦探般低沉叙述。');
-    assert.equal(
-      resolveAgentTone({ tones: { story: 'teahouse-storyteller' } }, 'story'),
-      findTonePreset('teahouse-storyteller')!.prompt,
-    );
-    // Explicit instance `tone` override (`!== undefined`, including empty string '') takes precedence over config
-    assert.equal(
-      resolveAgentTone(configWithGetter, 'story', 'sly-fox-partner'),
-      findTonePreset('sly-fox-partner')!.prompt,
-    );
-    assert.equal(resolveAgentTone(configWithGetter, 'story', ''), '');
-
-    // 3. StoryAgent uses live configuration and supports per-instance overrides
     const h = createMockHarness(tmpDir);
-    const runtimeRef = (): TarvenHostRuntime => ({
-      ...h.hostRuntime,
-      config: {
-        observerTimeoutMs: 600_000,
-        workspaceDirectory: tmpDir,
-        personaCapsDirectory: path.join(tmpDir, 'caps'),
-        models: { get: () => ({}) },
-        tones: { get: () => liveTones },
-      },
-    });
+    const gameId = 'g-direction';
+    const legacyTone = '像雨夜老侦探般低沉叙述';
+    const direction = '用第二人称叙述，少用比喻';
+    const legacyConfig = { ...h.hostRuntime.config, tones: { get: () => ({ story: legacyTone }) } };
+    const storyAgent = new StoryAgent(() => ({ ...h.hostRuntime, config: legacyConfig }));
 
-    const stAgent = new StoryAgent(runtimeRef);
+    h.workspace.createGame({ gameId });
+    h.workspace.writeDirectionMd(gameId, direction);
+    const chapter = h.workspace.createChapter(gameId, { kind: 'mainline' });
 
-    const storyPromptWithCustom = stAgent.buildSystemPrompt();
-    assert.match(storyPromptWithCustom, /叙述者口吻（Tone）/);
-    assert.match(storyPromptWithCustom, /语气冷硬简练，像雨夜老侦探般低沉叙述。/);
-    assert.match(storyPromptWithCustom, /若与玩家明确提出的本篇文风要求冲突，以玩家要求为准/);
-    assert.match(storyPromptWithCustom, /调用 `design_character` 与 `consult_scene` 时严禁将该语气或任何文风要求传入参数/);
-
-    const ctorOverrideStory = new StoryAgent(runtimeRef, { tone: 'lovecraftian-keeper' });
-    assert.ok(ctorOverrideStory.buildSystemPrompt().includes(findTonePreset('lovecraftian-keeper')!.prompt));
-
-    // Clearing config when `instance.tone === undefined` removes Tone block cleanly
-    liveTones = {};
-    assert.doesNotMatch(stAgent.buildSystemPrompt(), /叙述者口吻（Tone）/);
-
-    // Every built-in preset stays within the narrative prompt boundary
-    for (const preset of TONE_PRESETS) {
-      stAgent.tone = preset.id;
-      const rendered = stAgent.buildSystemPrompt();
-      assert.ok(rendered.includes(preset.prompt));
-      assert.doesNotMatch(
-        rendered,
-        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
-      );
-    }
+    assert.equal(storyAgent.buildSystemPrompt(), h.storyAgent.buildSystemPrompt());
+    const context = storyAgent.buildRuntimeContext({ gameId, chapterId: chapter.id });
+    assert.ok(context.includes(direction));
+    assert.ok(!context.includes(legacyTone));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

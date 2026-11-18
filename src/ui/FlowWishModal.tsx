@@ -134,6 +134,7 @@ export function TarvenFlowToolbarButton({ sessionId, controller }: FlowToolbarBu
     game &&
       chapter &&
       chapter.status === 'playing' &&
+      chapter.wishAssistantSessionId !== sessionId &&
       chapter.summarySessionId !== sessionId &&
       game.coCreationSessionId !== sessionId,
   );

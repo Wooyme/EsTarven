@@ -1,15 +1,8 @@
 import { z } from 'zod';
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 
-export {
-  TONE_PRESETS,
-  TONE_ROLES,
-  findTonePreset,
-  resolveTonePrompt,
-  type TonePreset,
-  type ToneRole,
-  type ToneRoutes,
-} from '../tones.ts';
+// DSH scopes browser request IDs to the session and persists them on message sources.
+export const TARVEN_OPENING_REQUEST_ID = 'tarven-session-opening';
 
 export const OBSERVER_DOMAINS = ['character', 'plot', 'world', 'scene', 'writing'] as const;
 export type ObserverDomain = (typeof OBSERVER_DOMAINS)[number];
@@ -18,6 +11,7 @@ export const MODEL_ROLES = {
   coCreation: '开篇共创 Agent',
   story: '故事正文 Agent',
   archive: '章节整理 SubAgent',
+  wishAssistant: '愿望助手 SubAgent',
   character: '人物设计 SubAgent',
   scene: '场景构思 SubAgent',
   flow: '剧情流向设计 SubAgent',
@@ -137,6 +131,7 @@ export interface ChapterRecord {
   revision: number;
   sessionId?: string;
   summarySessionId?: string;
+  wishAssistantSessionId?: string;
   currentSceneId?: string | null;
   characterIds: string[];
   nextCharacterIds?: string[];
@@ -205,7 +200,14 @@ export interface SummaryDraftView {
   draft?: ArchiveDraftData;
 }
 
+export interface WishAssistantView {
+  suggestions: string[];
+  unread: boolean;
+  draft?: { text: string; version: string };
+}
+
 export interface DashboardState {
+  wishAssistant?: WishAssistantView;
   game: GameInfo | null;
   games: GameSummary[];
   cards: EntityCard[];
@@ -346,6 +348,8 @@ export const TARVEN_RPC_METHODS = [
   'feedback',
   'preferenceCorrection',
   'flowWishSubmit',
+  'wishAssistantOpen',
+  'wishAssistantConfirm',
 ] as const;
 
 export type TarvenRpcMethod = (typeof TARVEN_RPC_METHODS)[number];
@@ -460,6 +464,14 @@ export interface TarvenRpcMap {
   preferenceCorrection: {
     input: PreferenceCorrectionInput;
     output: { ok: true; feedbackEventId?: string };
+  };
+  wishAssistantOpen: {
+    input: { dshSessionId: string };
+    output: { childSessionId: string };
+  };
+  wishAssistantConfirm: {
+    input: { dshSessionId: string; version: string; expectedActiveWishId: string | null };
+    output: ChapterWishPublic;
   };
   flowWishSubmit: {
     input: {

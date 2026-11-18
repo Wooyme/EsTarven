@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { TARVEN_OPENING_REQUEST_ID } from './remote.ts';
 import type {
   ConsultationReviewRow,
   DashboardState,
@@ -330,7 +331,7 @@ export class TarvenUiController {
   private async sendInitialPromptToSession(sessionId: string, prompt: string): Promise<void> {
     const binding = this.bridge.sessions?.binding?.(sessionId);
     if (binding?.session?.prompt) {
-      const res = await binding.session.prompt([{ type: 'text', text: prompt }], 'queue');
+      const res = await binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TARVEN_OPENING_REQUEST_ID);
       if (res && !res.ok) {
         throw new Error(res.error?.message || '发送开篇消息失败');
       }
@@ -340,7 +341,7 @@ export class TarvenUiController {
       await this.bridge.sessions.using(
         sessionId,
         { source: 'tarvenInit' },
-        (ref: any) => ref.binding.session.prompt([{ type: 'text', text: prompt }], 'queue'),
+        (ref: any) => ref.binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TARVEN_OPENING_REQUEST_ID),
       );
       return;
     }
@@ -384,9 +385,11 @@ export class TarvenUiController {
     if (!result?.ok) throw new Error(result?.error?.message || '会话命名失败');
   }
 
-  openSessionInMain(sessionId: string): void {
+  openSessionInMain(sessionId: string, parentSessionId?: string): void {
     this.activatePeerViews(sessionId);
-    this.bridge.uiWorkspace?.openSession?.(sessionId);
+    this.bridge.uiWorkspace?.openSession?.(parentSessionId
+      ? { childSessionId: sessionId, parentSessionId, mode: 'continuable' }
+      : sessionId);
     this.bridge.layout?.selectPanel?.(null);
   }
 

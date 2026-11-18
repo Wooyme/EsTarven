@@ -48,9 +48,11 @@ import {
   effectiveAssistantMessageIds,
   extractChapterTranscript,
 } from './story/index.ts';
+import { WishAssistant, completedActionSeqs } from './story/wish-assistant.ts';
 import { GameWorkspace, type TranscriptTurnInput } from './workspace.ts';
 
 const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
+  'tarven-wish-assistant': 'wishAssistant',
   'tarven-archive': 'archive',
   'tarven-character': 'character',
   'tarven-scene': 'scene',
@@ -100,6 +102,8 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   readonly coCreationAgent: CoCreationAgent;
   readonly storyAgent: StoryAgent;
+  readonly wishAssistant: WishAssistant;
+  private readonly submittingWishes = new Set<string>();
   readonly archiveAgent: ArchiveAgent;
   readonly characterDesigner: CharacterDesignerAgent;
   readonly sceneDesigner: SceneDesignerAgent;
@@ -119,6 +123,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
     this.coCreationAgent = new CoCreationAgent(getRuntime);
     this.storyAgent = new StoryAgent(getRuntime);
+    this.wishAssistant = new WishAssistant(getRuntime, id => this.readSessionEvents(id));
     this.archiveAgent = new ArchiveAgent(getRuntime);
     this.characterDesigner = new CharacterDesignerAgent(getRuntime);
     this.sceneDesigner = new SceneDesignerAgent(getRuntime);
@@ -135,6 +140,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       coCreation: this.coCreationAgent,
       story: this.storyAgent,
       archive: this.archiveAgent,
+      wishAssistant: this.wishAssistant,
       character: this.characterDesigner,
       scene: this.sceneDesigner,
       flow: this.flowDesigner,
@@ -182,6 +188,9 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
             isSummarySession: false,
           };
         }
+        if (chapter.wishAssistantSessionId === sessionId) {
+          return { gameId: game.gameId, chapterId: chapter.id, phase: 'playing', isWishAssistant: true };
+        }
         if (chapter.summarySessionId === sessionId) {
           return {
             gameId: game.gameId,
@@ -204,7 +213,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   }
 
   private async configureBoundTopLevelAgent(agent: Agent, binding: SessionBinding): Promise<void> {
-    if (binding.isSummarySession) return;
+    if (binding.isSummarySession || binding.isWishAssistant) return;
     const targetKey = `${binding.phase}:${binding.gameId}:${binding.chapterId ?? ''}`;
     const existing = this.configuredTopLevelAgents.get(agent);
     if (existing?.key === targetKey) return;
@@ -233,7 +242,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
           when: ({ agent }: { agent: Agent }) => {
             if ((agent.session as any)?.header?.origin === 'subagent') return false;
             const b = this.tryResolveSession(agent.id);
-            return b?.phase === 'co_creation' && !b.isSummarySession;
+            return b?.phase === 'co_creation' && !b.isSummarySession && !b.isWishAssistant;
           },
         });
       }
@@ -242,7 +251,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
           when: ({ agent }: { agent: Agent }) => {
             if ((agent.session as any)?.header?.origin === 'subagent') return false;
             const b = this.tryResolveSession(agent.id);
-            return b?.phase === 'playing' && !b.isSummarySession;
+            return b?.phase === 'playing' && !b.isSummarySession && !b.isWishAssistant;
           },
         });
       }
@@ -297,13 +306,14 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   installAgentModels(): void {
     const ctx = this.ctx as any;
     ctx.on('session/event', (session: any, event: any) => {
+      if (event?.type === 'turn/end') this.wishAssistant.endTurn(session.id);
       if (event?.type !== 'turn/start') return;
       const presetId: string | undefined = session?.header?.agentPreset;
       let role: ModelRole | undefined = presetId ? PRESET_ROLE_BY_ID[presetId] : undefined;
       if (!role) {
         const binding = this.tryResolveSession(session.id);
         if (!binding) return;
-        role = binding.isSummarySession
+        role = binding.isWishAssistant ? 'wishAssistant' : binding.isSummarySession
           ? 'archive'
           : binding.phase === 'co_creation'
             ? 'coCreation'
@@ -380,6 +390,9 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       }
     }
 
+    if (baseState.game && baseState.chapter?.wishAssistantSessionId) {
+      baseState.wishAssistant = this.wishAssistant.view(baseState.game.gameId, baseState.chapter.id);
+    }
     return baseState;
   }
 
@@ -492,6 +505,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     input: TarvenRpcMap['chaptersEnd']['input'],
   ): Promise<{ parentSessionId: string; childSessionId: string; mode: 'continuable' }> {
     const binding = this.resolveSession(input.dshSessionId);
+    if (binding.isWishAssistant) throw new Error('请从正文整理章节');
     const chapterId = input.chapterId?.trim() || binding.chapterId;
     if (!chapterId || (binding.chapterId && binding.chapterId !== chapterId)) {
       throw new Error('当前会话不属于目标章节');
@@ -511,7 +525,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   async chaptersConfirm(input: TarvenRpcMap['chaptersConfirm']['input']): Promise<ChapterRecord> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId) {
+    if (!binding.chapterId || binding.isWishAssistant) {
       throw new Error('当前会话未绑定章节');
     }
     const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
@@ -529,7 +543,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     input: TarvenRpcMap['chaptersCancel']['input'],
   ): Promise<{ sessionId?: string }> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId) {
+    if (!binding.chapterId || binding.isWishAssistant) {
       throw new Error('当前会话未绑定章节');
     }
     return this.archiveAgent.cancelArchive({
@@ -540,7 +554,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   async sessionEdit(input: TarvenRpcMap['sessionEdit']['input']): Promise<{ draft: string }> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId || binding.isSummarySession) {
+    if (!binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
       throw new Error('只有进行中的故事正文会话支持撤回或重新生成');
     }
     if (input.action === 'undo') {
@@ -702,22 +716,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     return [];
   }
 
-  private async extractRecentChapterTurns(
-    sessionId: string | undefined,
-    maxMessages = 8,
-  ): Promise<{ turns: TranscriptTurnInput[]; latestSeq: number }> {
-    const events = await this.readSessionEvents(sessionId);
-    const allTurns = extractChapterTranscript(events);
-    const latestSeq = events.reduce(
-      (max, e) => (typeof e?.seq === 'number' && e.seq > max ? e.seq : max),
-      0,
-    );
-    return {
-      turns: allTurns.slice(-maxMessages),
-      latestSeq,
-    };
-  }
-
   private async extractTurnsSinceSeq(
     sessionId: string | undefined,
     minSeq: number,
@@ -735,8 +733,30 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     };
   }
 
-  async flowWishSubmit(
+  async checkWishAssistant(sessionId: string): Promise<void> {
+    await this.wishAssistant.open(sessionId, true);
+  }
+
+  async wishAssistantOpen(input: TarvenRpcMap['wishAssistantOpen']['input']) {
+    return { childSessionId: await this.wishAssistant.open(input.dshSessionId, false) };
+  }
+
+  async wishAssistantConfirm(input: TarvenRpcMap['wishAssistantConfirm']['input']) {
+    const binding = this.resolveSession(input.dshSessionId);
+    if (!binding.isWishAssistant || !binding.chapterId) throw new Error('请在愿望助手中确认');
+    const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
+    const draft = this.wishAssistant.view(binding.gameId, chapter.id).draft;
+    if (!chapter.sessionId || !draft || draft.version !== input.version) throw new Error('定稿已更新，请重新查看');
+    return this.submitWish({ dshSessionId: chapter.sessionId, wish: draft.text }, input);
+  }
+
+  async flowWishSubmit(input: TarvenRpcMap['flowWishSubmit']['input']) {
+    return this.submitWish(input);
+  }
+
+  private async submitWish(
     input: TarvenRpcMap['flowWishSubmit']['input'],
+    confirmation?: TarvenRpcMap['wishAssistantConfirm']['input'],
   ): Promise<ChapterWishPublic> {
     const dshSessionId = input?.dshSessionId?.trim();
     const wish = input?.wish?.trim();
@@ -747,35 +767,41 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       throw new Error('请输入具体的剧情心愿内容');
     }
     const binding = this.resolveSession(dshSessionId);
-    if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
+    if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
       throw new Error('只能在正在进行的章节正文会话中提交心愿');
     }
     const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
-    if (chapter.status !== 'playing' || chapter.summarySessionId) {
-      throw new Error('当前章节正在整理归档或已结束，无法提交心愿');
-    }
-
-    const { turns: recentTurns, latestSeq } = await this.extractRecentChapterTurns(
-      chapter.sessionId ?? dshSessionId,
-      8,
-    );
-
-    const saved = await this.flowDesigner.generateFlow({
-      gameId: binding.gameId,
-      chapterId: chapter.id,
-      parentSessionId: dshSessionId,
-      wish,
-      wishStartSeq: latestSeq,
-      lastDesignSeq: latestSeq,
-      recentTurns,
-    });
-
-    return {
-      wishId: saved.wishId,
-      wish: saved.wish,
-      status: saved.status,
-      createdAt: saved.createdAt,
+    const validate = () => {
+      const latest = this.workspace.readChapter(binding.gameId, chapter.id);
+      if (latest.status !== 'playing' || latest.summarySessionId || latest.sessionId !== dshSessionId) {
+        throw new Error('本章已开始整理，无法提交心愿');
+      }
+      if (confirmation) {
+        const draft = this.wishAssistant.view(binding.gameId, chapter.id).draft;
+        const activeId = latest.activeWish?.status === 'active' ? latest.activeWish.wishId : null;
+        if (draft?.version !== confirmation.version || confirmation.expectedActiveWishId !== activeId) {
+          throw new Error('心愿或定稿已更新，请重新查看后确认');
+        }
+      }
     };
+    validate();
+    if (this.submittingWishes.has(dshSessionId)) throw new Error('正在提交本章心愿');
+    this.submittingWishes.add(dshSessionId);
+    try {
+      const events = await this.readSessionEvents(dshSessionId);
+      const latestSeq = events.at(-1)?.seq ?? 0;
+      const saved = await this.flowDesigner.generateFlow({
+        gameId: binding.gameId, chapterId: chapter.id, parentSessionId: dshSessionId, wish,
+        wishStartSeq: latestSeq, lastDesignSeq: latestSeq, recentTurns: extractChapterTranscript(events).slice(-8),
+        beforePromote: validate,
+      });
+      const liveSession = (this.ctx as any).agents?.get?.(dshSessionId)?.session;
+      const action = completedActionSeqs(liveSession?.snapshotEvents?.() ?? events).length;
+      this.wishAssistant.recordWish(binding.gameId, chapter.id, saved.wishId, action, confirmation?.version);
+      return { wishId: saved.wishId, wish: saved.wish, status: saved.status, createdAt: saved.createdAt };
+    } finally {
+      this.submittingWishes.delete(dshSessionId);
+    }
   }
 
   async scheduleFlowObserverTimeout(params: {

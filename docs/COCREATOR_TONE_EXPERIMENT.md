@@ -292,10 +292,10 @@ npx tsx scripts/eval-cocreator-tone.ts --variants baseline,v1-trpg-prose,v2-xml-
 ### 6.1 正交双轴架构与防污染双通道设计
 
 1. **Role × 专属称谓合一（仅注入 `CoCreationAgent`，零污染 `StoryAgent`）**：
-   - 在 [`src/tones.ts`](../src/tones.ts) 中保持原有 `preset.prompt` 纯净不变（供 `StoryAgent` 继续只注入纯文气口吻），为全部 24 款预设补齐 `roleIdentity`（具体陪伴者身份，如 `温柔从容的年上姐姐`、`清冷克制的高岭师尊`、`微醺慵懒的酒馆老板娘`）与 `playerAddress`（关系化专属称谓锚点，如 `弟弟`、`哥哥`、`徒儿`、`小哥/熟客`、`兄弟/伙计`、`调查员`、`少爷/大小姐/阁下`）。
+   - 在 `src/tones.ts` 中保持原有 `preset.prompt` 纯净不变（供 `StoryAgent` 继续只注入纯文气口吻），为全部 24 款预设补齐 `roleIdentity`（具体陪伴者身份，如 `温柔从容的年上姐姐`、`清冷克制的高岭师尊`、`微醺慵懒的酒馆老板娘`）与 `playerAddress`（关系化专属称谓锚点，如 `弟弟`、`哥哥`、`徒儿`、`小哥/熟客`、`兄弟/伙计`、`调查员`、`少爷/大小姐/阁下`）。
    - 在 `CoCreationAgent` 的 `<role>` 与每轮末尾 `@D0` `[台前发声锁]` 中合一注入身份与称谓，并附带**防复读机约束**（“起手或追问时自然唤出，切忌句句生硬连喊”）；自定义自由文本口吻则走纯说话神态分支（“仅借说话神态禁自称虚拟身份或编造道具”）。
 2. **正交「共创对话场景（Chat Scene）」维度（`CHAT_SCENE_PRESETS` + `coCreationScene`）**：
-   - 在 [`src/tones.ts`](../src/tones.ts) 新增 `CHAT_SCENE_PRESETS`（6 款正交媒介/空间预设：`qq-chat` QQ/微信即时私聊、`reddit-thread` Reddit/论坛帖子版聊、`offline-room` 线下安静房间交谈、`late-night-voice` 深夜语音连麦、`trpg-table` 跑团桌边 Session 0、`cafe-brainstorm` 街角咖啡馆聊设定），支持与任意 Role 自由正交组合，也支持单行自定义输入。
+   - 在 `src/tones.ts` 新增 `CHAT_SCENE_PRESETS`（6 款正交媒介/空间预设：`qq-chat` QQ/微信即时私聊、`reddit-thread` Reddit/论坛帖子版聊、`offline-room` 线下安静房间交谈、`late-night-voice` 深夜语音连麦、`trpg-table` 跑团桌边 Session 0、`cafe-brainstorm` 街角咖啡馆聊设定），支持与任意 Role 自由正交组合，也支持单行自定义输入。
    - 在 [`src/agents/base.ts`](../src/agents/base.ts) 新增配置项 `coCreationScene` 与 `resolveCoCreationScene`，并在 [`src/ui/ModelSettings.tsx`](../src/ui/ModelSettings.tsx) 扩展无 Modal 的原生 DSH 设置区块（预设下拉 `Menu` + `恢复默认` `Button` + 特征预览 + 单行自定义输入框）。
 3. **双通道读写锁与三合一防越界铁律**：
    - **双通道分离**：`<silent_files>` 明确要求“无论台前聊天多短促随性，有新设定或修改必先完整平实落盘，禁混入网聊断句或口癖”，防止 `qq-chat` 短句气泡导致模型跳过文件写入或把残句写进 Markdown。
@@ -390,7 +390,7 @@ npx tsx scripts/eval-cocreator-tone.ts --variants baseline,v1-trpg-prose,v2-xml-
 ## 七、工程落地清单与回归验证
 
 1. **核心改造文件**：
-   - [`src/tones.ts`](../src/tones.ts) & [`src/ui/remote.ts`](../src/ui/remote.ts)：为全部 24 款内置预设补齐共创陪伴身份 `roleIdentity` 与专属称谓锚点 `playerAddress`（保持 `prompt` 原文不变以确保 `StoryAgent` 零受影响）；新增正交对话场景目录 `CHAT_SCENE_PRESETS`（6 款预设）及 `findChatScenePreset` / `resolveChatScenePrompt` 辅助函数。
+   - `src/tones.ts` & [`src/ui/remote.ts`](../src/ui/remote.ts)：为全部 24 款内置预设补齐共创陪伴身份 `roleIdentity` 与专属称谓锚点 `playerAddress`（保持 `prompt` 原文不变以确保 `StoryAgent` 零受影响）；新增正交对话场景目录 `CHAT_SCENE_PRESETS`（6 款预设）及 `findChatScenePreset` / `resolveChatScenePrompt` 辅助函数。
    - [`src/agents/base.ts`](../src/agents/base.ts) & [`src/ui/ModelSettings.tsx`](../src/ui/ModelSettings.tsx)：在插件 `Config` 新增 `coCreationScene` 配置项与 `resolveCoCreationScene`，并在设置页新增无 Modal 原生「共创对话场景（Chat Scene）」配置卡片（预设 `Menu` + `恢复默认` + 场景特征预览 + 自定义单行输入框）。
    - [`src/agents/story/co-creation.ts`](../src/agents/story/co-creation.ts)：重构 `buildSystemPrompt()` 与 `buildRuntimeContext()`，落地 XML 前后台双语域隔离、Role+专属称谓合一注入、正交 `chatScene` 场景语感注入、双通道读写锁、三合一防戏外越界铁律及 `@D0` `[台前发声锁]`（默认提示词仅 **1,120 字**，Role+Scene 全开仅 **1,333 字**）。
    - `scripts/eval-cocreator-tone.ts`：支持第一阶段 8 变体与第二阶段 `--phase2` 5 实验臂（Role+称谓与 QQ/Reddit/房间正交场景）真实 DSH Agent 自动化评测、语体表面指纹统计与盲测打分（内置密钥脱敏保护）。

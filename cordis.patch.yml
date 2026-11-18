@@ -1,4 +1,14 @@
 - insert:
+    - id: tarven-wish-assistant-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tarven-wish-assistant
+        name: 愿望助手
+        plugins:
+          - id: tarven-wish-assistant-agent
+            name: dsh-tarven-plugin/preset
+            config:
+              role: wishAssistant
     - id: tarven-archive-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

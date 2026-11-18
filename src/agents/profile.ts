@@ -108,7 +108,7 @@ export function setupDshProfile(paths: DshProfilePaths): void {
   // Keep `dsh-tarven-plugin` out of the `--patch` CLI overlay: DSH's `ConfigEditor.edit`
   // (`@deepseek-ai/dsh-config-editor`) applies `--patch` overlays AFTER `cordis.patch.yml`
   // via shallow entry `config` replacement (`target.config = value`), which would shadow and
-  // reject every WebUI `SettingsForm` (`models` / `tones`) save on `dsh-tarven-plugin`.
+  // reject every WebUI `SettingsForm` (`models`) save on `dsh-tarven-plugin`.
   // `workspaceDirectory` and `personaCapsDirectory` come from `dsh-tarven-plugin`'s bundle
   // `cordis.patch.yml` (`!!js` expressions backed by `TARVEN_*` env / `profileContext`).
   writeJsonIfChanged(paths.runtimePatchPath, [

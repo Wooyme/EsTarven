@@ -22,7 +22,7 @@ function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: any) {
     throw new Error('缺少当前故事会话标识');
   }
   const binding = host.resolveSession(sessionId);
-  if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
+  if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
     throw new Error('该工具仅适用于进行中的故事章节会话');
   }
   const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
