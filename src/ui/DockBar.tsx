@@ -221,15 +221,19 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
               disabled={busy}
               onClick={() =>
                 void runAction(async () => {
-                  if (nextMainline?.sessionId) {
-                    controller.openSessionInMain(nextMainline.sessionId);
-                    await controller.refreshSessionState(nextMainline.sessionId);
+                  if (nextMainline) {
+                    if (nextMainline.sessionId) {
+                      controller.openSessionInMain(nextMainline.sessionId);
+                      await controller.refreshSessionState(nextMainline.sessionId);
+                      return;
+                    }
+                    await controller.launchOrEnterNextMainlineChapter(
+                      game.gameId,
+                      game.workspaceId,
+                    );
                     return;
                   }
-                  await controller.launchOrEnterNextMainlineChapter(
-                    game.gameId,
-                    game.workspaceId,
-                  );
+                  controller.openChapterSetup(game.gameId, game.workspaceId ?? '', 'mainline');
                 })
               }
             >

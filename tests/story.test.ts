@@ -975,6 +975,18 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
     });
     const archiveLive = h.agentsMap.get(opened.summarySessionId)!;
 
+    // Record a character preference feedback so `read_chapter_source` exposes it to ArchiveAgent
+    h.workspace.recordFeedback({
+      gameId: 'g-arch',
+      chapterId: chapter.id,
+      uiEntry: 'character_card',
+      target: { type: 'character', id: 'char-taren' },
+      domain: 'character',
+      polarity: 'like',
+      continueSeeingRating: 'more',
+      freeText: '很喜欢泰伦务实干脆的说话风格，希望下一章继续同行',
+    });
+
     // 1. Read chapter source
     const srcOut = JSON.parse(
       String(await archiveTools.get('read_chapter_source')!.execute({ offset: 1 } as any, { agent: archiveLive } as any)),
@@ -982,6 +994,38 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
     const totalLines: number = srcOut.lineCount;
     assert.ok(totalLines >= 10);
     assert.equal(srcOut.draft, null);
+    assert.deepEqual(
+      srcOut.characters.map((c: any) => c.id),
+      ['char-taren'],
+      'read_chapter_source characters list must include only full characters (excluding protagonist and simple subjects)',
+    );
+    assert.equal(srcOut.characterPreferences.feedbacks.length, 1);
+    assert.equal(srcOut.characterPreferences.feedbacks[0].characterId, 'char-taren');
+    assert.equal(srcOut.characterPreferences.feedbacks[0].continueSeeingRating, 'more');
+
+    //    - Rejects simple subject (`subj-innkeeper`) or `protagonist` in `nextCharacterIds`
+    await assert.rejects(
+      () =>
+        archiveTools.get('update_archive_overview')!.execute(
+          {
+            continuation: '乔伊站在柜台前。',
+            nextCharacterIds: ['subj-innkeeper'],
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      /主体不算人物[\s\S]*char-taren（泰伦·奥克利）/,
+    );
+    await assert.rejects(
+      () =>
+        archiveTools.get('update_archive_overview')!.execute(
+          {
+            continuation: '乔伊站在柜台前。',
+            nextCharacterIds: ['protagonist'],
+          } as any,
+          { agent: archiveLive } as any,
+        ),
+      /不含主角 protagonist/,
+    );
 
     // 2. Immediate validation in `update_archive_overview`:
     //    - Rejects invalid subject `kind` (e.g. "organization" from real session transcript!) with explicit allowed values
@@ -1022,13 +1066,14 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
       /protagonist/,
     );
 
-    //    - Valid `update_archive_overview` registering `领主府` (auto-ID or explicit ID), transfer, setting change, title & continuation
+    //    - Valid `update_archive_overview` registering `领主府` (auto-ID or explicit ID), transfer, setting change, title, continuation & nextCharacterIds
     const overviewOut = JSON.parse(
       String(
         await archiveTools.get('update_archive_overview')!.execute(
           {
             title: '坡道热汤与公会三问',
             continuation: '乔伊站在卡兰冒险者公会柜台前尚未揭下委托，泰伦·奥克利刚提出分成、担责与定钱三问等待回答。',
+            nextCharacterIds: ['char-taren'],
             newSubjects: [
               {
                 name: '领主府',
@@ -1051,6 +1096,7 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
       ),
     );
     assert.equal(overviewOut.ok, true);
+    assert.deepEqual(overviewOut.nextCharacterIds, ['char-taren']);
     assert.equal(overviewOut.newSubjects.length, 1);
     const lordHallSubjectId: string = overviewOut.newSubjects[0].id;
     assert.match(lordHallSubjectId, /^subj-/);
@@ -1216,12 +1262,45 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
     });
     assert.equal(published.status, 'archived');
     assert.equal(published.title, '坡道热汤与公会三问');
+    assert.deepEqual(published.nextCharacterIds, ['char-taren']);
     assert.equal(published.events.length, 3);
     assert.equal(published.events[1].text, '乔伊走入卡兰冒险者公会，端详委托板顶端的后山菜地委托。');
     assert.equal(h.workspace.getSubject('g-arch', lordHallSubjectId).kind, 'collective');
     assert.equal(h.workspace.hasSubject('g-arch', 'subj-mystery'), false);
     assert.match(h.workspace.getSubject('g-arch', 'char-taren').heldItemsAndInfo ?? '', /野猪牙护身符/);
     assert.match(h.workspace.getScene('g-arch', 'scene-guild').structure, /长条桌位于里侧/);
+
+    // 6b. Next mainline chapter with selected `characterIds: ['char-taren']` preloads Taren's profile
+    //     into StoryAgent runtime context while keeping other unselected characters in `read_entity` catalog
+    h.workspace.writeCharacterProposal('g-arch', 'rev-other', {
+      name: '米拉',
+      gender: '女',
+      identity: '草药铺学徒',
+      appearance: '麻布围裙沾着晒干薄荷叶',
+      personality: '慢热稳重',
+      affiliations: [],
+      content: '',
+      candidateKeywords: [],
+      explorationKeywords: [],
+      rationale: '',
+    });
+    h.workspace.promoteCharacterProposal('g-arch', 'rev-other', { charId: 'char-mira' });
+
+    const nextMainline = h.workspace.createChapter('g-arch', {
+      kind: 'mainline',
+      characterIds: ['char-taren'],
+      opening: '与泰伦商议后准备前往后山菜地。',
+    });
+    const nextMainlineCtx = h.storyAgent.buildRuntimeContext({
+      gameId: 'g-arch',
+      chapterId: nextMainline.id,
+    });
+    assert.match(nextMainlineCtx, /## 本章选定登场人物/);
+    assert.match(nextMainlineCtx, /泰伦·奥克利/);
+    assert.match(nextMainlineCtx, /熟悉后山兽道的本地猎手/);
+    // Unselected character `米拉` (`char-mira`) is NOT preloaded in full, but remains in the `可用档案目录`
+    assert.doesNotMatch(nextMainlineCtx, /草药铺学徒/);
+    assert.match(nextMainlineCtx, /"id":"char-mira","type":"character","name":"米拉"/);
 
     // 7. Episode (`单元剧`) archive session forbids `newSubjects` / `transfers` / `changes` immediately on tool call
     const ep = h.workspace.createChapter('g-arch', {

@@ -143,6 +143,7 @@ export interface ChapterRecord {
   summarySessionId?: string;
   currentSceneId?: string | null;
   characterIds: string[];
+  nextCharacterIds?: string[];
   locationId?: string | null;
   opening?: string;
   sourceId?: string;
@@ -198,6 +199,7 @@ export interface ArchiveDraftData {
   subjects: SubjectRecord[];
   eventTransfers: ArchiveEventTransfer[];
   changes: ArchiveSettingChange[];
+  nextCharacterIds?: string[];
 }
 
 export interface SummaryDraftView {

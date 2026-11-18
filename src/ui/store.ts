@@ -59,7 +59,7 @@ export interface TarvenStoreSnapshot {
   consultations: ReadonlyMap<string, readonly ConsultationReviewRow[]>;
   dismissedFailures: ReadonlySet<string>;
   codexFocus: CodexFocusRequest | null;
-  chapterSetupTarget: { gameId: string; workspaceId: string } | null;
+  chapterSetupTarget: { gameId: string; workspaceId: string; mode: 'mainline' | 'episode' } | null;
   newStoryModal: {
     open: boolean;
     games: readonly GameSummary[];
@@ -83,7 +83,7 @@ export class TarvenUiController {
   private mainlineLaunches = new Map<string, Promise<void>>();
   private pendingDisposers = new Map<string, { key: string; dispose: () => void }>();
   private codexFocus: CodexFocusRequest | null = null;
-  private chapterSetupTarget: { gameId: string; workspaceId: string } | null = null;
+  private chapterSetupTarget: { gameId: string; workspaceId: string; mode: 'mainline' | 'episode' } | null = null;
   private newStoryModal: TarvenStoreSnapshot['newStoryModal'] = {
     open: false,
     games: [],
@@ -311,8 +311,12 @@ export class TarvenUiController {
     return current;
   }
 
-  openChapterSetup(gameId: string, workspaceId: string): void {
-    this.chapterSetupTarget = { gameId, workspaceId };
+  openChapterSetup(
+    gameId: string,
+    workspaceId: string,
+    mode: 'mainline' | 'episode' = 'episode',
+  ): void {
+    this.chapterSetupTarget = { gameId, workspaceId, mode };
     this.emit();
     this.bridge.layout?.selectPanel?.('tarven-chapter-setup');
   }
@@ -484,12 +488,32 @@ export class TarvenUiController {
   }
 
   /**
+   * Open the mainline chapter setup view when all mainline chapters are archived,
+   * or directly enter the existing active mainline chapter if one is already in progress.
+   */
+  async requestNextMainlineChapter(gameId: string, workspaceId?: string): Promise<void> {
+    const latest = await this.call('state', { gameId });
+    const activeMainline = latest.chapters.find(
+      (c) => c.kind === 'mainline' && c.status !== 'archived',
+    );
+    if (activeMainline) {
+      await this.launchOrEnterNextMainlineChapter(
+        gameId,
+        workspaceId ?? latest.game?.workspaceId,
+      );
+      return;
+    }
+    this.openChapterSetup(gameId, workspaceId ?? latest.game?.workspaceId ?? '', 'mainline');
+  }
+
+  /**
    * Deduplicated mainline chapter creation / reuse (`开启新主线章节` / `进入下一个主线章节`).
    */
   async launchOrEnterNextMainlineChapter(
     gameId: string,
     workspaceId?: string,
     opening?: string,
+    characterIds?: string[],
   ): Promise<void> {
     const lockKey = workspaceId || gameId;
     const inflight = this.mainlineLaunches.get(lockKey);
@@ -504,11 +528,13 @@ export class TarvenUiController {
         const created = await this.call('chaptersCreate', {
           gameId,
           kind: 'mainline',
+          ...(characterIds !== undefined ? { characterIds } : {}),
           ...(opening?.trim() ? { opening: opening.trim() } : {}),
         });
         activeMainline = created.chapter;
       }
       if (activeMainline.sessionId) {
+        this.closeChapterSetup();
         this.openSessionInMain(activeMainline.sessionId);
         await this.refreshSessionState(activeMainline.sessionId);
         return;
@@ -525,6 +551,7 @@ export class TarvenUiController {
         gameId,
         chapterId: activeMainline.id,
       });
+      this.closeChapterSetup();
       this.openSessionInMain(nextSessionId);
       await this.refreshSessionState(nextSessionId);
       await this.sendInitialPromptToSession(nextSessionId, '请开启本章第一幕。');

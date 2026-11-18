@@ -1448,6 +1448,103 @@ test('MessageActions, DockBar & ChapterSetupView cover turn feedback modals, und
   }
 });
 
+test('Archived mainline DockBar & ChapterSetupView support selecting next-chapter characters with Archive default recommendations (excluding simple subjects)', async () => {
+  const archivedDashboard = (): DashboardState => {
+    const base = makeSampleDashboard();
+    const archivedCh1 = {
+      ...base.chapters[0]!,
+      status: 'archived' as const,
+      nextCharacterIds: ['char-arthur'],
+    };
+    return {
+      ...base,
+      cards: [
+        ...base.cards,
+        {
+          id: 'char-mira',
+          type: 'character' as const,
+          name: '米拉',
+          gender: '女',
+          affiliations: [],
+          content: '# 米拉\n\n草药铺学徒。',
+        },
+      ],
+      chapters: [archivedCh1],
+      chapter: archivedCh1,
+    };
+  };
+
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      state: () => archivedDashboard(),
+      workspaceState: () => archivedDashboard(),
+    },
+  });
+
+  try {
+    // 1. Mount DockBar on archived mainline chapter (`sess-ch0`) -> click `开启新主线章节`
+    const dockSlot = env.registeredSlots.get('conversation.input.dock')![0]!;
+    const dockTree = env.harness.mount(dockSlot.component, { sessionId: 'sess-ch0' });
+    await flushAsync();
+    dockTree.rerender();
+
+    assert.match(dockTree.text(), /《第 1 章 初来雾港》 · 已归档/);
+    const openNextBtn = dockTree.findButton('开启新主线章节')!;
+    assert.ok(openNextBtn);
+    openNextBtn.props.onClick();
+    await flushAsync();
+    assert.equal(env.selectedPanels.at(-1), 'tarven-chapter-setup');
+
+    // 2. Mount `TarvenChapterSetupView` in `mainline` mode
+    const setupSlot = env.registeredSlots
+      .get('main')!
+      .find((m) => m.options.key === 'tarven-chapter-setup')!;
+    const setupTree = env.harness.mount(setupSlot.component, {});
+    await flushAsync();
+    setupTree.rerender();
+
+    const setupText = setupTree.text();
+    assert.match(setupText, /开启新主线章节 · 《海雾旧书店》/);
+    // Full characters `阿瑟（推荐）` and `米拉` are shown; simple subject `面包房婶婶` and protagonist `林深` are NOT shown
+    assert.match(setupText, /阿瑟（推荐）/);
+    assert.match(setupText, /米拉/);
+    assert.equal(setupText.includes('面包房婶婶'), false, 'simple subject must not appear as selectable character');
+    assert.equal(setupText.includes('林深'), false, 'protagonist must not appear as selectable character');
+
+    // `阿瑟` is pre-selected by default from `nextCharacterIds`, while `米拉` is unselected
+    const arthurChip = setupTree.findButton('阿瑟（推荐）')!;
+    const miraChip = setupTree.findButton('米拉')!;
+    assert.equal(arthurChip.props['aria-pressed'], true);
+    assert.equal(miraChip.props['aria-pressed'], false);
+
+    // 3. Player can also select `米拉` (or deselect all for 0-character solo mode) and launch next mainline chapter
+    miraChip.props.onClick();
+    setupTree.rerender();
+    assert.equal(setupTree.findButton('米拉')!.props['aria-pressed'], true);
+
+    setupTree.findAll((n) => n.type === 'textarea')[0]!.props.onChange({
+      target: { value: '清晨推开书店木门迎客' },
+    });
+    setupTree.findButton('开启新主线章节')!.props.onClick();
+    await flushAsync();
+
+    const mainlineCreate = env.rpcCalls.find(
+      (c) => c.method === 'chaptersCreate' && c.input.kind === 'mainline',
+    );
+    assert.ok(mainlineCreate);
+    assert.deepEqual(JSON.parse(JSON.stringify(mainlineCreate!.input.characterIds)), [
+      'char-arthur',
+      'char-mira',
+    ]);
+    assert.equal(mainlineCreate!.input.opening, '清晨推开书店木门迎客');
+
+    dockTree.unmount();
+    setupTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
 test('ModelSettings renders all 10 roles, refreshes catalog, and saves staged set/unset ops with expectedRevision', async () => {
   const env = await bootUiPlugin();
   try {

@@ -50,6 +50,7 @@ export function writeArchiveDraft(
         ...(customTitle ? { chapterTitle: customTitle } : {}),
         subjects: draft.subjects,
         eventTransfers: draft.eventTransfers,
+        ...(draft.nextCharacterIds !== undefined ? { nextCharacterIds: draft.nextCharacterIds } : {}),
       },
       title: customTitle || '章节归档草稿',
       sections: [
@@ -176,6 +177,8 @@ export function readArchiveDraftState(
     }
   }
 
+  const hasNextCharacterIds = Array.isArray(doc.frontmatter.nextCharacterIds);
+  const nextCharacterIds = asStringArray(doc.frontmatter.nextCharacterIds);
   const events = parseEventsSection(sectionOf(doc, ['事件记录']), chapterId);
   const continuation = sectionOf(doc, ['接续状态']).trim();
   let changes: ArchiveSettingChange[] = [];
@@ -193,6 +196,7 @@ export function readArchiveDraftState(
     subjects,
     eventTransfers,
     changes,
+    ...(hasNextCharacterIds || nextCharacterIds.length > 0 ? { nextCharacterIds } : {}),
   };
 }
 
@@ -266,12 +270,22 @@ export function parseArchiveDraft(
   });
 
   const changes = readDraftSettingChanges(paths, gameId, draftDir);
+  const hasNextCharacterIds = Array.isArray(doc.frontmatter.nextCharacterIds);
+  const nextCharacterIds = [...new Set(asStringArray(doc.frontmatter.nextCharacterIds))];
 
   if (
     chapter.kind === 'episode' &&
-    (subjects.length > 0 || eventTransfers.length > 0 || changes.length > 0)
+    (subjects.length > 0 || eventTransfers.length > 0 || changes.length > 0 || nextCharacterIds.length > 0)
   ) {
-    throw new Error('单元剧不能新增或修改主体、转移事迹或发布设定变更');
+    throw new Error('单元剧不能新增或修改主体、转移事迹、发布设定变更或设置下一章人物建议');
+  }
+
+  for (const cid of nextCharacterIds) {
+    if (cid === 'protagonist' || !hasCharacter(paths, gameId, cid)) {
+      throw new Error(
+        `下一章建议人物必须是已建档的完整人物（主体不算人物，且不含主角 protagonist）：${cid}`,
+      );
+    }
   }
 
   // Build effective subject ID set after proposed additions & transfers
@@ -318,6 +332,7 @@ export function parseArchiveDraft(
     subjects,
     eventTransfers,
     changes,
+    ...(hasNextCharacterIds || nextCharacterIds.length > 0 ? { nextCharacterIds } : {}),
   };
 }
 
@@ -452,6 +467,7 @@ export function publishChapterArchive(
     summarySessionId: undefined,
     continuation: draft.continuation,
     events: draft.events,
+    ...(chapter.kind === 'mainline' ? { nextCharacterIds: draft.nextCharacterIds ?? [] } : {}),
   });
   fs.rmSync(paths.chapterDraftDir(gameId, chapterId), { recursive: true, force: true });
   return archived;

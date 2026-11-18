@@ -59,6 +59,8 @@ export function readChapter(paths: WorkspacePaths, gameId: string, chapterId: st
         ? fm.currentSceneId
         : null;
   const characterIds = asStringArray(fm.characterIds);
+  const hasNextCharacterIds = Array.isArray(fm.nextCharacterIds);
+  const nextCharacterIds = asStringArray(fm.nextCharacterIds);
   const locationId = typeof fm.locationId === 'string' && fm.locationId ? fm.locationId : null;
   const sourceId = typeof fm.sourceId === 'string' && fm.sourceId ? fm.sourceId : undefined;
   const opening = sectionOf(doc, ['开篇情境']).trim();
@@ -85,6 +87,7 @@ export function readChapter(paths: WorkspacePaths, gameId: string, chapterId: st
     ...(summarySessionId ? { summarySessionId } : {}),
     currentSceneId,
     characterIds,
+    ...(hasNextCharacterIds || nextCharacterIds.length > 0 ? { nextCharacterIds } : {}),
     locationId,
     ...(opening ? { opening } : {}),
     ...(sourceId ? { sourceId } : {}),
@@ -128,6 +131,7 @@ export function saveChapterRecord(
         summarySessionId: chapter.summarySessionId ?? null,
         currentSceneId,
         characterIds: chapter.characterIds,
+        ...(chapter.nextCharacterIds !== undefined ? { nextCharacterIds: chapter.nextCharacterIds } : {}),
         locationId: chapter.locationId ?? null,
         sourceId: chapter.sourceId ?? null,
       },
@@ -169,7 +173,9 @@ export function createChapter(
     characterIds = [...new Set((input.characterIds ?? []).map((id) => id.trim()).filter(Boolean))];
     if (characterIds.length === 0) throw new Error('单元剧必须至少选择一位已有人物');
     for (const cid of characterIds) {
-      if (!hasCharacter(paths, gameId, cid)) throw new Error(`单元剧所选人物不存在：${cid}`);
+      if (cid === 'protagonist' || !hasCharacter(paths, gameId, cid)) {
+        throw new Error(`单元剧所选人物不存在：${cid}`);
+      }
     }
     if (
       !input.locationId?.trim() ||
@@ -180,6 +186,12 @@ export function createChapter(
     locationId = input.locationId.trim();
     initialSceneId = locationId;
   } else {
+    characterIds = [...new Set((input.characterIds ?? []).map((id) => id.trim()).filter(Boolean))];
+    for (const cid of characterIds) {
+      if (cid === 'protagonist' || !hasCharacter(paths, gameId, cid)) {
+        throw new Error(`主线章节所选人物不存在或不是已建档人物（主体不算人物）：${cid}`);
+      }
+    }
     const lastMainline = existing.filter((c) => c.kind === 'mainline' && c.status === 'archived').at(-1);
     initialSceneId = lastMainline?.currentSceneId ?? null;
   }

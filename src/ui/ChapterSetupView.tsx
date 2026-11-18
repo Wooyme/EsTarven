@@ -8,9 +8,13 @@ export interface ChapterSetupViewProps {
 }
 
 /**
- * Full-page view (`main` key `'tarven-chapter-setup'`) for launching an `episode` (`单元剧`) chapter.
- * Per `AGENTS.md` #2 & Decision A4: uses full workspace area (never Modal), fixing existing characters
- * and one existing location for the episode.
+ * Full-page view (`main` key `'tarven-chapter-setup'`) for launching either a next `mainline`
+ * (`主线章节`) or an `episode` (`单元剧`) chapter.
+ * Per `AGENTS.md` #2 & Decision A4: uses full workspace area (never Modal).
+ * - `mainline`: lets player select which existing full characters (`world/characters/*.md`, excluding
+ *   simple subjects and `protagonist`) enter the next chapter, pre-selected from the previous mainline
+ *   chapter's archive recommendation (`nextCharacterIds`). Supports 0 characters (solo protagonist).
+ * - `episode`: fixes >=1 existing characters and 1 existing location.
  */
 export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
   const target = useTarvenStore(controller, (s) => s.chapterSetupTarget);
@@ -21,6 +25,8 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const mode = target?.mode ?? 'episode';
 
   useEffect(() => {
     if (!target) return;
@@ -37,8 +43,23 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
       .then((res) => {
         if (cancelled) return;
         setState(res);
-        const locs = (res?.cards ?? []).filter((c): c is SceneCard => c.type === 'location');
-        if (locs[0]) setSelectedLocationId(locs[0].id);
+        const validChars = new Set(
+          (res?.cards ?? [])
+            .filter((c): c is CharacterCard => c.type === 'character' && c.id !== 'protagonist')
+            .map((c) => c.id),
+        );
+        if ((target.mode ?? 'episode') === 'mainline') {
+          const lastArchivedMainline = (res?.chapters ?? [])
+            .filter((c) => c.kind === 'mainline' && c.status === 'archived')
+            .at(-1);
+          const defaults = (lastArchivedMainline?.nextCharacterIds ?? []).filter((id) =>
+            validChars.has(id),
+          );
+          setSelectedCharacters(defaults);
+        } else {
+          const locs = (res?.cards ?? []).filter((c): c is SceneCard => c.type === 'location');
+          if (locs[0]) setSelectedLocationId(locs[0].id);
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : '读取世界档案失败');
@@ -54,7 +75,7 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
   if (!target) {
     return (
       <div className="tv-peer-tab-view">
-        <div className="tv-detail-pane">请从左侧工作区右键菜单选择「开启新单元剧」。</div>
+        <div className="tv-detail-pane">请从已归档章节底部或左侧工作区右键菜单选择开启新章节。</div>
       </div>
     );
   }
@@ -63,27 +84,47 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
     (c): c is CharacterCard => c.type === 'character' && c.id !== 'protagonist',
   );
   const locations = (state?.cards ?? []).filter((c): c is SceneCard => c.type === 'location');
+  const lastArchivedMainline = (state?.chapters ?? [])
+    .filter((c) => c.kind === 'mainline' && c.status === 'archived')
+    .at(-1);
+  const recommendedIds = new Set(lastArchivedMainline?.nextCharacterIds ?? []);
 
   const canLaunch =
     !submitting &&
     !loading &&
-    selectedCharacters.length > 0 &&
-    Boolean(selectedLocationId);
+    (mode === 'mainline' || (selectedCharacters.length > 0 && Boolean(selectedLocationId)));
 
   const handleLaunch = async () => {
     if (!canLaunch) return;
     setSubmitting(true);
     setError(null);
     try {
-      await controller.launchEpisodeChapter({
-        gameId: state?.game?.gameId ?? target.gameId,
-        workspaceId: target.workspaceId || state?.game?.workspaceId,
-        characterIds: selectedCharacters,
-        locationId: selectedLocationId,
-        opening: opening.trim() || undefined,
-      });
+      const gameId = state?.game?.gameId ?? target.gameId;
+      const workspaceId = target.workspaceId || state?.game?.workspaceId;
+      if (mode === 'mainline') {
+        await controller.launchOrEnterNextMainlineChapter(
+          gameId,
+          workspaceId,
+          opening.trim() || undefined,
+          selectedCharacters,
+        );
+      } else {
+        await controller.launchEpisodeChapter({
+          gameId,
+          workspaceId,
+          characterIds: selectedCharacters,
+          locationId: selectedLocationId,
+          opening: opening.trim() || undefined,
+        });
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '开启单元剧失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : mode === 'mainline'
+            ? '开启主线章节失败'
+            : '开启单元剧失败',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -94,7 +135,8 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
       <div className="tv-detail-pane">
         <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
           <h2 style={{ margin: 0 }}>
-            开启新单元剧{state?.game?.title ? ` · 《${state.game.title}》` : ''}
+            {mode === 'mainline' ? '开启新主线章节' : '开启新单元剧'}
+            {state?.game?.title ? ` · 《${state.game.title}》` : ''}
           </h2>
           <Button variant="ghost" size="sm" onClick={() => controller.closeChapterSetup()}>
             返回对话
@@ -102,7 +144,9 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
         </div>
 
         <p style={{ fontSize: 13, opacity: 0.82 }}>
-          单元剧使用固定登场人物与单一已有场景独立展开日常或支线互动，不会修改主线人物关系、主体目录或世界设定。
+          {mode === 'mainline'
+            ? '选择进入下一章的登场人物（仅限已建档人物，主体不算人物；也可不选以独自行动）。已根据上一章剧情与你的角色偏好默认勾选建议人物。'
+            : '单元剧使用固定登场人物与单一已有场景独立展开日常或支线互动，不会修改主线人物关系、主体目录或世界设定。'}
         </p>
 
         {error && <div className="tv-dock-banner-error">{error}</div>}
@@ -113,16 +157,21 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
           <>
             <div>
               <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
-                1. 选择参与人物（可多选，至少 1 位）
+                {mode === 'mainline'
+                  ? '1. 选择进入下一章的人物（可多选，也可不选独自行动）'
+                  : '1. 选择参与人物（可多选，至少 1 位）'}
               </div>
               {characters.length === 0 ? (
                 <div style={{ fontSize: 13, opacity: 0.75 }}>
-                  当前篇章尚无已收录人物档案，请先在主线故事中结识具名人物。
+                  {mode === 'mainline'
+                    ? '当前篇章尚无已建档人物档案（简单主体不算人物），主角将直接开启下一章。'
+                    : '当前篇章尚无已收录人物档案，请先在主线故事中结识具名人物。'}
                 </div>
               ) : (
                 <div className="tv-chip-row">
                   {characters.map((char) => {
                     const checked = selectedCharacters.includes(char.id);
+                    const isRecommended = mode === 'mainline' && recommendedIds.has(char.id);
                     return (
                       <button
                         key={char.id}
@@ -136,6 +185,7 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
                         }
                       >
                         {char.name}
+                        {isRecommended ? '（推荐）' : ''}
                       </button>
                     );
                   })}
@@ -143,36 +193,42 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
               )}
             </div>
 
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
-                2. 选择发生地点（单选）
-              </div>
-              {locations.length === 0 ? (
-                <div style={{ fontSize: 13, opacity: 0.75 }}>
-                  当前篇章尚无已收录场景档案，请先在主线故事中进入场景。
+            {mode === 'episode' && (
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
+                  2. 选择发生地点（单选）
                 </div>
-              ) : (
-                <select
-                  className="tv-select"
-                  value={selectedLocationId}
-                  onChange={(e) => setSelectedLocationId(e.target.value)}
-                >
-                  {locations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}（{loc.spaceType}）
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+                {locations.length === 0 ? (
+                  <div style={{ fontSize: 13, opacity: 0.75 }}>
+                    当前篇章尚无已收录场景档案，请先在主线故事中进入场景。
+                  </div>
+                ) : (
+                  <select
+                    className="tv-select"
+                    value={selectedLocationId}
+                    onChange={(e) => setSelectedLocationId(e.target.value)}
+                  >
+                    {locations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.name}（{loc.spaceType}）
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
 
             <div>
               <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
-                3. 开篇情境提示（可选）
+                {mode === 'mainline' ? '2. 开篇情境提示（可选）' : '3. 开篇情境提示（可选）'}
               </div>
               <textarea
                 className="tv-textarea"
-                placeholder="例如：午后骤雨，大家在屋檐下避雨闲聊…（留空则由叙事自然开场）"
+                placeholder={
+                  mode === 'mainline'
+                    ? '例如：次日清晨准备动身前往码头…（留空则顺接上一章处境自然开场）'
+                    : '例如：午后骤雨，大家在屋檐下避雨闲聊…（留空则由叙事自然开场）'
+                }
                 value={opening}
                 onChange={(e) => setOpening(e.target.value)}
               />
@@ -183,7 +239,13 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
                 取消
               </Button>
               <Button variant="primary" size="sm" disabled={!canLaunch} onClick={handleLaunch}>
-                {submitting ? '正在创建单元剧…' : '开启单元剧'}
+                {submitting
+                  ? mode === 'mainline'
+                    ? '正在创建主线章节…'
+                    : '正在创建单元剧…'
+                  : mode === 'mainline'
+                    ? '开启新主线章节'
+                    : '开启单元剧'}
               </Button>
             </div>
           </>

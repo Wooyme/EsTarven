@@ -200,6 +200,22 @@ export class StoryAgent extends TarvenAgent {
           .join('\n')
       : '当前所在场所：尚未进入已建档场所';
 
+    const selectedMainlineCharacters =
+      chapter.kind === 'mainline' && chapter.characterIds.length > 0
+        ? cards.filter(
+            (card): card is Extract<(typeof cards)[number], { type: 'character' }> =>
+              card.type === 'character' && chapter.characterIds.includes(card.id),
+          )
+        : [];
+
+    const selectedCharactersSection =
+      selectedMainlineCharacters.length > 0
+        ? [
+            '## 本章选定登场人物（以下人物由玩家选定进入本章，设定底稿已预加载）',
+            ...selectedMainlineCharacters.map((card) => card.content.trim()),
+          ].join('\n\n')
+        : '';
+
     const entitySection =
       chapter.kind === 'episode'
         ? [
@@ -251,6 +267,7 @@ export class StoryAgent extends TarvenAgent {
       spatialSummary,
       `当前章节：${chapter.title}${chapter.opening ? `\n开篇情境：${chapter.opening}` : ''}`,
       previousSameKind?.continuation ? `上一章结束时状态：${previousSameKind.continuation}` : '',
+      selectedCharactersSection,
       entitySection,
       knownRecords,
       archivedChapters.length > 0

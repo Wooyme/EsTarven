@@ -36,11 +36,12 @@ const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting']
 const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的章节对话整理为结构化归档草稿，并与玩家沟通微调，直至玩家在界面点击「确认归档」。
 
 整理流程与工具规范：
-1. 完整阅读原文：首先调用 \`read_chapter_source\`（从 \`offset: 1\` 开始；若返回的 \`next\` 不为空则继续按页读取，直至读完本章全部有效对话），获取总行数 \`lineCount\`、章节类型 \`kind\` 以及当前已有主体与档案目录。
-2. 登记概览与变更（调用 \`update_archive_overview\`）：
+1. 完整阅读原文：首先调用 \`read_chapter_source\`（从 \`offset: 1\` 开始；若返回的 \`next\` 不为空则继续按页读取，直至读完本章全部有效对话），获取总行数 \`lineCount\`、章节类型 \`kind\`、已有主体与完整人物目录，以及玩家的人物偏好（\`characterPreferences\`）。
+2. 登记概览、变更与下一章人物建议（调用 \`update_archive_overview\`）：
    - 主线章节（\`kind: "mainline"\`）若正文中出现了尚未登记的人物、店铺、家庭、组织、造物或自然事物等，可通过 \`newSubjects\` 平实登记简单记录（\`kind\` 仅限 \`individual\` / \`collective\` / \`mystic\` / \`construct\`；严禁向宏大叙事夸大，且不得修改玩家角色 \`protagonist\`）。
    - 主线章节若正文明确揭示某个已有简单记录其实就是某位已有完整人物，可在 \`transfers\` 中提交归并关系；若有已确立的设定细节更新，可在 \`changes\` 中提交。
-   - 若本章为单元剧（\`kind: "episode"\`），不得提交 \`newSubjects\`、\`transfers\` 或 \`changes\`。
+   - **主线章节下一章人物建议（\`nextCharacterIds\`）**：根据本章收尾剧情走向、在场关系以及玩家对角色的偏好（\`characterPreferences\` 中的偏好摘要与各角色出场反馈 \`continueSeeingRating\`），在 \`nextCharacterIds\` 中给出一组建议进入下一章的完整人物编号作为默认值（**注意：主体不算人物**，仅限 \`characters\` 列表中的已建档完整人物 \`char-...\`，不含简单主体 \`subj-...\` 与玩家主角 \`protagonist\`；若剧情上主角独行或当前尚无已建档完整人物，传空数组 \`[]\`）。
+   - 若本章为单元剧（\`kind: "episode"\`），不得提交 \`newSubjects\`、\`transfers\`、\`changes\` 或 \`nextCharacterIds\`。
    - 必填 \`continuation\`（接续状态），也可按需填写贴合本章实际内容的章节标题 \`title\`。
 3. 逐条登记极简事件（每次调用 \`record_archive_event\` 登记一条事件）：
    - 按时间顺序逐条调用 \`record_archive_event\`，系统会自动拼装持久化草稿并即时校验行号、主体归属与字数上限。
@@ -49,9 +50,9 @@ const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的�
    - **事件摘要极简索引原则（硬性校验）**：因为 \`lines\` 已经精确索引了原文位置，\`text\` 必须是**极简索引式事实摘要**——只用一句简短的话点明「谁(和谁)做了什么 / 发生了什么关键事实或状态变化」（通常 10～30 字，有效字数不得超过所引原文的 1/5，最低允许 ${MIN_EVENT_LOG_CHARS} 字）。
    - **严禁写入环境描写与冗余细节**：\`text\` 中严禁包含环境与氛围描写（光影、气味、声响、建筑陈设、天气景物等）、感官修饰、文学修辞、心理铺垫、细碎动作过程或逐句对话复述。
 4. 对话微调：
-   - 若玩家要求修改某条事件，调用 \`record_archive_event\` 并传入原 \`eventId\`（如 \`evt-2\`）直接覆盖更新；若要求删除某条事件，调用 \`remove_archive_event\`；若要求修改接续状态、标题或主体/设定变更，调用 \`update_archive_overview\`。
+   - 若玩家要求修改某条事件，调用 \`record_archive_event\` 并传入原 \`eventId\`（如 \`evt-2\`）直接覆盖更新；若要求删除某条事件，调用 \`remove_archive_event\`；若要求修改接续状态、标题、下一章建议人物或主体/设定变更，调用 \`update_archive_overview\`。
 5. 严禁长线规划：\`continuation\`（接续状态）只记录本章结束时在场人物的当下位置与即时处境，绝不编写下一章大纲、伏笔或未来剧情预测。
-6. 面向玩家的回复规范：完成整理或修改后，用自然清晰的语言向玩家展示本章标题、事件摘要、新增或更新记录与接续状态，等待玩家提出修改意见或点击「确认归档」。回复中请使用人物与场所的自然名称，严禁暴露内部文件名、哈希值、内部编号（如 \`subj-...\`、\`char-...\`）或工具参数名。`;
+6. 面向玩家的回复规范：完成整理或修改后，用自然清晰的语言向玩家展示本章标题、事件摘要、新增或更新记录、接续状态以及建议进入下一章的人物名单，等待玩家提出修改意见或点击「确认归档」。回复中请使用人物与场所的自然名称，严禁暴露内部文件名、哈希值、内部编号（如 \`subj-...\`、\`char-...\`）或工具参数名。`;
 
 const NEW_SUBJECT_ITEM_SCHEMA = {
   type: 'object' as const,
@@ -315,6 +316,27 @@ export class ArchiveAgent extends TarvenAgent {
           text,
         }));
         const currentDraft = host.workspace.readArchiveDraftState(gameId, chapter.id);
+        const fullCharacters = host.workspace
+          .listCharacters(gameId)
+          .filter((c) => c.id !== 'protagonist')
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            gender: c.gender,
+            affiliations: c.affiliations,
+          }));
+        const charSummary = host.workspace.readObserverDocs(gameId, 'character').summaryMd.trim();
+        const charFeedbacks = host.workspace
+          .listObservationEvents(gameId)
+          .filter((e) => e.kind === 'Feedback' && e.target?.type === 'character')
+          .map((e) => ({
+            characterId: e.target!.id,
+            polarity: e.payload.polarity,
+            ...(e.payload.continueSeeingRating
+              ? { continueSeeingRating: e.payload.continueSeeingRating }
+              : {}),
+            ...(e.payload.freeText ? { freeText: e.payload.freeText } : {}),
+          }));
         return JSON.stringify({
           chapterId: chapter.id,
           kind: chapter.kind,
@@ -322,6 +344,11 @@ export class ArchiveAgent extends TarvenAgent {
           sourceId: source.id,
           lineCount: source.lineCount,
           subjects: host.workspace.listSubjects(gameId),
+          characters: fullCharacters,
+          characterPreferences: {
+            summary: charSummary,
+            feedbacks: charFeedbacks,
+          },
           cards: host.workspace.listEntityCards(gameId).map((c) => ({
             id: c.id,
             type: c.type,
@@ -341,6 +368,9 @@ export class ArchiveAgent extends TarvenAgent {
                 newSubjects: currentDraft.subjects,
                 transfers: currentDraft.eventTransfers,
                 changesCount: currentDraft.changes.length,
+                ...(currentDraft.nextCharacterIds !== undefined
+                  ? { nextCharacterIds: currentDraft.nextCharacterIds }
+                  : {}),
               }
             : null,
           lines,
@@ -355,7 +385,7 @@ export class ArchiveAgent extends TarvenAgent {
     return defineTool({
       name: 'update_archive_overview',
       description:
-        '设置或更新章节归档草稿的概览信息（接续状态 continuation、可选章节标题 title，以及主线章节可选的新增/更新简单主体 newSubjects、主体归并 transfers、设定变更 changes），由系统自动生成规范的草稿文件。未传入的可选字段保持原草稿内容不变。',
+        '设置或更新章节归档草稿的概览信息（接续状态 continuation、可选章节标题 title，以及主线章节可选的下一章登场人物建议 nextCharacterIds、新增/更新简单主体 newSubjects、主体归并 transfers、设定变更 changes），由系统自动生成规范的草稿文件。未传入的可选字段保持原草稿内容不变。',
       isConcurrencySafe: () => false,
       parameters: {
         title: {
@@ -365,6 +395,12 @@ export class ArchiveAgent extends TarvenAgent {
         continuation: {
           type: 'string',
           description: '接续状态：简短记录本章结束时在场人物的当下位置与即时处境（严禁编写下一章大纲或伏笔）',
+        },
+        nextCharacterIds: {
+          type: 'array',
+          description:
+            '主线章节建议进入下一章的已建档人物编号列表（仅限完整人物 char-...，主体不算人物且不含主角 protagonist；请结合本章收尾剧情走向与玩家对各人物的出场偏好给出默认值，若主角独行或尚无完整人物可传 []；单元剧禁止使用）',
+          items: { type: 'string' },
         },
         newSubjects: {
           type: 'array',
@@ -444,11 +480,14 @@ export class ArchiveAgent extends TarvenAgent {
           if (
             args.title === undefined &&
             args.continuation === undefined &&
+            args.nextCharacterIds === undefined &&
             args.newSubjects === undefined &&
             args.transfers === undefined &&
             args.changes === undefined
           ) {
-            throw new Error('请至少提供 title、continuation、newSubjects、transfers 或 changes 中的一项');
+            throw new Error(
+              '请至少提供 title、continuation、nextCharacterIds、newSubjects、transfers 或 changes 中的一项',
+            );
           }
 
           const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
@@ -457,9 +496,10 @@ export class ArchiveAgent extends TarvenAgent {
             chapter.kind === 'episode' &&
             ((args.newSubjects && args.newSubjects.length > 0) ||
               (args.transfers && args.transfers.length > 0) ||
-              (args.changes && args.changes.length > 0))
+              (args.changes && args.changes.length > 0) ||
+              (args.nextCharacterIds && args.nextCharacterIds.length > 0))
           ) {
-            throw new Error('单元剧不能新增或修改主体、转移事迹或发布设定变更');
+            throw new Error('单元剧不能新增或修改主体、转移事迹、发布设定变更或设置下一章人物建议');
           }
 
           if (args.title !== undefined) {
@@ -616,6 +656,28 @@ export class ArchiveAgent extends TarvenAgent {
             draft.changes = nextChanges;
           }
 
+          if (args.nextCharacterIds !== undefined) {
+            const fullChars = host.workspace
+              .listCharacters(gameId)
+              .filter((c) => c.id !== 'protagonist');
+            const nextIds = [
+              ...new Set(
+                args.nextCharacterIds.map((id: string) => String(id ?? '').trim()).filter(Boolean),
+              ),
+            ];
+            for (const cid of nextIds) {
+              if (cid === 'protagonist' || !host.workspace.hasCharacter(gameId, cid)) {
+                const charHint = fullChars.length
+                  ? fullChars.map((c) => `${c.id}（${c.name}）`).join(', ')
+                  : '（当前无已有完整人物，请传 []）';
+                throw new Error(
+                  `下一章建议人物必须是已建档的完整人物（主体不算人物，且不含主角 protagonist；收到 "${cid}"）。可选完整人物：${charHint}`,
+                );
+              }
+            }
+            draft.nextCharacterIds = nextIds;
+          }
+
           const warnings: string[] = [];
           for (const evt of draft.events) {
             const missing = [...evt.ownerIds, ...(evt.participantIds ?? [])].filter(
@@ -637,6 +699,7 @@ export class ArchiveAgent extends TarvenAgent {
             newSubjects: draft.subjects.map((s) => ({ id: s.id, name: s.name, kind: s.kind })),
             transfers: draft.eventTransfers,
             changesCount: draft.changes.length,
+            ...(draft.nextCharacterIds !== undefined ? { nextCharacterIds: draft.nextCharacterIds } : {}),
             eventCount: draft.events.length,
             ...(warnings.length > 0 ? { warnings } : {}),
           });
@@ -1029,7 +1092,9 @@ export class ArchiveAgent extends TarvenAgent {
       });
 
       const initialPrompt =
-        '请完整阅读本章有效对话原文，逐条登记极简索引式的章节事件记录（已通过行号关联原文，事件摘要只需一句话概括核心事实或状态变化，严禁包含环境与氛围描写，字数不超过所引原文的 1/5）并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
+        latest.kind === 'mainline'
+          ? '请完整阅读本章有效对话原文，逐条登记极简索引式的章节事件记录（已通过行号关联原文，事件摘要只需一句话概括核心事实或状态变化，严禁包含环境与氛围描写，字数不超过所引原文的 1/5），并在 update_archive_overview 中填写本章收尾时的接续状态以及根据本章剧情与玩家对角色的偏好给出的下一章登场人物建议（nextCharacterIds，仅限已建档完整人物，主体不算人物）。整理完成后向玩家清晰展示摘要与下一章建议人物，等待玩家确认归档或提出调整意见。'
+          : '请完整阅读本章有效对话原文，逐条登记极简索引式的章节事件记录（已通过行号关联原文，事件摘要只需一句话概括核心事实或状态变化，严禁包含环境与氛围描写，字数不超过所引原文的 1/5）并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
 
       try {
         if (parentAgent && ctx.subagents?.startActivation) {

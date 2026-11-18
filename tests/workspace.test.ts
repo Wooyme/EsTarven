@@ -499,3 +499,143 @@ test(
     assert.equal(ws.readChapterFlow('g-flow', ch1.id)?.status, 'completed');
   }),
 );
+
+test(
+  'Mainline chapter characterIds & Archive nextCharacterIds enforce full-character boundary (excluding simple subjects and protagonist)',
+  withTempWorkspace((ws) => {
+    ws.createGame({ gameId: 'g-next-char', title: '旅伴测试' });
+    ws.writeWorldMd('g-next-char', '# 旅伴测试\n\n雾港纪事。');
+    ws.updatePlayerCharacter('g-next-char', {
+      revision: 1,
+      name: '林深',
+      description: '旅人。',
+    });
+    fs.writeFileSync(path.join(ws.worldDir('g-next-char'), 'OPENING.md'), '# 开篇情境\n\n抵达码头。\n');
+    const { chapter: ch1 } = ws.confirmCoCreation('g-next-char');
+
+    // Register a simple subject (`subj-baker`) and a full character (`char-arthur`)
+    ws.upsertSubject('g-next-char', {
+      id: 'subj-baker',
+      name: '面包房婶婶',
+      kind: 'individual',
+      knownFacts: '街角卖热面包的婶婶。',
+    });
+    ws.writeCharacterProposal('g-next-char', 'rev-arthur', {
+      name: '阿瑟',
+      gender: '男',
+      identity: '年轻修表匠',
+      appearance: '戴铜框眼镜',
+      personality: '温和细心',
+      affiliations: [],
+      content: '',
+      candidateKeywords: [],
+      explorationKeywords: [],
+      rationale: '',
+    });
+    const charArthur = ws.promoteCharacterProposal('g-next-char', 'rev-arthur', {
+      charId: 'char-arthur',
+    });
+
+    const snap = ws.snapshotChapterTranscript('g-next-char', ch1.id, [
+      { role: 'user', text: '和阿瑟在码头道别，约好明日同行。' },
+      { role: 'assistant', text: '阿瑟点头收拾工具箱，面包房婶婶远远挥手。' },
+    ]);
+    ws.updateChapter('g-next-char', ch1.id, (c) => {
+      c.sourceId = snap.id;
+      c.summarySessionId = 'sess-sum-1';
+    });
+
+    // Archive draft rejects simple subject (`subj-baker`) or `protagonist` in `nextCharacterIds`
+    ws.writeArchiveDraft('g-next-char', ch1.id, {
+      sourceId: snap.id,
+      continuation: '林深与阿瑟在码头约定次日清晨同行。',
+      events: [
+        {
+          id: 'evt-1',
+          chapterId: ch1.id,
+          text: '林深与阿瑟约定明日同行。',
+          ownerIds: ['protagonist', charArthur.id],
+          sourceRanges: [{ startLine: 1, endLine: 4 }],
+        },
+      ],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+      nextCharacterIds: ['subj-baker'],
+    });
+    assert.throws(
+      () => ws.parseArchiveDraft('g-next-char', ch1.id),
+      /必须是已建档的完整人物（主体不算人物/,
+    );
+
+    ws.writeArchiveDraft('g-next-char', ch1.id, {
+      sourceId: snap.id,
+      continuation: '林深与阿瑟在码头约定次日清晨同行。',
+      events: [
+        {
+          id: 'evt-1',
+          chapterId: ch1.id,
+          text: '林深与阿瑟约定明日同行。',
+          ownerIds: ['protagonist', charArthur.id],
+          sourceRanges: [{ startLine: 1, endLine: 4 }],
+        },
+      ],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+      nextCharacterIds: ['protagonist'],
+    });
+    assert.throws(
+      () => ws.parseArchiveDraft('g-next-char', ch1.id),
+      /不含主角 protagonist/,
+    );
+
+    // Valid full character ID (`char-arthur`) parses and publishes to CHAPTER.md
+    ws.writeArchiveDraft('g-next-char', ch1.id, {
+      sourceId: snap.id,
+      continuation: '林深与阿瑟在码头约定次日清晨同行。',
+      events: [
+        {
+          id: 'evt-1',
+          chapterId: ch1.id,
+          text: '林深与阿瑟约定明日同行。',
+          ownerIds: ['protagonist', charArthur.id],
+          sourceRanges: [{ startLine: 1, endLine: 4 }],
+        },
+      ],
+      subjects: [],
+      eventTransfers: [],
+      changes: [],
+      nextCharacterIds: [charArthur.id],
+    });
+    const archivedCh1 = ws.publishChapterArchive('g-next-char', ch1.id);
+    assert.deepEqual(archivedCh1.nextCharacterIds, ['char-arthur']);
+    assert.deepEqual(ws.readChapter('g-next-char', ch1.id).nextCharacterIds, ['char-arthur']);
+
+    // `createChapter` for mainline rejects simple subject and protagonist, but accepts valid full characters or `[]`
+    assert.throws(
+      () =>
+        ws.createChapter('g-next-char', {
+          kind: 'mainline',
+          characterIds: ['subj-baker'],
+        }),
+      /主体不算人物/,
+    );
+    assert.throws(
+      () =>
+        ws.createChapter('g-next-char', {
+          kind: 'mainline',
+          characterIds: ['protagonist'],
+        }),
+      /主体不算人物/,
+    );
+
+    const ch2 = ws.createChapter('g-next-char', {
+      kind: 'mainline',
+      characterIds: [charArthur.id],
+      opening: '次日清晨码头出发',
+    });
+    assert.deepEqual(ch2.characterIds, ['char-arthur']);
+    assert.deepEqual(ws.readChapter('g-next-char', ch2.id).characterIds, ['char-arthur']);
+  }),
+);

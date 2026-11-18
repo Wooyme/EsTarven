@@ -167,7 +167,7 @@ function mountTarvenUi(uiCtx: any): void {
             failureLabel: '未能开启主线章节，请重试。',
             run: () => {
               void controller
-                .launchOrEnterNextMainlineChapter(gameId, workspaceId)
+                .requestNextMainlineChapter(gameId, workspaceId)
                 .catch((err) => {
                   controller.setToastError(err instanceof Error ? err.message : '开启主线章节失败');
                 });
@@ -178,7 +178,7 @@ function mountTarvenUi(uiCtx: any): void {
             label: '开启新单元剧',
             failureLabel: '未能开启单元剧，请重试。',
             run: () => {
-              controller.openChapterSetup(gameId, workspaceId);
+              controller.openChapterSetup(gameId, workspaceId, 'episode');
             },
           },
         ];
