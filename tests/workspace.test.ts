@@ -382,6 +382,26 @@ test(
 );
 
 test(
+  'Opening setup inheritance uses fresh defaults for missing legacy files and validates the source first',
+  withTempWorkspace((ws) => {
+    assert.throws(
+      () => ws.createGame({ gameId: 'new-game', inheritSetupFromGameId: 'missing-game' }),
+      /继承来源篇章不存在/,
+    );
+    assert.equal(fs.existsSync(ws.gameDir('new-game')), false);
+
+    ws.createGame({ gameId: 'old-game', title: '旧篇章' });
+    const inheritedWorld = '# 港口旧事\n\n行会负责管理港口。\n';
+    ws.writeWorldMd('old-game', inheritedWorld);
+    fs.unlinkSync(path.join(ws.worldDir('old-game'), 'DIRECTION.md'));
+    const game = ws.createGame({ gameId: 'new-game', inheritSetupFromGameId: 'old-game' });
+    assert.equal(ws.readDirectionMd(game.gameId), '# 本篇故事基调\n');
+    assert.equal(ws.readWorldMd(game.gameId), inheritedWorld);
+    assert.equal(game.readyToStart, false);
+  }),
+);
+
+test(
   'Chapter-isolated FLOW.md and FLOW_SUMMARY.md support dynamic maxTurns, single-node advancement, timer timeout, and wish replacement',
   withTempWorkspace((ws) => {
     ws.createGame({ gameId: 'g-flow', title: '雾港钟楼' });

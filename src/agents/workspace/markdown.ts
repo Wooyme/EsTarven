@@ -91,14 +91,14 @@ export function assertConciseEventLogText(
 }
 
 /**
- * Atomic UTF-8 LF file write via sibling temporary file + rename.
+ * Atomic write via sibling temporary file + rename. Normalize text and preserve raw bytes.
  */
-export function writeFileAtomic(filePath: string, content: string): void {
+export function writeFileAtomic(filePath: string, content: string | Buffer): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const normalized = content.replace(/\r\n/g, '\n').replace(/\n*$/, '\n');
+  const data = typeof content === 'string' ? content.replace(/\r\n/g, '\n').replace(/\n*$/, '\n') : content;
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.${crypto.randomUUID()}.tmp`);
-  fs.writeFileSync(tmpPath, normalized, 'utf-8');
+  fs.writeFileSync(tmpPath, data, 'utf-8');
   fs.renameSync(tmpPath, filePath);
 }
 

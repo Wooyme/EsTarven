@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, IconSparkleRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, Checkbox, IconSparkleRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
 import { type TarvenUiController, useTarvenStore } from './store.ts';
 
 export function TarvenNewStorySidebarIcon() {
@@ -20,17 +20,21 @@ function formatShortDate(iso: string): string {
  * Mounted in `main` (`tarven-new-story`) when the user clicks `开启新篇` in the left sidebar.
  * Per `AGENTS.md` #2:
  * - No existing games -> immediately creates co-creation session with ZERO Modal.
- * - Existing games -> shows simple selection Modal to choose whether to inherit reading preferences.
+ * - Existing games -> shows a Modal for choosing the source and what to inherit.
  */
 export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) {
   const modalState = useTarvenStore(controller, (s) => s.newStoryModal);
-  const [inheritFromGameId, setInheritFromGameId] = useState<string>('');
+  const [sourceGameId, setSourceGameId] = useState('');
+  const [inheritPreferences, setInheritPreferences] = useState(true);
+  const [inheritSetup, setInheritSetup] = useState(false);
   const triggeredRef = useRef(false);
 
   useEffect(() => {
     if (triggeredRef.current) return;
     triggeredRef.current = true;
-    setInheritFromGameId('');
+    setSourceGameId('');
+    setInheritPreferences(true);
+    setInheritSetup(false);
     void controller.triggerNewStoryFromSidebar();
     return () => {
       triggeredRef.current = false;
@@ -40,7 +44,7 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
   return (
     <div className="tv-peer-tab-view" data-testid="tarven-new-story-panel">
       <div className="tv-detail-pane">
-        {modalState.busy && !modalState.open ? '正在准备新篇章…' : '选择是否继承阅读偏好以开启新篇。'}
+        {modalState.busy && !modalState.open ? '正在准备新篇章…' : '选择新篇的继承内容。'}
       </div>
 
       <Modal
@@ -48,7 +52,7 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
         onClose={() => controller.closeNewStoryModal()}
         title="开启新篇"
         closeLabel="关闭"
-        description="可选择继承既有篇章积累的阅读偏好总结，或完全从零开始。"
+        description="开篇设定包括世界、主角、开篇情境和本篇基调。带入新篇后可在共创中调整。"
         footer={
           <div className="tv-chip-row" style={{ justifyContent: 'flex-end' }}>
             <Button
@@ -63,9 +67,12 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
               variant="primary"
               size="sm"
               disabled={modalState.busy}
-              onClick={() =>
-                void controller.launchNewCoCreationStory(inheritFromGameId || undefined)
-              }
+              onClick={() => {
+                void controller.launchNewCoCreationStory({
+                  ...(sourceGameId && inheritPreferences ? { inheritFromGameId: sourceGameId } : {}),
+                  ...(sourceGameId && inheritSetup ? { inheritSetupFromGameId: sourceGameId } : {}),
+                }).catch(() => {});
+              }}
             >
               {modalState.busy ? '开启中…' : '开启新篇'}
             </Button>
@@ -73,20 +80,39 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <label style={{ fontSize: 12 }}>阅读偏好继承来源</label>
-          <select
-            className="tv-select"
-            data-testid="tarven-inherit-select"
-            value={inheritFromGameId}
-            onChange={(e) => setInheritFromGameId(e.target.value)}
-          >
-            <option value="">不继承（全新阅读偏好）</option>
-            {modalState.games.map((g) => (
-              <option key={g.gameId} value={g.gameId}>
-                {g.title} · {formatShortDate(g.createdAt)}
-              </option>
-            ))}
-          </select>
+          <label style={{ display: 'grid', gap: 6, fontSize: 12 }}>
+            继承来源
+            <select
+              className="tv-select"
+              data-testid="tarven-inherit-select"
+              disabled={modalState.busy}
+              value={sourceGameId}
+              onChange={(e) => setSourceGameId(e.target.value)}
+            >
+              <option value="">不继承</option>
+              {modalState.games.map((g) => (
+                <option key={g.gameId} value={g.gameId}>
+                  {g.title} · {formatShortDate(g.createdAt)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {sourceGameId && (
+            <>
+              <Checkbox
+                label="继承阅读偏好"
+                checked={inheritPreferences}
+                onChange={setInheritPreferences}
+                disabled={modalState.busy}
+              />
+              <Checkbox
+                label="继承开篇设定"
+                checked={inheritSetup}
+                onChange={setInheritSetup}
+                disabled={modalState.busy}
+              />
+            </>
+          )}
           {modalState.error && <div className="tv-dock-banner-error">{modalState.error}</div>}
         </div>
       </Modal>

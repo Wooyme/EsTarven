@@ -379,6 +379,7 @@ export interface TarvenRpcMap {
     input: {
       gameId?: string;
       inheritFromGameId?: string;
+      inheritSetupFromGameId?: string;
       dshSessionId?: string;
     };
     output: { game: GameInfo };

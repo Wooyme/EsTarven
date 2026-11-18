@@ -303,6 +303,7 @@ function createMockHarness(rootDir: string) {
       workspaceDirectory: rootDir,
       personaCapsDirectory: path.join(rootDir, 'caps'),
       models: { get: () => ({}) },
+      storyPreset: { get: () => 'SFW·说书人' as const },
     },
     workspace,
     observers,
@@ -365,7 +366,8 @@ test('CoCreationAgent uses world/ cwd with built-in file tools and exposes ONLY 
     assert.match(prompt, /WORLD\.md/);
     assert.match(prompt, /PROTAGONIST\.md/);
     assert.match(prompt, /不做长线规划与伏笔/);
-    assert.match(prompt, /通过自然、轻松的对话/);
+    assert.match(prompt, /正式故事还没开始/);
+    assert.match(prompt, /陪玩家把这一篇的基础设定聊清楚/);
     assert.match(prompt, /注明相关事物、信息或事件由谁持有、提供或推动/);
     assert.ok(prompt.includes(SUBJECT_KINDS.join('/')));
     assert.doesNotMatch(prompt, /引导语气|<live_voice>|温柔年上姐姐|QQ/);

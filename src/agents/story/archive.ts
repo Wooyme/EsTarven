@@ -29,11 +29,12 @@ import {
 } from '../workspace.ts';
 import { assertSafeIdentifier } from '../../validators/identifier-safety.ts';
 import { extractCleanFlowSummaryBody } from '../observers/flow.ts';
+import { readStoryPreset, renderStoryPreset } from './presets.ts';
 import { extractChapterTranscript } from './story.ts';
 
 const SETTING_CHANGE_TYPES = ['world', 'character', 'location', 'world_setting'] as const;
 
-const ARCHIVE_SYSTEM_PROMPT = `你是章节整理助手，负责将已发生的章节对话整理为结构化归档草稿，并与玩家沟通微调，直至玩家在界面点击「确认归档」。
+const ARCHIVE_SYSTEM_PROMPT = `你的职责是整理章节，把已经发生的章节对话整理成结构化归档草稿，并与玩家沟通微调，直至玩家在界面点击「确认归档」。
 
 整理流程与工具规范：
 1. 完整阅读原文：首先调用 \`read_chapter_source\`（从 \`offset: 1\` 开始；若返回的 \`next\` 不为空则继续按页读取，直至读完本章全部有效对话），获取总行数 \`lineCount\`、章节类型 \`kind\`、已有主体与完整人物目录，以及玩家的人物偏好（\`characterPreferences\`）。
@@ -142,7 +143,8 @@ export class ArchiveAgent extends TarvenAgent {
   }
 
   buildSystemPrompt(): string {
-    return ARCHIVE_SYSTEM_PROMPT;
+    const preset = readStoryPreset(this.runtime().config);
+    return `${renderStoryPreset(preset, 'archive')}\n\n${ARCHIVE_SYSTEM_PROMPT}`;
   }
 
   override extraTools(_ctx: Context): ToolDefinition[] {

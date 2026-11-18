@@ -19,7 +19,7 @@ const DOMAIN_TITLES: Record<ObserverDomain, string> = {
 
 export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesViewProps) {
   const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
-  const [subTab, setSubTab] = useState<'direction' | 'longterm'>('direction');
+  const [selectedSubTab, setSelectedSubTab] = useState<'direction' | 'longterm'>();
   const [directionInput, setDirectionInput] = useState('');
   const [longTermDomain, setLongTermDomain] = useState<ObserverDomain>('plot');
   const [longTermInput, setLongTermInput] = useState('');
@@ -51,8 +51,12 @@ export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesV
       }
     }
     if (blocks.length > 0) return blocks.join('\n\n');
-    return dashboard?.profileMd ?? '';
+    return cleanNarrativeMarkdown(dashboard?.profileMd)
+      .replace(/^#\s+阅读偏好画像[ \t]*(?:\n|$)/, '')
+      .trim();
   })();
+  const subTab = selectedSubTab ??
+    (game.coCreationSessionId === sessionId && combinedLongTermMarkdown ? 'longterm' : 'direction');
 
   return (
     <div className="tv-peer-tab-view" data-testid="tarven-preferences-view">
@@ -63,7 +67,7 @@ export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesV
           className="tv-subtab-btn"
           aria-selected={subTab === 'direction'}
           onClick={() => {
-            setSubTab('direction');
+            setSelectedSubTab('direction');
             setNotice(null);
           }}
         >
@@ -75,7 +79,7 @@ export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesV
           className="tv-subtab-btn"
           aria-selected={subTab === 'longterm'}
           onClick={() => {
-            setSubTab('longterm');
+            setSelectedSubTab('longterm');
             setNotice(null);
           }}
         >

@@ -118,6 +118,7 @@ import {
   upsertWorldSetting,
   writeDirectionMd,
   writeWorldMd,
+  type CreateGameOptions,
 } from './world.ts';
 
 export * from './types.ts';
@@ -130,15 +131,7 @@ export * from './markdown.ts';
 export class GameWorkspace extends WorkspacePaths {
   // ── Game Lifecycle & Co-Creation ─────────────────────────────────────────────
 
-  createGame(
-    options: {
-      gameId?: string;
-      title?: string;
-      workspaceId?: string;
-      coCreationSessionId?: string;
-      inheritFromGameId?: string;
-    } = {},
-  ): GameInfo {
+  createGame(options: CreateGameOptions = {}): GameInfo {
     return createGame(this, options);
   }
 

@@ -444,14 +444,15 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   async gamesCoCreateStart(
     input: TarvenRpcMap['gamesCoCreateStart']['input'] = {},
   ): Promise<{ game: GameInfo }> {
-    const createFn = () =>
-      this.workspace.createGame({
-        ...(input.gameId ? { gameId: input.gameId } : {}),
-        ...(input.inheritFromGameId ? { inheritFromGameId: input.inheritFromGameId } : {}),
-      });
+    const { gameId, inheritFromGameId, inheritSetupFromGameId } = input;
+    const createFn = () => this.workspace.createGame({
+      gameId: gameId || undefined,
+      inheritFromGameId,
+      inheritSetupFromGameId,
+    });
 
-    let game = input.inheritFromGameId
-      ? await this.observers.withStablePlayer(input.inheritFromGameId, createFn)
+    let game = inheritFromGameId
+      ? await this.observers.withStablePlayer(inheritFromGameId, createFn)
       : createFn();
 
     const ctx = this.ctx as any;

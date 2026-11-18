@@ -18,6 +18,7 @@ import {
   type ModelRoutes,
   type TarvenRpcMap,
 } from '../ui/remote.ts';
+import { STORY_PRESET_IDS, type StoryPresetId } from './story/presets.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
 
 export interface TarvenPluginConfig {
@@ -25,6 +26,7 @@ export interface TarvenPluginConfig {
   observerTimeoutMs: number;
   workspaceDirectory: string;
   personaCapsDirectory: string;
+  storyPreset: { get(): StoryPresetId };
   models: { get(): ModelRoutes };
 }
 
@@ -33,6 +35,16 @@ export const Config = z.object({
   observerTimeoutMs: z.number().min(1).default(600000).description('Observer 超时毫秒数'),
   workspaceDirectory: z.string().required(),
   personaCapsDirectory: z.string().required(),
+  storyPreset: z
+    .union([
+      z.const(STORY_PRESET_IDS[0]),
+      z.const(STORY_PRESET_IDS[1]),
+      z.const(STORY_PRESET_IDS[2]),
+      z.const(STORY_PRESET_IDS[3]),
+    ])
+    .default(STORY_PRESET_IDS[0])
+    .description('叙述预设。全年龄：说书人、搭子。成人向：夜谈、放肆。保存后从下一轮对话生效。')
+    .volatile(),
   models: z
     .object(
       Object.fromEntries(

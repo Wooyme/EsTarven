@@ -28,21 +28,44 @@ import { assertSafeId, type WorkspacePaths } from './paths.ts';
 
 // ── Game Lifecycle & Co-Creation ─────────────────────────────────────────────
 
-export function createGame(
-  paths: WorkspacePaths,
-  options: {
-    gameId?: string;
-    title?: string;
-    workspaceId?: string;
-    coCreationSessionId?: string;
-    inheritFromGameId?: string;
-  } = {},
-): GameInfo {
+export interface CreateGameOptions {
+  gameId?: string;
+  title?: string;
+  workspaceId?: string;
+  coCreationSessionId?: string;
+  inheritFromGameId?: string;
+  inheritSetupFromGameId?: string;
+}
+
+export function createGame(paths: WorkspacePaths, options: CreateGameOptions = {}): GameInfo {
   const gameId = assertSafeId(options.gameId ?? `game-${crypto.randomUUID().slice(0, 8)}`, '游戏 ID');
   const dir = paths.gameDir(gameId);
   if (fs.existsSync(path.join(dir, 'GAME.md'))) {
     throw new Error(`篇章已存在：${gameId}`);
   }
+
+  const { inheritFromGameId, inheritSetupFromGameId } = options;
+  for (const sourceGameId of [inheritFromGameId, inheritSetupFromGameId]) {
+    if (sourceGameId && !hasGame(paths, sourceGameId)) {
+      throw new Error(`继承来源篇章不存在：${sourceGameId}`);
+    }
+  }
+
+  const title = options.title?.trim() || '未命名篇章';
+  const sourceWorldDir = inheritSetupFromGameId ? paths.worldDir(inheritSetupFromGameId) : undefined;
+  const setupFiles = Object.entries({
+    'WORLD.md': `# ${title}\n`,
+    'PROTAGONIST.md': serializeMarkdownDocument({
+      frontmatter: { revision: 1, name: '' },
+      title: '待确认主角',
+    }),
+    'DIRECTION.md': '# 本篇故事基调\n',
+    'OPENING.md': '# 开篇情境\n',
+  }).map(([filename, initialContent]) => {
+    const sourceFile = sourceWorldDir && path.join(sourceWorldDir, filename);
+    const content = sourceFile && fs.existsSync(sourceFile) ? fs.readFileSync(sourceFile) : initialContent;
+    return { filename, content };
+  });
 
   for (const sub of [
     paths.worldDir(gameId),
@@ -56,13 +79,16 @@ export function createGame(
     fs.mkdirSync(sub, { recursive: true });
   }
 
+  for (const { filename, content } of setupFiles) {
+    writeFileAtomic(path.join(paths.worldDir(gameId), filename), content);
+  }
+
   ensureObserverDirectories(paths, gameId);
-  if (options.inheritFromGameId) {
-    inheritPlayerPreferences(paths, (id) => hasGame(paths, id), options.inheritFromGameId, gameId);
+  if (inheritFromGameId) {
+    inheritPlayerPreferences(paths, (id) => hasGame(paths, id), inheritFromGameId, gameId);
   }
 
   const createdAt = new Date().toISOString();
-  const title = options.title?.trim() || '未命名篇章';
   writeFileAtomic(
     path.join(dir, 'GAME.md'),
     serializeMarkdownDocument({
@@ -77,17 +103,6 @@ export function createGame(
       title,
     }),
   );
-
-  writeFileAtomic(path.join(paths.worldDir(gameId), 'WORLD.md'), `# ${title}\n`);
-  writeFileAtomic(
-    path.join(paths.worldDir(gameId), 'PROTAGONIST.md'),
-    serializeMarkdownDocument({
-      frontmatter: { revision: 1, name: '' },
-      title: '待确认主角',
-    }),
-  );
-  writeFileAtomic(path.join(paths.worldDir(gameId), 'DIRECTION.md'), '# 本篇故事基调\n');
-  writeFileAtomic(path.join(paths.worldDir(gameId), 'OPENING.md'), '# 开篇情境\n');
 
   return getGame(paths, gameId);
 }

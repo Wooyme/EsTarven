@@ -210,6 +210,7 @@ function createMockHostEnvironment(options: {
     models: {
       get: () => options.models ?? {},
     },
+    storyPreset: { get: () => 'SFW·说书人' as const },
   };
 
   return {
@@ -836,6 +837,96 @@ test('Host plugin entry, polymorphic 10-role registry, preset bridge, model rout
 
     await (env.ctx as any).disposeEffects();
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('A new co-creation session can inherit preferences and opening setup independently', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-inherited-preferences-'));
+  const env = createMockHostEnvironment({
+    workspaceDir: path.join(root, 'ws'),
+    personaCapsDir: path.join(root, 'caps'),
+  });
+  const service = new TarvenService(env.ctx, {
+    ...env.config,
+    storyPreset: { get: () => 'SFW·AI助手' },
+  });
+
+  try {
+    service.installHostHooks();
+    const source = service.workspace.createGame({ gameId: 'source', coCreationSessionId: 'sess-source' });
+    const preference = '玩家行动后，用简短的白描承接。';
+    const setupFiles = {
+      'WORLD.md': '# 雾港旧篇\r\n\r\n守港行会管理渡口。',
+      'PROTAGONIST.md': '---\nrevision: 3\nname: 乔伊\n---\n\n# 乔伊\n\n守港行会的信使。\n',
+      'OPENING.md': '# 开篇情境\n\n乔伊在渡口接过一封信。\n',
+      'DIRECTION.md': '# 本篇故事基调\n\n- 克制地写海港日常。\n',
+    };
+    for (const [filename, content] of Object.entries(setupFiles)) {
+      fs.writeFileSync(path.join(service.workspace.worldDir(source.gameId), filename), content);
+    }
+    const { chapter: sourceChapter } = await service.gamesConfirmCoCreation({ gameId: source.gameId });
+    service.workspace.recordFeedback({
+      gameId: source.gameId,
+      uiEntry: 'message_writing',
+      target: { type: 'story_message', id: 'msg-source' },
+      domain: 'writing',
+      polarity: 'like',
+    });
+    writeFileAtomic(
+      path.join(service.workspace.observerDir(source.gameId, 'writing'), 'SUMMARY.md'),
+      `# 当前偏好摘要\n\n- ${preference}\n`,
+    );
+    service.workspace.rebuildProfileMd(source.gameId);
+
+    for (const { inheritPreferences, inheritSetup } of [
+      { inheritPreferences: true, inheritSetup: false },
+      { inheritPreferences: false, inheritSetup: false },
+      { inheritPreferences: false, inheritSetup: true },
+      { inheritPreferences: true, inheritSetup: true },
+    ]) {
+      const { game } = await service.gamesCoCreateStart({
+        inheritFromGameId: inheritPreferences ? source.gameId : undefined,
+        inheritSetupFromGameId: inheritSetup ? source.gameId : undefined,
+      });
+      assert.equal(game.phase, 'co_creation');
+      assert.equal(game.coCreationConfirmed, false);
+      assert.equal(game.coCreationSessionId, undefined);
+      assert.equal(game.readyToStart, inheritSetup);
+      assert.deepEqual(service.workspace.listChapters(game.gameId), []);
+      assert.deepEqual(service.workspace.listSubjects(game.gameId), []);
+      assert.deepEqual(service.workspace.listObservationEvents(game.gameId), []);
+      for (const [filename, content] of Object.entries(setupFiles)) {
+        const actual = fs.readFileSync(path.join(service.workspace.worldDir(game.gameId), filename), 'utf-8');
+        assert.equal(actual === content, inheritSetup, filename);
+      }
+
+      const coSession = env.registerMockAgent(`sess-${game.gameId}`);
+      env.emitter.emit('agent/created', { agent: coSession });
+      await service.bind({ dshSessionId: coSession.id, gameId: game.gameId });
+
+      const prompt = coSession.sections.get('tarven-persona')!();
+      const context = coSession.contexts.get('tarven-context')!();
+      assert.match(prompt, /首条回复简短说明会沿用既往阅读偏好/);
+      assert.equal(context.includes('既往阅读偏好'), inheritPreferences);
+      assert.equal(context.includes(preference), inheritPreferences);
+      assert.equal(context.includes('守港行会管理渡口。'), inheritSetup);
+      assert.equal(context.includes('玩家姓名：乔伊'), inheritSetup);
+      assert.equal(context.includes('乔伊在渡口接过一封信。'), inheritSetup);
+      assert.equal(context.includes('克制地写海港日常。'), inheritSetup);
+
+      const dashboard = await service.state({ dshSessionId: coSession.id });
+      assert.equal(dashboard.summaries.writing.includes(preference), inheritPreferences);
+      assert.equal(dashboard.worldFiles.directionMd, inheritSetup ? setupFiles['DIRECTION.md'] : '# 本篇故事基调\n');
+
+      if (inheritSetup) {
+        const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+        assert.notEqual(chapter.id, sourceChapter.id);
+        assert.equal(chapter.opening, '乔伊在渡口接过一封信。');
+      }
+    }
+  } finally {
+    await service.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -42,6 +42,7 @@ function createTestHarness(options: {
     workspaceDirectory: root,
     personaCapsDirectory: root,
     models: { get: () => ({}) },
+    storyPreset: { get: () => 'SFW·说书人' },
   };
 
   let runtimeRef!: TarvenHostRuntime;

@@ -152,6 +152,14 @@ function createReactTestHarness() {
   const PrimitivesMock = {
     Tooltip: ({ children, label }: any) => makeVNode('span', { 'data-tooltip': label, children }),
     ICON_REGULAR_STROKE: 1,
+    Checkbox: ({ label, checked, disabled, onChange }: any) =>
+      makeVNode('input', {
+        type: 'checkbox',
+        'aria-label': label,
+        checked,
+        disabled,
+        onChange: (event: any) => onChange(event.target.checked),
+      }),
     Button: ({ children, icon, variant, size, ...rest }: any) =>
       makeVNode('button', { 'data-variant': variant ?? 'ghost', 'data-size': size ?? 'md', ...rest }, undefined) &&
       makeVNode(
@@ -1217,8 +1225,39 @@ test('PreferencesView updates current-game DIRECTION.md and long-term domain pre
   }
 });
 
-test('NewStoryPanel starts immediately with NO modal when 0 old games exist, and shows inheritance Modal when old games exist', async () => {
-  // Case A: 0 existing games -> zero Modal, immediate co-creation launch
+test('PreferencesView opens to long-term reading preferences during co-creation', async () => {
+  const dashboard = makeSampleDashboard();
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      state: () => ({
+        ...dashboard,
+        game: {
+          ...dashboard.game!,
+          phase: 'co_creation',
+          coCreationConfirmed: false,
+        },
+        worldFiles: { worldMd: '# 未命名篇章\n', directionMd: '# 本篇故事基调\n' },
+      }),
+    },
+  });
+  try {
+    const prefSlot = env.registeredSlots
+      .get('conversation.view')!
+      .find((v) => v.options.id === 'tarven-preferences')!;
+    const tree = env.harness.mount(prefSlot.component, { sessionId: 'sess-cocreate' });
+    await flushAsync();
+    tree.rerender();
+
+    assert.match(tree.text(), /喜欢手艺人角色/);
+    tree.findButton('本篇故事基调')!.props.onClick();
+    assert.ok(tree.findButton('追加基调'));
+    tree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('NewStoryPanel starts immediately with no modal when there are no old games', async () => {
   const emptyEnv = await bootUiPlugin({
     rpcHandlers: { gamesList: () => [] },
   });
@@ -1233,35 +1272,49 @@ test('NewStoryPanel starts immediately with NO modal when 0 old games exist, and
     assert.equal(tree.findAll((n) => n.props.role === 'dialog').length, 0, 'no modal when 0 games');
     const startCall = emptyEnv.rpcCalls.find((c) => c.method === 'gamesCoCreateStart');
     assert.ok(startCall);
-    assert.equal(startCall!.input.inheritFromGameId, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(startCall!.input)), {});
     assert.equal(emptyEnv.sentPrompts.at(-1)?.text, '开启新篇');
     tree.unmount();
   } finally {
     emptyEnv.disposeAll();
   }
+});
 
-  // Case B: Existing games -> shows inheritance `<select>` Modal
-  const existingEnv = await bootUiPlugin();
-  try {
-    const newStoryMain = existingEnv.registeredSlots
-      .get('main')!
-      .find((m) => m.options.key === 'tarven-new-story')!;
-    const tree = existingEnv.harness.mount(newStoryMain.component, {});
-    await flushAsync();
-    tree.rerender();
+test('NewStoryPanel can inherit reading preferences, opening setup, or both from the selected story', async () => {
+  for (const choice of [
+    { selectSource: false, preferences: false, setup: false, expected: {} },
+    { selectSource: true, preferences: true, setup: false, expected: { inheritFromGameId: 'g-1' } },
+    { selectSource: true, preferences: false, setup: true, expected: { inheritSetupFromGameId: 'g-1' } },
+    { selectSource: true, preferences: true, setup: true, expected: { inheritFromGameId: 'g-1', inheritSetupFromGameId: 'g-1' } },
+  ]) {
+    const env = await bootUiPlugin();
+    try {
+      const newStoryMain = env.registeredSlots
+        .get('main')!
+        .find((m) => m.options.key === 'tarven-new-story')!;
+      const tree = env.harness.mount(newStoryMain.component, {});
+      await flushAsync();
+      tree.rerender();
 
-    const dialog = tree.findAll((n) => n.props.role === 'dialog')[0];
-    assert.ok(dialog, 'inheritance modal should open when old games exist');
-    const select = tree.findByTestId('tarven-inherit-select')!;
-    select.props.onChange({ target: { value: 'g-1' } });
-    tree.findButton('开启新篇')!.props.onClick();
-    await flushAsync();
+      assert.ok(tree.findAll((n) => n.props.role === 'dialog')[0]);
+      if (choice.selectSource) {
+        tree.findByTestId('tarven-inherit-select')!.props.onChange({ target: { value: 'g-1' } });
+        const [preferences, setup] = tree.findAll((n) => n.props.type === 'checkbox');
+        assert.equal(preferences!.props.checked, true);
+        assert.equal(setup!.props.checked, false);
+        preferences!.props.onChange({ target: { checked: choice.preferences } });
+        setup!.props.onChange({ target: { checked: choice.setup } });
+      }
+      tree.findButton('开启新篇')!.props.onClick();
+      await flushAsync();
 
-    const startCall = existingEnv.rpcCalls.find((c) => c.method === 'gamesCoCreateStart');
-    assert.equal(startCall?.input.inheritFromGameId, 'g-1');
-    tree.unmount();
-  } finally {
-    existingEnv.disposeAll();
+      const startCall = env.rpcCalls.find((c) => c.method === 'gamesCoCreateStart');
+      assert.deepEqual(JSON.parse(JSON.stringify(startCall?.input)), choice.expected);
+      assert.equal(env.sentPrompts.at(-1)?.text, '开启新篇');
+      tree.unmount();
+    } finally {
+      env.disposeAll();
+    }
   }
 });
 
@@ -1562,6 +1615,7 @@ test('ModelSettings renders all model roles, refreshes catalog, and saves staged
     await flushAsync();
     pageTree.rerender();
 
+    assert.match(pageTree.text(), /SFW·说书人/);
     const rows = pageTree.findAll((n) => Boolean(n.props['data-role']));
     assert.equal(rows.length, Object.keys(MODEL_ROLES).length);
     assert.ok(rows.some(row => row.props['data-role'] === 'wishAssistant'));
@@ -1611,6 +1665,56 @@ test('ModelSettings renders all model roles, refreshes catalog, and saves staged
     ]);
 
     pageTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('ModelSettings shows the story preset above the model list and saves the chosen value', async () => {
+  const env = await bootUiPlugin({
+    configSnapshot: {
+      status: 'ready',
+      writable: true,
+      revision: 4,
+      user: { storyPreset: 'NSFW·放肆', models: {} },
+      value: {},
+    },
+  });
+  try {
+    const slot = env.registeredSlots.get('plugins.bundle.config')![0]!;
+    const summary = env.harness.mount(slot.component, { view: 'summary' });
+    assert.match(summary.text(), /叙述预设也在此页选择/);
+    summary.unmount();
+
+    const page = env.harness.mount(slot.component, { view: 'page' });
+    await flushAsync();
+    page.rerender();
+
+    assert.match(page.text(), /叙述预设/);
+    assert.match(page.text(), /成人向：夜谈、放肆/);
+    const presetRow = page.findByTestId('tarven-story-preset')!;
+    const trigger = env.harness.mount(() => presetRow, {}).findAll((node) => node.type === 'button')[0]!;
+    assert.equal([trigger.props.children].flat().join(''), 'NSFW·放肆');
+    trigger.props.onClick();
+    page.rerender();
+
+    const nightTalk = page.findAll(
+      (node) => node.props.role === 'menuitem' && node.props.children === 'NSFW·夜谈',
+    )[0]!;
+    nightTalk.props.onClick();
+    page.rerender();
+
+    const save = page.findByTestId('settings-save-btn')!;
+    assert.equal(save.props.disabled, false);
+    save.props.onClick();
+    await flushAsync();
+
+    assert.equal(env.configMutations.length, 1);
+    assert.equal(env.configMutations[0]!.expectedRevision, 4);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
+      { op: 'set', path: ['storyPreset'], value: 'NSFW·夜谈' },
+    ]);
+    page.unmount();
   } finally {
     env.disposeAll();
   }

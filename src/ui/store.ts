@@ -396,7 +396,7 @@ export class TarvenUiController {
   /**
    * Triggered when user clicks `开启新篇` in the left sidebar (`AGENTS.md` #2):
    * - 0 existing games -> immediately creates co-creation game & opens chat without any Modal.
-   * - >=1 existing games -> opens lightweight inheritance `<select>` Modal.
+   * - >=1 existing games -> opens the inheritance Modal.
    */
   async triggerNewStoryFromSidebar(): Promise<void> {
     if (this.newStoryModal.busy) return;
@@ -436,13 +436,13 @@ export class TarvenUiController {
     this.emit();
   }
 
-  async launchNewCoCreationStory(inheritFromGameId?: string): Promise<string> {
+  async launchNewCoCreationStory(
+    inheritance: Pick<TarvenRpcMap['gamesCoCreateStart']['input'], 'inheritFromGameId' | 'inheritSetupFromGameId'> = {},
+  ): Promise<string> {
     this.newStoryModal = { ...this.newStoryModal, busy: true, error: null };
     this.emit();
     try {
-      const started = await this.call('gamesCoCreateStart', {
-        ...(inheritFromGameId ? { inheritFromGameId } : {}),
-      });
+      const started = await this.call('gamesCoCreateStart', inheritance);
       const game = started.game;
       let sessionId = game.coCreationSessionId;
       if (!sessionId) {

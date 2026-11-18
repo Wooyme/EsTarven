@@ -9,6 +9,11 @@ import {
   type SettingsFormPathOp,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import {
+  DEFAULT_STORY_PRESET,
+  isStoryPresetId,
+  type StoryPresetId,
+} from '../agents/story/presets.ts';
+import {
   MODEL_ROLES,
   type ModelRole,
   type ModelRoute,
@@ -79,6 +84,22 @@ function decodeSelection(id: string): ModelRoute | null {
   return null;
 }
 
+function extractStoredPreset(raw: unknown): StoryPresetId {
+  if (!raw || typeof raw !== 'object') return DEFAULT_STORY_PRESET;
+  const value = (raw as Record<string, unknown>).storyPreset;
+  return isStoryPresetId(value) ? value : DEFAULT_STORY_PRESET;
+}
+
+const PRESET_MENU_ITEMS: MenuEntry[] = [
+  { type: 'label', id: 'preset-sfw', text: '全年龄' },
+  { id: 'SFW·AI助手', label: 'SFW·AI助手' },
+  { id: 'SFW·搭子', label: 'SFW·搭子' },
+  { type: 'separator', id: 'preset-scale' },
+  { type: 'label', id: 'preset-nsfw', text: '成人向' },
+  { id: 'NSFW·AI助手', label: 'NSFW·AI助手' },
+  { id: 'NSFW·成熟姐姐', label: 'NSFW·成熟姐姐' },
+];
+
 function extractStoredModels(raw: unknown): ModelRoutes {
   if (!raw || typeof raw !== 'object') return {};
   const modelsObj = (raw as Record<string, unknown>).models;
@@ -113,6 +134,8 @@ export function ModelSettings({
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [openMenuRole, setOpenMenuRole] = useState<ModelRole | null>(null);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [stagedPreset, setStagedPreset] = useState<StoryPresetId | undefined>(undefined);
 
   useEffect(() => {
     if (form || !fallbackForm?.subscribe) return;
@@ -141,7 +164,7 @@ export function ModelSettings({
   if (view === 'summary') {
     return (
       <span>
-        为共创、叙事、整理、构思与五类偏好观察分别指定模型或沿用会话默认。
+        为共创、叙事、整理、构思与五类偏好观察分别指定模型或沿用会话默认。叙述预设也在此页选择。
       </span>
     );
   }
@@ -152,6 +175,9 @@ export function ModelSettings({
 
   const rawSettings = activeSnapshot?.user ?? activeSnapshot?.value;
   const acceptedModels = extractStoredModels(rawSettings);
+  const storedPreset = extractStoredPreset(rawSettings);
+  const effectivePreset = stagedPreset ?? storedPreset;
+  const presetDirty = stagedPreset !== undefined && stagedPreset !== storedPreset;
   const roleKeys = Object.keys(MODEL_ROLES) as ModelRole[];
 
   const effectiveSelection = (role: ModelRole): ModelRoute | null => {
@@ -169,7 +195,7 @@ export function ModelSettings({
     );
   });
 
-  const isDirty = dirtyRoles.length > 0;
+  const isDirty = dirtyRoles.length > 0 || presetDirty;
 
   const menuItems = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
@@ -209,8 +235,15 @@ export function ModelSettings({
     setStaged((prev) => ({ ...prev, [role]: next }));
   };
 
+  const handleStagePreset = (next: StoryPresetId) => {
+    ensureRevisionCaptured();
+    setSaveFailed(false);
+    setStagedPreset(next);
+  };
+
   const handleDiscard = () => {
     setStaged({});
+    setStagedPreset(undefined);
     setStagedRevision(undefined);
     setSaveFailed(false);
   };
@@ -231,8 +264,12 @@ export function ModelSettings({
           value: { provider: val.provider, model: val.model },
         };
       });
+      const ops: SettingsFormPathOp[] = [
+        ...(presetDirty && stagedPreset ? [{ op: 'set' as const, path: ['storyPreset'], value: stagedPreset }] : []),
+        ...modelOps,
+      ];
       const accepted = await mutateFn(
-        modelOps,
+        ops,
         stagedRevision ?? activeSnapshot?.revision,
       );
       if (!accepted) {
@@ -241,6 +278,7 @@ export function ModelSettings({
         return;
       }
       setStaged({});
+      setStagedPreset(undefined);
       setStagedRevision(undefined);
     } catch {
       setStagedRevision(undefined);
@@ -268,6 +306,39 @@ export function ModelSettings({
       onDiscard={handleDiscard}
     >
       <div className="tv-model-settings-grid" data-testid="tarven-model-settings">
+        <div className="tv-model-settings-row" data-testid="tarven-story-preset">
+          <span>
+            <span style={{ fontSize: 13, fontWeight: 500 }}>叙述预设</span>
+            <span style={{ display: 'block', fontSize: 12, opacity: 0.75 }}>
+              全年龄：说书人、搭子。成人向：夜谈、放肆。保存后从下一轮对话生效。
+            </span>
+          </span>
+          <Menu
+            open={presetMenuOpen}
+            portal
+            align="end"
+            items={PRESET_MENU_ITEMS}
+            selectedId={effectivePreset}
+            onClose={() => setPresetMenuOpen(false)}
+            onSelect={(itemId) => {
+              if (isStoryPresetId(itemId)) handleStagePreset(itemId);
+              setPresetMenuOpen(false);
+            }}
+            anchor={
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!writable}
+                onClick={() => {
+                  setOpenMenuRole(null);
+                  setPresetMenuOpen((open) => !open);
+                }}
+              >
+                {effectivePreset}
+              </Button>
+            }
+          />
+        </div>
         <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
           <span style={{ fontSize: 13, opacity: 0.85 }}>
             各角色模型配置（选择「沿用默认」将继承当前对话或父会话选用的模型）
@@ -320,6 +391,7 @@ export function ModelSettings({
                     size="sm"
                     disabled={!writable}
                     onClick={() => {
+                      setPresetMenuOpen(false);
                       setOpenMenuRole(isOpen ? null : role);
                     }}
                   >

@@ -9,6 +9,7 @@ import { TARVEN_OPENING_REQUEST_ID, type ChapterRecord, type WishAssistantView }
 import { assertNoMetadataLeak, STRICT_NARRATIVE_LEAK_CATEGORIES } from '../../validators/index.ts';
 import { TarvenAgent, resolveModelRoute, type AgentRunTarget, type TarvenHostRuntime } from '../base.ts';
 import { writeFileAtomic } from '../workspace/markdown.ts';
+import { readStoryPreset, renderStoryPreset } from './presets.ts';
 import { effectiveDialogueEvents, extractChapterTranscript, extractTextContent } from './story.ts';
 
 interface AssistantState extends WishAssistantView {
@@ -61,8 +62,12 @@ export class WishAssistant extends TarvenAgent {
   }
 
   buildSystemPrompt() {
+    const preset = readStoryPreset(this.runtime().config);
     return [
-      '你是玩家的愿望助手，陪玩家聊读下去最盼着故事里慢慢出现什么。愿望可以很朴素，用玩家平时说话的口气，一句话说清想要的那一点就收住。省去后面解释“比如可以怎样发生”的半句话。',
+      renderStoryPreset(preset, 'wish'),
+      '',
+      '推测玩家对剧情变化的愿望，可以是让当下剧情推进到更高潮或是转折，也可以是引入新人物新事件，或是任何让玩家觉得惊喜又期待的变化。',
+      '省去解释性内容“比如可以怎样发生”的半句话。定稿保留玩家在意的细节和原来的口气。',
       '从玩家明确表达过的喜好和本章气质里找灵感，一次给一到三个各有吸引力的方向。愿望可以为故事引入全新的可能；眼前某件道具或某个动作不必成为愿望的起因。单元剧的愿望仍围绕所选人物与固定场所展开。',
       '提议前想一想：这是不是玩家下一步能做的动作，或下一句正文就能交代完的小事？如果是，再想远一点：玩家究竟希望往后的故事多出什么可能？把那份期待写成愿望。涉及谁可以只说到「有人」或「我的角色」。具体是谁、以什么契机出现、怎样一步步走到那里，留给剧情流向设计师铺垫。',
       '先用 publish_wish_suggestions 保存本批愿望，再向玩家展示。讨论时让玩家挑选、合并或另提想法。玩家已经说清想要什么，就可以用 save_wish_draft 定稿。保留他们在意的细节和原来的口气；他们没指定的身份、时机或经过，定稿时也留白。提醒玩家可以确认或继续修改。',
