@@ -8,7 +8,6 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   BUILTIN_WORKSPACE_TOOL_NAMES,
   resolveAgentTone,
-  resolveCoCreationScene,
   type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
   type SessionBinding,
@@ -33,13 +32,10 @@ import {
   type ObservationEnvelope,
 } from '../src/agents/workspace.ts';
 import {
-  CHAT_SCENE_PRESETS,
   SUBJECT_KINDS,
   TONE_PRESETS,
   TONE_ROLES,
-  findChatScenePreset,
   findTonePreset,
-  resolveChatScenePrompt,
   resolveTonePrompt,
   type ConsultationReviewRow,
   type ToneRoutes,
@@ -358,22 +354,37 @@ test('CoCreationAgent uses world/ cwd with built-in file tools and exposes ONLY 
     const h = createMockHarness(tmpDir);
     h.workspace.createGame({ gameId: 'g-co', title: '未命名篇章' });
 
-    assert.equal(h.coCreationAgent.role, 'coCreation');
-    assert.equal(h.coCreationAgent.useBuiltinWorkspaceTools, true);
-    assert.equal(h.coCreationAgent.sandboxMode, 'workspace-write');
+    const legacyConfig = {
+      ...h.hostRuntime.config,
+      tones: { get: () => ({ coCreation: 'gentle-older-sister', story: 'teahouse-storyteller' }) },
+      coCreationScene: { get: () => 'qq-chat' },
+    };
+    const coCreationAgent = new CoCreationAgent(() => ({ ...h.hostRuntime, config: legacyConfig }));
+    const target = { gameId: 'g-co' };
 
-    const extraTools = h.coCreationAgent.extraTools(h.ctx);
+    assert.equal(coCreationAgent.role, 'coCreation');
+    assert.equal(coCreationAgent.useBuiltinWorkspaceTools, true);
+    assert.equal(coCreationAgent.sandboxMode, 'workspace-write');
+
+    const extraTools = coCreationAgent.extraTools(h.ctx);
     assert.deepEqual(extraTools.map((t) => t.name), ['complete_co_creation']);
 
-    const prompt = h.coCreationAgent.buildSystemPrompt();
+    const prompt = coCreationAgent.buildSystemPrompt();
     assert.doesNotMatch(prompt, /save_co_creation_draft/);
     assert.match(prompt, /WORLD\.md/);
     assert.match(prompt, /PROTAGONIST\.md/);
     assert.match(prompt, /不做长线规划与伏笔/);
+    assert.match(prompt, /通过自然、轻松的对话/);
+    assert.match(prompt, /注明相关事物、信息或事件由谁持有、提供或推动/);
+    assert.ok(prompt.includes(SUBJECT_KINDS.join('/')));
+    assert.doesNotMatch(prompt, /引导语气|<live_voice>|温柔年上姐姐|QQ/);
 
-    const { sessionId } = await h.coCreationAgent.createCoCreationSession({ gameId: 'g-co' });
-    const reused = await h.coCreationAgent.createCoCreationSession({ gameId: 'g-co' });
-    assert.equal(reused.sessionId, sessionId);
+    const initialContext = coCreationAgent.buildRuntimeContext(target);
+    assert.match(initialContext, /正在共创交流中/);
+    assert.match(initialContext, /玩家姓名：未确认/);
+    assert.doesNotMatch(initialContext, /台前发声锁|温柔年上姐姐|QQ/);
+
+    const { sessionId } = await coCreationAgent.createCoCreationSession(target);
 
     const agent = h.agentsMap.get(sessionId)!;
     assert.equal(agent.cwd, h.workspace.worldDir('g-co'));
@@ -392,16 +403,35 @@ test('CoCreationAgent uses world/ cwd with built-in file tools and exposes ONLY 
       /确认世界背景、玩家姓名/,
     );
 
-    // Agent writes Markdown files directly in world/ cwd
-    writeFileAtomic(path.join(h.workspace.worldDir('g-co'), 'WORLD.md'), '# 海角书屋\n\n临海小镇的慢节奏日常。\n');
+    // Continue the existing session from its saved setting and preferences.
+    writeFileAtomic(path.join(h.workspace.worldDir('g-co'), 'WORLD.md'), '# 停云钟表铺\n\n南方老县城修表铺。\n');
     writeFileAtomic(
       path.join(h.workspace.worldDir('g-co'), 'PROTAGONIST.md'),
-      '---\nrevision: 1\nname: 苏砚\n---\n\n# 苏砚\n\n经营旧书屋的青年。\n',
+      '---\nrevision: 1\nname: "沈砚"\n---\n\n# 沈砚\n\n二十出头，手稳。\n',
     );
     writeFileAtomic(
       path.join(h.workspace.worldDir('g-co'), 'OPENING.md'),
-      '# 开篇情境\n\n雨后初晴，苏砚正在擦拭橱窗。\n',
+      '# 开篇情境\n\n梅雨天午后拆老怀表。\n',
     );
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-co'), 'DIRECTION.md'),
+      '# 本篇故事基调\n\n- 简练白描，不排比煽情。\n',
+    );
+    writeFileAtomic(
+      path.join(h.workspace.playerDir('g-co'), 'PROFILE.md'),
+      '# 阅读偏好画像\n\n偏爱市井慢节奏日常。\n',
+    );
+
+    const reused = await coCreationAgent.createCoCreationSession(target);
+    assert.equal(reused.sessionId, sessionId);
+    const readyContext = coCreationAgent.buildRuntimeContext(target);
+    assert.match(readyContext, /待玩家最终确认后可归档/);
+    assert.match(readyContext, /停云钟表铺/);
+    assert.match(readyContext, /玩家姓名：沈砚/);
+    assert.match(readyContext, /午后拆老怀表/);
+    assert.match(readyContext, /简练白描，不排比煽情/);
+    assert.match(readyContext, /既往阅读偏好参考[\s\S]*偏爱市井慢节奏日常/);
+    assert.doesNotMatch(readyContext, /台前发声锁|温柔年上姐姐|QQ/);
 
     const rawOut = await completeTool.execute({} as never, { agent } as any);
     const parsedOut = JSON.parse(String(rawOut));
@@ -1702,11 +1732,11 @@ test('StoryAgent & CoCreationAgent enforce setting-draft vs writing-style isolat
   }
 });
 
-test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone property & boundary guardrails work cleanly', async () => {
+test('StoryAgent resolves tone presets and overrides while isolating writing style from design tools', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-tone-test-'));
   try {
     // 1. Validate `src/tones.ts` preset catalog & helpers
-    assert.deepEqual(Object.keys(TONE_ROLES), ['coCreation', 'story']);
+    assert.deepEqual(Object.keys(TONE_ROLES), ['story']);
     assert.equal(TONE_PRESETS.length >= 20, true);
 
     const seenIds = new Set<string>();
@@ -1746,16 +1776,11 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
 
     // 2. `resolveAgentTone` supports both `.get()` volatile config accessor, plain object, and explicit instance override
     let liveTones: ToneRoutes = {
-      coCreation: 'gentle-older-sister',
       story: '语气冷硬简练，像雨夜老侦探般低沉叙述。',
     };
     const configWithGetter = {
       tones: { get: () => liveTones },
     };
-    assert.equal(
-      resolveAgentTone(configWithGetter, 'coCreation'),
-      findTonePreset('gentle-older-sister')!.prompt,
-    );
     assert.equal(resolveAgentTone(configWithGetter, 'story'), '语气冷硬简练，像雨夜老侦探般低沉叙述。');
     assert.equal(
       resolveAgentTone({ tones: { story: 'teahouse-storyteller' } }, 'story'),
@@ -1768,10 +1793,10 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
     );
     assert.equal(resolveAgentTone(configWithGetter, 'story', ''), '');
 
-    // 3. `CoCreationAgent` & `StoryAgent` dynamic config wiring, instance `tone` property, and strict boundary guardrails
+    // 3. StoryAgent uses live configuration and supports per-instance overrides
     const h = createMockHarness(tmpDir);
     const runtimeRef = (): TarvenHostRuntime => ({
-      ...h.coCreationAgent['runtime'](),
+      ...h.hostRuntime,
       config: {
         observerTimeoutMs: 600_000,
         workspaceDirectory: tmpDir,
@@ -1781,30 +1806,13 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
       },
     });
 
-    const coAgent = new CoCreationAgent(runtimeRef);
     const stAgent = new StoryAgent(runtimeRef);
-
-    // Configured tones inject concise Tone block + strict isolation guardrails
-    const coPromptWithPreset = coAgent.buildSystemPrompt();
-    assert.match(coPromptWithPreset, /引导语气（Tone）/);
-    assert.ok(coPromptWithPreset.includes(findTonePreset('gentle-older-sister')!.prompt));
-    assert.match(
-      coPromptWithPreset,
-      /严禁将引导者自身人设或口吻写入 `WORLD\.md`、`PROTAGONIST\.md`、`OPENING\.md`、`DIRECTION\.md` 或 `subjects\/\*\.md`/,
-    );
-    assert.match(coPromptWithPreset, /不得替玩家做任何设定决定/);
 
     const storyPromptWithCustom = stAgent.buildSystemPrompt();
     assert.match(storyPromptWithCustom, /叙述者口吻（Tone）/);
     assert.match(storyPromptWithCustom, /语气冷硬简练，像雨夜老侦探般低沉叙述。/);
     assert.match(storyPromptWithCustom, /若与玩家明确提出的本篇文风要求冲突，以玩家要求为准/);
     assert.match(storyPromptWithCustom, /调用 `design_character` 与 `consult_scene` 时严禁将该语气或任何文风要求传入参数/);
-
-    // Instance `tone` property & constructor option override config, and `''` cleanly suppresses Tone block
-    coAgent.tone = 'deadpan-roaster';
-    assert.ok(coAgent.buildSystemPrompt().includes(findTonePreset('deadpan-roaster')!.prompt));
-    coAgent.tone = '';
-    assert.doesNotMatch(coAgent.buildSystemPrompt(), /引导语气（Tone）/);
 
     const ctorOverrideStory = new StoryAgent(runtimeRef, { tone: 'lovecraftian-keeper' });
     assert.ok(ctorOverrideStory.buildSystemPrompt().includes(findTonePreset('lovecraftian-keeper')!.prompt));
@@ -1813,7 +1821,7 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
     liveTones = {};
     assert.doesNotMatch(stAgent.buildSystemPrompt(), /叙述者口吻（Tone）/);
 
-    // Every built-in preset injected into `StoryAgent` and `CoCreationAgent` preserves zero forbidden meta-ontology / observer leaks
+    // Every built-in preset stays within the narrative prompt boundary
     for (const preset of TONE_PRESETS) {
       stAgent.tone = preset.id;
       const rendered = stAgent.buildSystemPrompt();
@@ -1822,145 +1830,7 @@ test('Tone presets, resolveAgentTone, and CoCreationAgent/StoryAgent tone proper
         rendered,
         /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
       );
-
-      coAgent.tone = preset.id;
-      const coRendered = coAgent.buildSystemPrompt();
-      assert.ok(coRendered.includes(preset.prompt));
-      assert.ok(coRendered.includes(preset.personaHint));
-      assert.ok(coRendered.includes(preset.roleIdentity));
-      assert.ok(coRendered.includes(preset.playerAddress));
-      // StoryAgent must NOT receive co-creation roleIdentity or playerAddress appellations
-      assert.equal(
-        rendered.includes(preset.playerAddress),
-        false,
-        `StoryAgent must not inject playerAddress for ${preset.id}`,
-      );
-      assert.doesNotMatch(
-        coRendered,
-        /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体|PROFILE\.md|HYPOTHESES\.md/i,
-      );
     }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('CoCreationAgent uses concise XML dual-register sandboxing, Role+Appellation merge, orthogonal ChatScene, and @D0 runtime voice lock', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-cocreator-d0-test-'));
-  try {
-    const h = createMockHarness(tmpDir);
-    h.workspace.createGame({ gameId: 'g-d0', title: '未命名篇章' });
-
-    // 1. Default neutral prompt stays concise (< 1150 chars), compartmentalizes <silent_files> vs <live_voice>,
-    //    guards unnamed H1 (`# 待确认主角`), forbids `world/` double prefix & `bash`, and blocks reverse style bleed
-    const neutralSys = h.coCreationAgent.buildSystemPrompt();
-    assert.ok([...neutralSys].length <= 1150, `neutral prompt too long: ${[...neutralSys].length}`);
-    assert.match(neutralSys, /<role>[\s\S]*<\/role>/);
-    assert.match(neutralSys, /<silent_files>[\s\S]*<\/silent_files>/);
-    assert.match(neutralSys, /<live_voice>[\s\S]*<\/live_voice>/);
-    assert.match(neutralSys, /禁加 `world\/` 前缀/);
-    assert.match(neutralSys, /禁调 bash/);
-    assert.match(neutralSys, /# 待确认主角/);
-    assert.match(neutralSys, /勿写成景物白描/);
-    assert.match(neutralSys, /正文文风仅归 `DIRECTION\.md`，绝不改变你此刻聊天口吻/);
-    assert.match(neutralSys, /绝不提文件名\/目录/);
-    for (const kind of SUBJECT_KINDS) {
-      assert.ok(neutralSys.includes(kind), `expected SUBJECT_KINDS entry "${kind}" in CoCreationAgent prompt`);
-    }
-    assert.doesNotMatch(neutralSys, /\bmythic\b/i);
-
-    // 2. Preset tone merges `roleIdentity` + `playerAddress` + `prompt` directly into `<role>` within concise budget
-    h.coCreationAgent.tone = 'gentle-older-sister';
-    const sisterSys = h.coCreationAgent.buildSystemPrompt();
-    assert.ok([...sisterSys].length <= 1300, `toned prompt too long: ${[...sisterSys].length}`);
-    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.roleIdentity));
-    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.playerAddress));
-    assert.match(sisterSys, /弟弟/);
-    assert.ok(sisterSys.includes(findTonePreset('gentle-older-sister')!.prompt));
-    assert.match(sisterSys, /切忌句句生硬连喊/);
-
-    // Custom free-text tone works without preset lookup and preserves pure demeanor guardrail in @D0
-    h.coCreationAgent.tone = '干脆爽利，像老街坊蹲门口唠嗑。';
-    const customSys = h.coCreationAgent.buildSystemPrompt();
-    assert.match(customSys, /引导语气（Tone）：干脆爽利，像老街坊蹲门口唠嗑。/);
-    const customCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
-    assert.match(customCtx, /仅借说话神态禁自称虚拟身份或编造道具/);
-
-    // 3. `buildRuntimeContext` replaces `.md` form-filling headers with `<co_creation_state>` + `@D0` `[台前发声锁]`
-    h.coCreationAgent.tone = 'aloof-master';
-    const emptyCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
-    assert.match(emptyCtx, /<co_creation_state>[\s\S]*<\/co_creation_state>/);
-    assert.doesNotMatch(emptyCtx, /当前 WORLD\.md|当前 PROTAGONIST\.md|尚未填写/);
-    assert.match(emptyCtx, /世界环境：（待聊）/);
-    assert.match(emptyCtx, /主角（姓名：待玩家亲定）：（待聊）/);
-    assert.match(emptyCtx, /\[台前发声锁：全程以「清冷高岭师尊/);
-    assert.match(emptyCtx, /徒儿/);
-    assert.match(emptyCtx, /严禁把自身身份称谓或聊天场景写入设定文档/);
-    assert.ok(emptyCtx.includes(findTonePreset('aloof-master')!.prompt));
-
-    // 4. Orthogonal `CHAT_SCENE_PRESETS` & `resolveCoCreationScene` combine cleanly with any Role/Tone
-    const requiredSceneIds = ['qq-chat', 'reddit-thread', 'offline-room'];
-    for (const id of requiredSceneIds) {
-      assert.ok(findChatScenePreset(id), `missing required chat scene preset: ${id}`);
-    }
-    assert.equal(CHAT_SCENE_PRESETS.length >= 5, true);
-    assert.equal(resolveChatScenePrompt(''), '');
-    assert.ok(resolveChatScenePrompt('qq-chat').includes(findChatScenePreset('qq-chat')!.traits));
-    assert.equal(
-      resolveCoCreationScene({ coCreationScene: { get: () => 'reddit-thread' } }),
-      resolveChatScenePrompt('reddit-thread'),
-    );
-    assert.equal(
-      resolveCoCreationScene({ coCreationScene: 'reddit-thread' }, 'offline-room'),
-      resolveChatScenePrompt('offline-room'),
-    );
-    assert.equal(resolveCoCreationScene({ coCreationScene: 'reddit-thread' }, ''), '');
-
-    h.coCreationAgent.tone = 'gentle-older-sister';
-    h.coCreationAgent.chatScene = 'qq-chat';
-    const qqSisterSys = h.coCreationAgent.buildSystemPrompt();
-    const qqSisterCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
-    assert.ok([...qqSisterSys].length <= 1360, `orthogonal Tone+Scene prompt stays concise: ${[...qqSisterSys].length}`);
-    assert.match(qqSisterSys, /温柔从容的年上姐姐/);
-    assert.match(qqSisterSys, /弟弟/);
-    assert.match(qqSisterSys, /QQ\/微信私聊窗口/);
-    assert.match(qqSisterSys, /严禁夹带括号或星号神态动作描写/);
-    assert.match(qqSisterCtx, /场景为「QQ \/ 微信即时私聊」/);
-    assert.match(qqSisterSys, /无论台前聊天多短促随性，有新设定或修改必先完整平实落盘/);
-    h.coCreationAgent.chatScene = undefined;
-
-    // Populate workspace files + subject + PROFILE.md and verify live context refresh & readyToStart state
-    writeFileAtomic(path.join(h.workspace.worldDir('g-d0'), 'WORLD.md'), '# 停云钟表铺\n\n南方老县城修表铺。\n');
-    writeFileAtomic(
-      path.join(h.workspace.worldDir('g-d0'), 'PROTAGONIST.md'),
-      '---\nrevision: 1\nname: "沈砚"\n---\n\n# 沈砚\n\n二十出头，手稳。\n',
-    );
-    writeFileAtomic(
-      path.join(h.workspace.worldDir('g-d0'), 'OPENING.md'),
-      '# 开篇情境\n\n梅雨天午后拆老怀表。\n',
-    );
-    writeFileAtomic(
-      path.join(h.workspace.worldDir('g-d0'), 'DIRECTION.md'),
-      '# 本篇故事基调\n\n- 简练白描，不排比煽情。\n',
-    );
-    h.workspace.upsertSubject('g-d0', {
-      id: 'chen-shen',
-      name: '陈婶',
-      kind: 'individual',
-      knownFacts: '隔壁糖水铺老板。',
-    });
-    writeFileAtomic(
-      path.join(h.workspace.playerDir('g-d0'), 'PROFILE.md'),
-      '# 阅读偏好画像\n\n偏爱市井慢节奏日常。\n',
-    );
-
-    const readyCtx = h.coCreationAgent.buildRuntimeContext({ gameId: 'g-d0' });
-    assert.match(readyCtx, /核心设定已写齐，先向玩家确认无误/);
-    assert.match(readyCtx, /主角（姓名：沈砚）/);
-    assert.match(readyCtx, /已记主体：陈婶\(chen-shen\)/);
-    assert.match(readyCtx, /正文文风备忘（仅用于后续章节，勿改变当前引导口吻）：- 简练白描，不排比煽情。/);
-    assert.match(readyCtx, /既往阅读偏好参考[\s\S]*偏爱市井慢节奏日常/);
-    assert.doesNotMatch(readyCtx, /PROFILE\.md/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -1,5 +1,7 @@
 # Co-Creator（开篇共创引导 Agent）去 AI 味与 Tone 强化实测报告
 
+> **历史记录**：下文描述回退前的共创语气实验。复现实验请使用提交 `e572304` 中的代码和评测脚本。
+
 > **实验目标**：诊断现行 `CoCreationAgent`（`src/agents/story/co-creation.ts`）人设语气（Tone）辨识度弱、“AI 客服填表/采访感”重的真实底层根因；在真实 DSH `AgentLoop` 与文件系统工具链上搭建可复现评测基准 `scripts/eval-cocreator-tone.ts`；通过 **8 组 Prompt/Context 架构变体 × 6 种代表性 Tone = 48 场完整四轮真实 Agent 会话（192 轮 LLM 交互、200+ 次真实工具调用）** 的对照消融实验，在缩减 System Prompt 篇幅的同时实现 **100% 工具与规范硬指标通过率** 与 **高辨识度活人感口吻**。
 
 ---
@@ -44,7 +46,7 @@
 
 ## 二、真实 Agent 模式评测基准（`scripts/eval-cocreator-tone.ts`）
 
-为杜绝 Mock 测试无法反映真实工具调用与多轮语境衰减的问题，我们基于真实 DSH 核心插件栈（`LlmRuntime`、`llm-deepseek-api-key`、`SessionStore`、`WorkingDirectory`、`SandboxPolicy`、`FsSandbox`、`BashTool`、`FileTools`、`SystemPrompt`、`ToolRuntime`、`AgentLoop` 与 `TarvenService`）构建了无 Mock 端到端评测脚本 [`scripts/eval-cocreator-tone.ts`](../scripts/eval-cocreator-tone.ts)。
+为杜绝 Mock 测试无法反映真实工具调用与多轮语境衰减的问题，我们基于真实 DSH 核心插件栈（`LlmRuntime`、`llm-deepseek-api-key`、`SessionStore`、`WorkingDirectory`、`SandboxPolicy`、`FsSandbox`、`BashTool`、`FileTools`、`SystemPrompt`、`ToolRuntime`、`AgentLoop` 与 `TarvenService`）构建了无 Mock 端到端评测脚本 `scripts/eval-cocreator-tone.ts`。
 
 ### 2.1 测试矩阵设计
 
@@ -103,7 +105,7 @@ npx tsx scripts/eval-cocreator-tone.ts --variants baseline,v1-trpg-prose,v2-xml-
 | **`v6-final-lean` (V6)** | V5 + 根治 `world/` 双重路径与 `---` 分隔符歧义 | 1,147 | 1,204 | -10.0% | 含反向防文风倒灌的 `@D0` 锁 |
 | **`production` (最终落地)** | **高密合成版：V4 精悍骨架 + V5/V6 口语神态激活与防倒灌 + 显式拍板归档门控** | **990** | **1,131** *(~750汉字)* | **-15.5% ~ -18%** *(正文规则精简 38%)* | **`<co_creation_state>` + `@D0` 口语人设锁** |
 
-*(注：`*` 表示配置预设 Tone 时的精确字符长度：Baseline 为 1,374 字符；各实验变体完整源码均保留在 [`scripts/eval-cocreator-tone.ts`](../scripts/eval-cocreator-tone.ts) 的 `VARIANTS` 数组中供随时重跑核验。)*
+*(注：`*` 表示配置预设 Tone 时的精确字符长度：Baseline 为 1,374 字符；各实验变体完整源码均保留在 `scripts/eval-cocreator-tone.ts` 的 `VARIANTS` 数组中供随时重跑核验。)*
 
 ### 最终落地版（`production`：`src/agents/story/co-creation.ts`）完整结构
 
@@ -391,7 +393,7 @@ npx tsx scripts/eval-cocreator-tone.ts --variants baseline,v1-trpg-prose,v2-xml-
    - [`src/tones.ts`](../src/tones.ts) & [`src/ui/remote.ts`](../src/ui/remote.ts)：为全部 24 款内置预设补齐共创陪伴身份 `roleIdentity` 与专属称谓锚点 `playerAddress`（保持 `prompt` 原文不变以确保 `StoryAgent` 零受影响）；新增正交对话场景目录 `CHAT_SCENE_PRESETS`（6 款预设）及 `findChatScenePreset` / `resolveChatScenePrompt` 辅助函数。
    - [`src/agents/base.ts`](../src/agents/base.ts) & [`src/ui/ModelSettings.tsx`](../src/ui/ModelSettings.tsx)：在插件 `Config` 新增 `coCreationScene` 配置项与 `resolveCoCreationScene`，并在设置页新增无 Modal 原生「共创对话场景（Chat Scene）」配置卡片（预设 `Menu` + `恢复默认` + 场景特征预览 + 自定义单行输入框）。
    - [`src/agents/story/co-creation.ts`](../src/agents/story/co-creation.ts)：重构 `buildSystemPrompt()` 与 `buildRuntimeContext()`，落地 XML 前后台双语域隔离、Role+专属称谓合一注入、正交 `chatScene` 场景语感注入、双通道读写锁、三合一防戏外越界铁律及 `@D0` `[台前发声锁]`（默认提示词仅 **1,120 字**，Role+Scene 全开仅 **1,333 字**）。
-   - [`scripts/eval-cocreator-tone.ts`](../scripts/eval-cocreator-tone.ts)：支持第一阶段 8 变体与第二阶段 `--phase2` 5 实验臂（Role+称谓与 QQ/Reddit/房间正交场景）真实 DSH Agent 自动化评测、语体表面指纹统计与盲测打分（内置密钥脱敏保护）。
+   - `scripts/eval-cocreator-tone.ts`：支持第一阶段 8 变体与第二阶段 `--phase2` 5 实验臂（Role+称谓与 QQ/Reddit/房间正交场景）真实 DSH Agent 自动化评测、语体表面指纹统计与盲测打分（内置密钥脱敏保护）。
    - [`tests/story.test.ts`](../tests/story.test.ts) & [`tests/ui.test.ts`](../tests/ui.test.ts)：覆盖 `CoCreationAgent` 双语域沙箱、字数预算、24 款预设 Role+称谓注入且不外泄至 `StoryAgent`、正交 `CHAT_SCENE_PRESETS` 组合、`@D0` 发声锁以及 `ModelSettings` 场景设置 UI 持久化测试。
 2. **全量验证结果**：
    - `pnpm lint`（`tsc --noEmit`）：零报错通过。

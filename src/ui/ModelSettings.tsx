@@ -10,11 +10,9 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { normalizeSingleLine } from '../validators/conciseness.ts';
 import {
-  CHAT_SCENE_PRESETS,
   MODEL_ROLES,
   TONE_PRESETS,
   TONE_ROLES,
-  findChatScenePreset,
   findTonePreset,
   type ModelRole,
   type ModelRoute,
@@ -71,7 +69,6 @@ const FORM_LABELS: SettingsFormLabels = {
 
 const INHERIT_ITEM_ID = '__inherit_default__';
 const DEFAULT_TONE_ITEM_ID = '__default_tone__';
-const DEFAULT_SCENE_ITEM_ID = '__default_scene__';
 
 function encodeSelection(provider: string, model: string): string {
   return JSON.stringify([provider, model]);
@@ -125,12 +122,6 @@ function extractStoredTones(raw: unknown): ToneRoutes {
   return out;
 }
 
-function extractStoredScene(raw: unknown): string {
-  if (!raw || typeof raw !== 'object') return '';
-  const val = (raw as Record<string, unknown>).coCreationScene;
-  return typeof val === 'string' ? normalizeSingleLine(val) : '';
-}
-
 export function ModelSettings({
   view,
   form,
@@ -144,13 +135,11 @@ export function ModelSettings({
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [staged, setStaged] = useState<Partial<Record<ModelRole, ModelRoute | null>>>({});
   const [stagedTones, setStagedTones] = useState<Partial<Record<ToneRole, string | null>>>({});
-  const [stagedScene, setStagedScene] = useState<string | null | undefined>(undefined);
   const [stagedRevision, setStagedRevision] = useState<number | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [openMenuRole, setOpenMenuRole] = useState<ModelRole | null>(null);
   const [openToneMenuRole, setOpenToneMenuRole] = useState<ToneRole | null>(null);
-  const [openSceneMenu, setOpenSceneMenu] = useState(false);
 
   useEffect(() => {
     if (form || !fallbackForm?.subscribe) return;
@@ -179,7 +168,7 @@ export function ModelSettings({
   if (view === 'summary') {
     return (
       <span>
-        为共创、叙事、整理、构思与五类偏好观察分别指定模型或沿用会话默认，并可配置语气预设与共创对话场景。
+        为共创、叙事、整理、构思与五类偏好观察分别指定模型或沿用会话默认，并可配置正式叙事语气预设。
       </span>
     );
   }
@@ -191,7 +180,6 @@ export function ModelSettings({
   const rawSettings = activeSnapshot?.user ?? activeSnapshot?.value;
   const acceptedModels = extractStoredModels(rawSettings);
   const acceptedTones = extractStoredTones(rawSettings);
-  const acceptedScene = extractStoredScene(rawSettings);
   const roleKeys = Object.keys(MODEL_ROLES) as ModelRole[];
   const toneRoleKeys = Object.keys(TONE_ROLES) as ToneRole[];
 
@@ -204,8 +192,6 @@ export function ModelSettings({
     if (role in stagedTones) return stagedTones[role] ?? '';
     return acceptedTones[role] ?? '';
   };
-
-  const effectiveSceneRaw = stagedScene !== undefined ? (stagedScene ?? '') : acceptedScene;
 
   const dirtyRoles = roleKeys.filter((role) => {
     if (!(role in staged)) return false;
@@ -224,10 +210,7 @@ export function ModelSettings({
     return target !== base;
   });
 
-  const dirtyScene =
-    stagedScene !== undefined && normalizeSingleLine(stagedScene) !== normalizeSingleLine(acceptedScene);
-
-  const isDirty = dirtyRoles.length > 0 || dirtyToneRoles.length > 0 || dirtyScene;
+  const isDirty = dirtyRoles.length > 0 || dirtyToneRoles.length > 0;
 
   const menuItems = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
@@ -270,21 +253,6 @@ export function ModelSettings({
     return entries;
   }, []);
 
-  const sceneMenuItems = useMemo<MenuEntry[]>(() => {
-    const entries: MenuEntry[] = [
-      { id: DEFAULT_SCENE_ITEM_ID, label: '默认当面交谈（无媒介预设）' },
-      { type: 'separator', id: 'scene-sep-presets' },
-      { type: 'label', id: 'scene-lbl-presets', text: '常见交流媒介与场域' },
-    ];
-    for (const preset of CHAT_SCENE_PRESETS) {
-      entries.push({
-        id: preset.id,
-        label: preset.label,
-      });
-    }
-    return entries;
-  }, []);
-
   const displayLabelFor = (sel: ModelRoute | null): string => {
     if (!sel?.provider || !sel?.model) return '沿用默认';
     const grp = groups.find((g) => g.id === sel.provider);
@@ -299,14 +267,6 @@ export function ModelSettings({
     const preset = findTonePreset(normalized);
     if (preset) return `预设：${preset.label}`;
     return '自定义一句话语气';
-  };
-
-  const displaySceneButtonLabel = (rawScene: string): string => {
-    const normalized = normalizeSingleLine(rawScene);
-    if (!normalized) return '默认当面交谈（无媒介预设）';
-    const preset = findChatScenePreset(normalized);
-    if (preset) return `场景：${preset.label}`;
-    return '自定义对话场景';
   };
 
   const ensureRevisionCaptured = () => {
@@ -327,16 +287,9 @@ export function ModelSettings({
     setStagedTones((prev) => ({ ...prev, [role]: next }));
   };
 
-  const handleStageScene = (next: string | null) => {
-    ensureRevisionCaptured();
-    setSaveFailed(false);
-    setStagedScene(next);
-  };
-
   const handleDiscard = () => {
     setStaged({});
     setStagedTones({});
-    setStagedScene(undefined);
     setStagedRevision(undefined);
     setSaveFailed(false);
   };
@@ -368,17 +321,8 @@ export function ModelSettings({
           value: normalized,
         };
       });
-      const sceneOps: SettingsFormPathOp[] = [];
-      if (dirtyScene) {
-        const normalizedScene = normalizeSingleLine(stagedScene);
-        if (!normalizedScene) {
-          sceneOps.push({ op: 'unset', path: ['coCreationScene'] });
-        } else {
-          sceneOps.push({ op: 'set', path: ['coCreationScene'], value: normalizedScene });
-        }
-      }
       const accepted = await mutateFn(
-        [...modelOps, ...toneOps, ...sceneOps],
+        [...modelOps, ...toneOps],
         stagedRevision ?? activeSnapshot?.revision,
       );
       if (!accepted) {
@@ -388,7 +332,6 @@ export function ModelSettings({
       }
       setStaged({});
       setStagedTones({});
-      setStagedScene(undefined);
       setStagedRevision(undefined);
     } catch {
       setStagedRevision(undefined);
@@ -400,15 +343,6 @@ export function ModelSettings({
 
   const available = activeSnapshot ? activeSnapshot.status !== 'unavailable' : false;
   const writable = activeSnapshot?.writable ?? false;
-
-  const normalizedScene = normalizeSingleLine(effectiveSceneRaw);
-  const matchedScenePreset = findChatScenePreset(normalizedScene);
-  const selectedSceneId = !normalizedScene
-    ? DEFAULT_SCENE_ITEM_ID
-    : matchedScenePreset
-      ? matchedScenePreset.id
-      : undefined;
-  const customSceneInputValue = matchedScenePreset ? '' : effectiveSceneRaw;
 
   return (
     <SettingsForm
@@ -478,7 +412,6 @@ export function ModelSettings({
                     disabled={!writable}
                     onClick={() => {
                       setOpenToneMenuRole(null);
-                      setOpenSceneMenu(false);
                       setOpenMenuRole(isOpen ? null : role);
                     }}
                   >
@@ -503,10 +436,10 @@ export function ModelSettings({
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span style={{ fontSize: 13, fontWeight: 500 }}>
-              引导与叙事语气（Tone）
+              叙事语气
             </span>
             <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary, inherit)', opacity: 0.85 }}>
-              可为开篇共创引导与正式叙事选择预设口吻，或直接填写自定义的一句话语气描述（留空保持默认中性语气）。
+              可为正式叙事选择预设口吻，或直接填写自定义的一句话语气描述（留空保持默认中性语气）。
             </span>
           </div>
 
@@ -569,7 +502,6 @@ export function ModelSettings({
                           data-testid={`tarven-tone-preset-btn-${toneRole}`}
                           onClick={() => {
                             setOpenMenuRole(null);
-                            setOpenSceneMenu(false);
                             setOpenToneMenuRole(isToneOpen ? null : toneRole);
                           }}
                         >
@@ -612,96 +544,6 @@ export function ModelSettings({
               </div>
             );
           })}
-        </div>
-
-        <div
-          style={{
-            marginTop: 12,
-            paddingTop: 12,
-            borderTop: '1px solid var(--dsw-alias-border-default, rgba(128, 128, 128, 0.24))',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-          data-testid="tarven-scene-settings"
-        >
-          <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 13, fontWeight: 500 }}>
-                共创对话场景（Chat Scene）
-              </span>
-              <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary, inherit)', opacity: 0.85 }}>
-                独立设定开篇共创的聊天媒介与对话习惯（如线上即时私聊、社区版聊或线下房间交谈）。
-              </span>
-            </div>
-            <div className="tv-chip-row">
-              {normalizedScene && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={!writable}
-                  data-testid="tarven-scene-clear-btn"
-                  onClick={() => handleStageScene(null)}
-                >
-                  恢复默认
-                </Button>
-              )}
-              <Menu
-                open={openSceneMenu}
-                portal
-                align="end"
-                items={sceneMenuItems}
-                selectedId={selectedSceneId}
-                onClose={() => setOpenSceneMenu(false)}
-                onSelect={(itemId) => {
-                  handleStageScene(itemId === DEFAULT_SCENE_ITEM_ID ? null : itemId);
-                  setOpenSceneMenu(false);
-                }}
-                anchor={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!writable}
-                    data-testid="tarven-scene-preset-btn"
-                    onClick={() => {
-                      setOpenMenuRole(null);
-                      setOpenToneMenuRole(null);
-                      setOpenSceneMenu((prev) => !prev);
-                    }}
-                  >
-                    {displaySceneButtonLabel(effectiveSceneRaw)}
-                  </Button>
-                }
-              />
-            </div>
-          </div>
-
-          {matchedScenePreset && (
-            <div
-              style={{
-                fontSize: 12,
-                color: 'var(--dsw-alias-label-secondary, inherit)',
-                lineHeight: 1.5,
-              }}
-              data-testid="tarven-scene-preview"
-            >
-              <span>{matchedScenePreset.scene} —— {matchedScenePreset.traits}</span>
-            </div>
-          )}
-
-          <input
-            type="text"
-            className="tv-input"
-            data-testid="tarven-scene-custom-input"
-            disabled={!writable}
-            placeholder={
-              matchedScenePreset
-                ? '输入自定义场景描述可替换当前所选预设…'
-                : '或输入自定义对话场景与特征（例如：我们在放学后的安静教室靠窗闲聊，语速轻缓随性）'
-            }
-            value={customSceneInputValue}
-            onChange={(e) => handleStageScene(e.target.value)}
-          />
         </div>
       </div>
     </SettingsForm>

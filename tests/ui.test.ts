@@ -1951,7 +1951,7 @@ test('DockBar & styles align .tarven-dock with DSH composer card width/radius an
   }
 });
 
-test('ModelSettings Tone section supports categorized preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
+test('ModelSettings story tone section supports categorized preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
   // Force fresh client bundle compilation so `src/tones.ts` & `ModelSettings.tsx` changes are compiled
   cachedBundleCode = null;
   const env = await bootUiPlugin({
@@ -1961,8 +1961,8 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
       revision: 11,
       user: {
         models: {},
+        coCreationScene: 'qq-chat',
         tones: {
-          coCreation: 'gentle-older-sister',
           story: '像深夜电台主持人般低缓克制',
         },
       },
@@ -1983,27 +1983,22 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
     await flushAsync();
     pageTree.rerender();
 
-    // Keeps all 12 `data-role` model rows intact alongside 2 `data-tone-role` tone rows, zero Modals
     assert.equal(pageTree.findAll((n) => Boolean(n.props['data-role'])).length, 12);
     const toneSection = pageTree.findByTestId('tarven-tone-settings');
     assert.ok(toneSection);
     const toneRows = pageTree.findAll((n) => Boolean(n.props['data-tone-role']));
     assert.deepEqual(
       toneRows.map((r) => r.props['data-tone-role']),
-      ['coCreation', 'story'],
+      ['story'],
     );
+    assert.equal(pageTree.findByTestId('tarven-scene-settings'), undefined);
     assert.equal(pageTree.findAll((n) => n.props.role === 'dialog').length, 0, 'Tone settings must not open Modal');
 
     // Initial state from stored config:
-    // - `coCreation`: preset `gentle-older-sister` -> button label `预设：温柔年上姐姐`, preview rendered, custom input empty
     // - `story`: custom tone -> button label `自定义一句话语气`, no preset preview, custom input populated
-    const coPresetBtn = pageTree.findByTestId('tarven-tone-preset-btn-coCreation')!;
     const storyPresetBtn = pageTree.findByTestId('tarven-tone-preset-btn-story')!;
-    assert.match(env.harness.mount(() => coPresetBtn, {}).text(), /预设：温柔年上姐姐/);
     assert.match(env.harness.mount(() => storyPresetBtn, {}).text(), /自定义一句话语气/);
-    assert.ok(pageTree.findByTestId('tarven-tone-preview-coCreation'));
     assert.equal(pageTree.findByTestId('tarven-tone-preview-story'), undefined);
-    assert.equal(pageTree.findByTestId('tarven-tone-custom-input-coCreation')!.props.value, '');
     assert.equal(
       pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value,
       '像深夜电台主持人般低缓克制',
@@ -2025,19 +2020,12 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
     assert.ok(pageTree.findByTestId('tarven-tone-preview-story'));
     assert.equal(pageTree.findByTestId('tarven-tone-custom-input-story')!.props.value, '');
 
-    // 2. Type custom single-sentence tone into `coCreation` input (with extra whitespace to verify normalization)
-    pageTree.findByTestId('tarven-tone-custom-input-coCreation')!.props.onChange({
+    pageTree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
       target: { value: '  语气松弛幽默，   像熟稔酒友般自然接话  ' },
     });
     pageTree.rerender();
-    assert.equal(pageTree.findByTestId('tarven-tone-preview-coCreation'), undefined);
+    assert.equal(pageTree.findByTestId('tarven-tone-preview-story'), undefined);
 
-    // 3. Click `恢复默认` (`tarven-tone-clear-btn-story`) on `story` -> stages `unset` against stored `'像深夜电台主持人般低缓克制'`
-    pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
-    pageTree.rerender();
-    assert.equal(pageTree.findByTestId('tarven-tone-clear-btn-story'), undefined);
-
-    // 4. Save via `SettingsForm` -> dispatches atomic `set` (`coCreation`) + `unset` (`story`) with `expectedRevision: 11`
     const saveBtn = pageTree.findByTestId('settings-save-btn')!;
     assert.equal(saveBtn.props.disabled, false);
     saveBtn.props.onClick();
@@ -2048,12 +2036,8 @@ test('ModelSettings Tone section supports categorized preset Menu, custom single
     assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
       {
         op: 'set',
-        path: ['tones', 'coCreation'],
-        value: '语气松弛幽默， 像熟稔酒友般自然接话',
-      },
-      {
-        op: 'unset',
         path: ['tones', 'story'],
+        value: '语气松弛幽默， 像熟稔酒友般自然接话',
       },
     ]);
 
@@ -2154,6 +2138,13 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
       }),
     );
     fs.writeFileSync(path.join(profilePaths.profileDir, 'cordis.yml'), '[]\n');
+    if (extraOverlays.length === 0) {
+      fs.writeFileSync(
+        path.join(profilePaths.profileDir, 'cordis.patch.yml'),
+        tarvenYamlSnippet.replace(/^ {4}/gm, '').trimEnd() +
+          '\n    tones:\n      coCreation: gentle-older-sister\n    coCreationScene: qq-chat\n',
+      );
+    }
 
     const runtimeOverlays = [
       ...appBoot.loadOverlayPatches('dsh', profilePaths.runtimePatchPath),
@@ -2215,7 +2206,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         () =>
           shadowed.ctx.settings.mutate(
             'dsh-tarven-plugin',
-            [{ op: 'set', path: ['tones', 'coCreation'], value: 'gentle-older-sister' }],
+            [{ op: 'set', path: ['tones', 'story'], value: 'teahouse-storyteller' }],
             0,
           ),
         /overridden by a home patch or command-line overlay/,
@@ -2233,6 +2224,7 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
 
       const listeners = new Set<() => void>();
       let lastMutatePromise: Promise<boolean> = Promise.resolve(true);
+      let lastMutationError: unknown;
       const readDescriptor = () =>
         live.ctx.settings
           .describe({ redactSecrets: true })
@@ -2257,11 +2249,14 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         mutate(ops: any[], expectedRevision?: number) {
           const p = (async () => {
             try {
-              await live.ctx.settings.mutate('dsh-tarven-plugin', ops, expectedRevision);
+              // The real RPC decodes the browser's operations into host objects.
+              const hostOps = JSON.parse(JSON.stringify(ops));
+              await live.ctx.settings.mutate('dsh-tarven-plugin', hostOps, expectedRevision);
               for (const l of listeners) l();
               return true;
-            } catch {
+            } catch (error) {
               // Mirrors `ConfigFormController.recover`: refresh descriptor on rejection and return false
+              lastMutationError = error;
               readDescriptor();
               for (const l of listeners) l();
               return false;
@@ -2279,10 +2274,20 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         await flushAsync();
         pageTree.rerender();
 
-        // Save 1: Select preset `温柔年上姐姐` (`gentle-older-sister`) for `coCreation` when `tones` key is absent in cordis.patch.yml
-        pageTree.findByTestId('tarven-tone-preset-btn-coCreation')!.props.onClick();
+        assert.deepEqual(readDescriptor().user, { tones: {} });
+        assert.equal(pageTree.findByTestId('tarven-tone-preset-btn-coCreation'), undefined);
+        assert.equal(pageTree.findByTestId('tarven-scene-settings'), undefined);
+
+        const coCreationRow = pageTree.findAll((n) => n.props['data-role'] === 'coCreation')[0]!;
+        const modelButton = env.harness.mount(() => coCreationRow, {}).findAll((n) => n.type === 'button')[0]!;
+        modelButton.props.onClick();
         pageTree.rerender();
-        pageTree.findButton('温柔年上姐姐')!.props.onClick();
+        pageTree.findButton('DeepSeek R1')!.props.onClick();
+        pageTree.rerender();
+
+        pageTree.findByTestId('tarven-tone-preset-btn-story')!.props.onClick();
+        pageTree.rerender();
+        pageTree.findButton('茶馆醒木说书人')!.props.onClick();
         pageTree.rerender();
 
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
@@ -2290,75 +2295,41 @@ test('ModelSettings Tone & Model persistence through real DSH ConfigEditor + Set
         await flushAsync();
         pageTree.rerender();
 
+        const expectedModel = { provider: 'deepseek-official', model: 'deepseek-reasoner' };
+        assert.ifError(lastMutationError);
         assert.doesNotMatch(pageTree.text(), /保存配置失败/);
         assert.equal(readDescriptor().revision, 1);
-        assert.deepEqual(live.getLiveConfig().tones.get(), { coCreation: 'gentle-older-sister' });
-        assert.equal(live.getMountCount(), 1, 'volatile tone edit must update live without remounting');
+        assert.equal(live.getLiveConfig().tones.get().story, 'teahouse-storyteller');
+        assert.deepEqual(live.getLiveConfig().models.get().coCreation, expectedModel);
+        assert.equal(live.getMountCount(), 1, 'volatile edits must update live without remounting');
 
         const persistedYaml = fs.readFileSync(
           path.join(live.profilePaths.profileDir, 'cordis.patch.yml'),
           'utf-8',
         );
-        assert.match(persistedYaml, /gentle-older-sister/);
+        assert.match(persistedYaml, /teahouse-storyteller/);
         assert.match(persistedYaml, /!!js/);
 
-        // Save 2 (consecutive save): Enter custom `story` tone and save again with updated revision
-        pageTree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
-          target: { value: '沉静克制，带冷冽海风质感' },
-        });
-        pageTree.rerender();
-        pageTree.findByTestId('settings-save-btn')!.props.onClick();
-        await lastMutatePromise;
-        await flushAsync();
-        pageTree.rerender();
-
-        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
-        assert.equal(readDescriptor().revision, 2);
-        assert.deepEqual(live.getLiveConfig().tones.get(), {
-          coCreation: 'gentle-older-sister',
-          story: '沉静克制，带冷冽海风质感',
-        });
-
-        // Save 3: Clear both tones back to default (`unset`)
-        pageTree.findByTestId('tarven-tone-clear-btn-coCreation')!.props.onClick();
         pageTree.findByTestId('tarven-tone-clear-btn-story')!.props.onClick();
         pageTree.rerender();
+        const updatedModelRow = pageTree.findAll((n) => n.props['data-role'] === 'coCreation')[0]!;
+        env.harness.mount(() => updatedModelRow, {}).findAll((n) => n.type === 'button')[0]!.props.onClick();
+        pageTree.rerender();
+        pageTree.findButton('沿用默认')!.props.onClick();
+        pageTree.rerender();
         pageTree.findByTestId('settings-save-btn')!.props.onClick();
         await lastMutatePromise;
         await flushAsync();
         pageTree.rerender();
 
+        assert.ifError(lastMutationError);
         assert.doesNotMatch(pageTree.text(), /保存配置失败/);
-        assert.equal(readDescriptor().revision, 3);
-        assert.deepEqual(live.getLiveConfig().tones.get(), {});
+        assert.equal(readDescriptor().revision, 2);
+        assert.equal(live.getLiveConfig().tones.get().story, undefined);
+        assert.equal(live.getLiveConfig().models.get().coCreation?.provider, undefined);
+        assert.equal(live.getLiveConfig().models.get().coCreation?.model, undefined);
         assert.equal(live.getLiveConfig().workspaceDirectory, live.profilePaths.workspaceDir);
-
-        // Save 4: Select orthogonal Chat Scene `qq-chat` (`QQ / 微信即时私聊`) and verify volatile hot-reload
-        pageTree.findByTestId('tarven-scene-preset-btn')!.props.onClick();
-        pageTree.rerender();
-        pageTree.findButton('QQ / 微信即时私聊')!.props.onClick();
-        pageTree.rerender();
-        pageTree.findByTestId('settings-save-btn')!.props.onClick();
-        await lastMutatePromise;
-        await flushAsync();
-        pageTree.rerender();
-
-        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
-        assert.equal(readDescriptor().revision, 4);
-        assert.equal(live.getLiveConfig().coCreationScene.get(), 'qq-chat');
-        assert.equal(live.getMountCount(), 1, 'volatile coCreationScene edit must update live without remounting');
-
-        // Save 5: Clear Chat Scene via `tarven-scene-clear-btn` (`unset`) back to `''`
-        pageTree.findByTestId('tarven-scene-clear-btn')!.props.onClick();
-        pageTree.rerender();
-        pageTree.findByTestId('settings-save-btn')!.props.onClick();
-        await lastMutatePromise;
-        await flushAsync();
-        pageTree.rerender();
-
-        assert.doesNotMatch(pageTree.text(), /保存配置失败/);
-        assert.equal(readDescriptor().revision, 5);
-        assert.equal(live.getLiveConfig().coCreationScene.get(), '');
+        assert.equal(live.getMountCount(), 1);
 
         pageTree.unmount();
       } finally {
@@ -2416,7 +2387,7 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     tree.rerender();
 
     // 1. Edit tone then revert back to empty (`!isDirty`), advance external revision `5` -> `8`, then edit again
-    const input = tree.findByTestId('tarven-tone-custom-input-coCreation')!;
+    const input = tree.findByTestId('tarven-tone-custom-input-story')!;
     input.props.onChange({ target: { value: '临时草稿' } });
     tree.rerender();
     input.props.onChange({ target: { value: '' } });
@@ -2426,8 +2397,8 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     for (const l of listeners) l();
     tree.rerender();
 
-    tree.findByTestId('tarven-tone-custom-input-coCreation')!.props.onChange({
-      target: { value: '像温和耐心的向导' },
+    tree.findByTestId('tarven-tone-custom-input-story')!.props.onChange({
+      target: { value: '叙述克制，节奏舒缓' },
     });
     tree.rerender();
 
@@ -2440,8 +2411,8 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     assert.equal(seenRevisions[0], 8, 'must capture fresh revision 8 after reverted draft, not stale 5');
     assert.match(tree.text(), /保存配置失败，请刷新后重试。/);
     assert.equal(
-      tree.findByTestId('tarven-tone-custom-input-coCreation')!.props.value,
-      '像温和耐心的向导',
+      tree.findByTestId('tarven-tone-custom-input-story')!.props.value,
+      '叙述克制，节奏舒缓',
       'staged draft must stay preserved after save failure',
     );
 
@@ -2454,85 +2425,6 @@ test('ModelSettings refreshes stagedRevision after reverted edits or failed save
     assert.doesNotMatch(tree.text(), /保存配置失败/);
 
     tree.unmount();
-  } finally {
-    env.disposeAll();
-  }
-});
-
-test('ModelSettings Chat Scene section supports preset Menu, custom single-line input, reset to default, and SettingsForm save/unset ops without Modals', async () => {
-  cachedBundleCode = null;
-  const env = await bootUiPlugin({
-    configSnapshot: {
-      status: 'ready',
-      writable: true,
-      revision: 3,
-      user: {
-        models: {},
-        tones: { coCreation: 'gentle-older-sister' },
-        coCreationScene: 'qq-chat',
-      },
-      value: {},
-    },
-  });
-
-  try {
-    const bundleConfigSlot = env.registeredSlots.get('plugins.bundle.config')![0]!;
-    const summaryTree = env.harness.mount(bundleConfigSlot.component, { view: 'summary' });
-    assert.match(summaryTree.text(), /共创对话场景/);
-    summaryTree.unmount();
-
-    const pageTree = env.harness.mount(bundleConfigSlot.component, { view: 'page' });
-    await flushAsync();
-    pageTree.rerender();
-
-    assert.ok(pageTree.findByTestId('tarven-scene-settings'));
-    assert.equal(pageTree.findAll((n) => n.props.role === 'dialog').length, 0, 'Scene settings must not open Modal');
-
-    const presetBtn = pageTree.findByTestId('tarven-scene-preset-btn')!;
-    assert.match(env.harness.mount(() => presetBtn, {}).text(), /场景：QQ \/ 微信即时私聊/);
-    assert.ok(pageTree.findByTestId('tarven-scene-preview'));
-    assert.equal(pageTree.findByTestId('tarven-scene-custom-input')!.props.value, '');
-
-    // 1. Open Menu and select `Reddit / 论坛帖子版聊` (`reddit-thread`)
-    presetBtn.props.onClick();
-    pageTree.rerender();
-    pageTree.findButton('Reddit / 论坛帖子版聊')!.props.onClick();
-    pageTree.rerender();
-    assert.match(
-      env.harness.mount(() => pageTree.findByTestId('tarven-scene-preview')!, {}).text(),
-      /楼中楼/,
-    );
-
-    const saveBtn = pageTree.findByTestId('settings-save-btn')!;
-    saveBtn.props.onClick();
-    await flushAsync();
-    assert.equal(env.configMutations.length, 1);
-    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
-      { op: 'set', path: ['coCreationScene'], value: 'reddit-thread' },
-    ]);
-
-    // 2. Enter custom scene text with extra whitespace -> normalizes on save
-    pageTree.findByTestId('tarven-scene-custom-input')!.props.onChange({
-      target: { value: '  放学后的安静教室靠窗闲聊，   语速轻缓  ' },
-    });
-    pageTree.rerender();
-    assert.equal(pageTree.findByTestId('tarven-scene-preview'), undefined);
-    pageTree.findByTestId('settings-save-btn')!.props.onClick();
-    await flushAsync();
-    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[1]!.ops)), [
-      { op: 'set', path: ['coCreationScene'], value: '放学后的安静教室靠窗闲聊， 语速轻缓' },
-    ]);
-
-    // 3. Click `恢复默认` (`tarven-scene-clear-btn`) -> dispatches `unset` against stored `'qq-chat'`
-    pageTree.findByTestId('tarven-scene-clear-btn')!.props.onClick();
-    pageTree.rerender();
-    pageTree.findByTestId('settings-save-btn')!.props.onClick();
-    await flushAsync();
-    assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[2]!.ops)), [
-      { op: 'unset', path: ['coCreationScene'] },
-    ]);
-
-    pageTree.unmount();
   } finally {
     env.disposeAll();
   }

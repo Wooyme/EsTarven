@@ -2,14 +2,10 @@ import { z } from 'zod';
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 
 export {
-  CHAT_SCENE_PRESETS,
   TONE_PRESETS,
   TONE_ROLES,
-  findChatScenePreset,
   findTonePreset,
-  resolveChatScenePrompt,
   resolveTonePrompt,
-  type ChatScenePreset,
   type TonePreset,
   type ToneRole,
   type ToneRoutes,

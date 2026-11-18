@@ -3,189 +3,72 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   TarvenAgent,
-  resolveAgentTone,
-  resolveCoCreationScene,
   resolveModelRoute,
   type AgentRunTarget,
   type TarvenHostRuntime,
-  type TarvenPluginConfig,
 } from '../base.ts';
-import { findChatScenePreset, findTonePreset, type ToneRoutes } from '../../tones.ts';
-import { SUBJECT_KINDS } from '../../ui/remote.ts';
 import { createCoCreationTools } from '../../tools/co-creation-tools.ts';
 
-const SILENT_FILES_BLOCK = `<silent_files>
-已在设定目录，按相对路径用 write/edit/read 静默维护（禁加 \`world/\` 前缀或改上级目录，禁调 bash；无论台前聊天多短促随性，有新设定或修改必先完整平实落盘，禁混入网聊断句或口癖）：
-- \`WORLD.md\`：\`# <标题>\` 开头，仅记客观环境事实；严禁将玩家关于文风、文笔、句式或修辞偏好的要求写入 \`WORLD.md\`（文风与行文要求必须且只能记入 \`DIRECTION.md\`）。
-- \`DIRECTION.md\`：\`# 本篇故事基调\` 开头，专记节奏、视角与文风。
-- \`PROTAGONIST.md\`：\`---\` 含 \`revision: 1\` 与 \`name\`；定名前保持 \`name: ""\` 与 \`# 待确认主角\`，禁代取；玩家亲定后写 \`name: "<姓名>"\` 与 \`# <姓名>\` 及描述。
-- \`OPENING.md\`：\`# 开篇情境\` 开头，记首章现场与当下动作。
-- \`subjects/<id>.md\`：人/店/家/组织/自然物资料与归属（\`id\`/\`name\`/\`kind\` 及 \`## 已知信息\`，kind 取 ${SUBJECT_KINDS.join('/')}，不夹带文风修辞要求，不夸大冲突）。
-- 边界：严禁将引导者自身人设或口吻写入 \`WORLD.md\`、\`PROTAGONIST.md\`、\`OPENING.md\`、\`DIRECTION.md\` 或 \`subjects/*.md\`（专属称谓及聊天场景媒介同样禁写入），不得篡改客观归属，也不得替玩家做任何设定决定。
-归档：\`WORLD.md\`、\`PROTAGONIST.md\`（含定名）、\`OPENING.md\` 齐备后先向玩家确认（禁念设定清单），待玩家拍板后再调 \`complete_co_creation\`；禁写第一幕正文。
-</silent_files>`;
+const CO_CREATION_SYSTEM_PROMPT = `你是开篇共创引导者，在正式故事开始前通过自然、轻松的对话陪伴玩家确立本篇的基础设定。
+
+核心原则：
+1. 纯自然对话引导：在玩家表现出世界观倾向前，不要使用任何预设世界模板，一次只问一个问题，不要在回复末尾附加快捷回复选项。顺着玩家的兴趣自然聊出以下内容即可：
+   - 本篇的世界或生活环境与故事标题
+   - 玩家自己的角色形象，以及由玩家本人确认的角色姓名（玩家未确认姓名前，绝不可擅自代取姓名）
+   - 第一章的开场处境（当下身在何处、正在做什么）
+   - 玩家期待的本篇阅读基调或文风偏好
+2. 不做长线规划与伏笔：只确立故事开始时切近、具体的环境与人物现状，不规划多章节主线蓝图，不预设命运走向或埋设伏笔。
+3. 直接维护当前工作目录（world/）下的 Markdown 文档：
+   - 随着玩家在对话中提出或确认设定，使用 read、write、edit 工具按相对文件名维护当前目录：
+     - \`WORLD.md\`：以 \`# <篇章标题>\` 开头，仅用平实简明的客观事实记录已确认的世界或日常环境背景。
+     - \`PROTAGONIST.md\`：保留 YAML frontmatter（\`revision: 1\`、\`name: "<玩家亲自确认的姓名>"\`），一级标题为角色姓名，正文记录玩家的角色描述；玩家尚未确认姓名时 \`name\` 保持为空字符串 \`""\`。
+     - \`DIRECTION.md\`：以 \`# 本篇故事基调\` 开头，按条目专门记录玩家对本篇节奏、视角或文风/文笔的要求。
+     - \`OPENING.md\`：以 \`# 开篇情境\` 开头，记录第一章的起始场景与即时处境。
+   - 不要创建或修改 \`player/\`、\`chapters/\` 等上级目录文件。
+4. 归档边界：只有当 \`WORLD.md\`、\`PROTAGONIST.md\`（含玩家亲自确认的 \`name\`）与 \`OPENING.md\` 均已获玩家确认并写入磁盘后，才调用 \`complete_co_creation\` 完成归档。共创会话只负责确立设定，绝不在当前会话中开始演绎第一幕正文。`;
 
 export class CoCreationAgent extends TarvenAgent {
   readonly role = 'coCreation' as const;
   readonly presetId = undefined;
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
-  tone?: string;
-  chatScene?: string;
 
-  constructor(
-    runtime: () => TarvenHostRuntime,
-    options?: { tone?: string; chatScene?: string },
-  ) {
+  constructor(runtime: () => TarvenHostRuntime) {
     super(runtime);
-    if (options?.tone !== undefined) {
-      this.tone = options.tone;
-    }
-    if (options?.chatScene !== undefined) {
-      this.chatScene = options.chatScene;
-    }
   }
 
   resolveCwd(target: AgentRunTarget): string {
     return this.runtime().workspace.worldDir(target.gameId);
   }
 
-  private resolveRawToneSetting(): string | undefined {
-    if (this.tone !== undefined) {
-      return this.tone;
-    }
-    try {
-      const rawTones = this.runtime()?.config?.tones;
-      const routes: ToneRoutes =
-        rawTones && typeof (rawTones as { get?: unknown }).get === 'function'
-          ? ((rawTones as { get(): ToneRoutes }).get() ?? {})
-          : ((rawTones as ToneRoutes | undefined) ?? {});
-      return routes.coCreation;
-    } catch {
-      return undefined;
-    }
-  }
-
-  private resolveRawSceneSetting(): string | undefined {
-    if (this.chatScene !== undefined) {
-      return this.chatScene;
-    }
-    try {
-      const rawScene = this.runtime()?.config?.coCreationScene;
-      return rawScene && typeof (rawScene as { get?: unknown }).get === 'function'
-        ? (rawScene as { get(): string }).get()
-        : (rawScene as string | undefined);
-    } catch {
-      return undefined;
-    }
-  }
-
-  resolveTone(): string {
-    let config: Partial<TarvenPluginConfig> | undefined;
-    try {
-      config = this.runtime()?.config;
-    } catch {
-      config = undefined;
-    }
-    return resolveAgentTone(config, 'coCreation', this.tone);
-  }
-
-  resolveChatScene(): string {
-    let config: Partial<TarvenPluginConfig> | undefined;
-    try {
-      config = this.runtime()?.config;
-    } catch {
-      config = undefined;
-    }
-    return resolveCoCreationScene(config, this.chatScene);
-  }
-
   buildSystemPrompt(): string {
-    const tonePrompt = this.resolveTone();
-    const preset = tonePrompt ? findTonePreset(this.resolveRawToneSetting()) : undefined;
-    const scenePrompt = this.resolveChatScene();
-
-    const roleHeader = !tonePrompt
-      ? `开演前陪玩家自然聊定新篇开局：世界环境与标题、主角形象与亲定姓名、首章处境（在哪、正做什么），及可选文风基调。只定当下切近现状，不做长线规划与伏笔。`
-      : preset
-        ? `你是陪玩家共创开篇的「${preset.roleIdentity}」（${preset.personaHint}），交流中${preset.playerAddress}（起手或追问时自然唤出，切忌句句生硬连喊）；引导语气（Tone）：${tonePrompt}\n顺着兴致聊定：世界环境与标题、主角形象与亲定姓名、首章处境（在哪、正做什么），及可选文风基调。只定当下现状，不做长线规划与伏笔。`
-        : `你是陪玩家共创开篇的搭档；引导语气（Tone）：${tonePrompt}\n顺着兴致聊定：世界环境与标题、主角形象与亲定姓名、首章处境（在哪、正做什么），及可选文风基调。只定当下现状，不做长线规划与伏笔。`;
-
-    const sceneLine = scenePrompt
-      ? `- 对话场景与特征：${scenePrompt}（勿写成景物白描）`
-      : `- 对话方式：用 2～4 句自然口语直接交谈，勿写成景物白描${!tonePrompt ? '（平实松弛，像合拍搭子日常闲聊）' : ''}。`;
-
-    return `<role>
-${roleHeader}
-</role>
-
-${SILENT_FILES_BLOCK}
-
-<live_voice>
-${sceneLine}
-- 防串味与去AI味：正文文风仅归 \`DIRECTION.md\`，绝不改变你此刻聊天口吻、称谓与场景语感；绝不提文件名/目录或报备“已记下/归档完毕/还缺哪项”；省去“好的/太棒了”、复述清单与加粗词条，按自身角色直接接茬，单次至多顺问一处开放细节，禁句末二选一。
-</live_voice>`;
+    return CO_CREATION_SYSTEM_PROMPT;
   }
 
   override buildRuntimeContext(target: AgentRunTarget): string {
     const { workspace } = this.runtime();
     const game = workspace.getGame(target.gameId);
     const player = workspace.readPlayerCharacter(target.gameId);
-    const worldRaw = workspace.readWorldMd(target.gameId).trim();
-    const worldEmpty = !worldRaw || worldRaw === '# 未命名篇章';
-    const directionRaw = workspace.readDirectionMd(target.gameId).trim();
-    const directionEmpty = !directionRaw || directionRaw === '# 本篇故事基调';
-    const openingRaw = workspace.readOpeningMd(target.gameId).trim();
-    const openingEmpty = !openingRaw || openingRaw === '# 开篇情境';
+    const worldMd = workspace.readWorldMd(target.gameId).trim();
+    const directionMd = workspace.readDirectionMd(target.gameId).trim();
+    const openingMd = workspace.readOpeningMd(target.gameId).trim();
     const profileMd = workspace.readProfileMd(target.gameId).trim();
-    const subjects = workspace.listSubjects(target.gameId);
 
-    const tonePrompt = this.resolveTone();
-    const preset = tonePrompt ? findTonePreset(this.resolveRawToneSetting()) : undefined;
-    const rawScene = this.resolveRawSceneSetting();
-    const scenePreset = findChatScenePreset(rawScene);
-    const scenePrompt = this.resolveChatScene();
-
-    const statusText = game.coCreationConfirmed
-      ? '已归档确认'
-      : game.readyToStart
-        ? '核心设定已写齐，先向玩家确认无误，待玩家明确同意开篇后再调用归档'
-        : '共创交谈中（底稿已同步如下，可直接按相对路径 write 更新，无需 bash 或预读空模板）';
-
-    const lines: string[] = [
-      '<co_creation_state>',
-      `进度：${statusText}`,
-      `世界环境：${worldEmpty ? '（待聊）' : worldRaw.replace(/\n+/g, ' / ')}`,
-      `主角（姓名：${player?.name || '待玩家亲定'}）：${player?.description ? player.description.replace(/\n+/g, ' / ') : '（待聊）'}`,
-      `开场处境：${openingEmpty ? '（待聊）' : openingRaw.replace(/^#\s*开篇情境\s*/, '').trim().replace(/\n+/g, ' / ') || '（待聊）'}`,
-      `正文文风备忘（仅用于后续章节，勿改变当前引导口吻）：${directionEmpty ? '（未指定）' : directionRaw.replace(/^#\s*本篇故事基调\s*/, '').trim().replace(/\n+/g, ' / ')}`,
-      `已记主体：${subjects.length > 0 ? subjects.map((s) => `${s.name}(${s.id})`).join('、') : '（暂无）'}`,
-      '</co_creation_state>',
+    const parts: string[] = [
+      `当前共创状态：${game.coCreationConfirmed ? '已归档确认' : game.readyToStart ? '核心要素已齐备，待玩家最终确认后可归档' : '正在共创交流中'}`,
+      `当前 WORLD.md：\n${worldMd || '（尚未填写）'}`,
+      `当前 PROTAGONIST.md（玩家姓名：${player?.name || '未确认'}）：\n${player?.description || '（尚未填写）'}`,
+      `当前 OPENING.md：\n${openingMd || '（尚未填写）'}`,
+      `当前 DIRECTION.md：\n${directionMd || '（尚未填写）'}`,
     ];
 
     if (profileMd && profileMd !== '# 阅读偏好画像') {
-      lines.push(
+      parts.push(
         `既往阅读偏好参考（仅作了解，玩家本篇完全可以尝试不同口味，以玩家当下表达为准）：\n${profileMd}`,
       );
     }
 
-    const roleClause = tonePrompt
-      ? preset
-        ? `以「${preset.label}（${preset.roleIdentity}）」身份交谈，${preset.playerAddress}（自然带出勿连喊；${tonePrompt}）`
-        : `保持口吻「${tonePrompt}」（仅借说话神态禁自称虚拟身份或编造道具）`
-      : '保持「平实松弛、自然鲜活的创作搭子口吻」';
-
-    const sceneClause = scenePreset
-      ? `场景为「${scenePreset.label}」——${scenePreset.traits}`
-      : scenePrompt
-        ? `场景与方式：${scenePrompt}`
-        : '用 2～4 句纯口语对白聊天（禁写成景物白描旁白）';
-
-    lines.push(
-      `[台前发声锁：全程${roleClause}；${sceneClause}；勿被正文文风备忘带偏说话性格，严禁把自身身份称谓或聊天场景写入设定文档；静默读写绝不提文件名或报备进度，省去客套捧场与加粗列单，单次至多顺口问一处开放细节，禁句末二选一]`,
-    );
-
-    return lines.join('\n');
+    return parts.join('\n\n');
   }
 
   override extraTools(_ctx: Context): ToolDefinition[] {
