@@ -377,7 +377,8 @@ test(
     assert.equal(TARVEN_RPC_METHODS.includes('flowWishSubmit'), true);
     assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantOpen'));
     assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantConfirm'));
-    assert.equal(TARVEN_RPC_METHODS.length, 22);
+    assert.ok(TARVEN_RPC_METHODS.includes('gamesDelete'));
+    assert.equal(TARVEN_RPC_METHODS.length, 23);
   }),
 );
 

@@ -32,6 +32,12 @@ export interface CodexFocusRequest {
   entityId?: string;
 }
 
+export interface DeleteSaveTarget {
+  workspaceId: string;
+  gameId: string;
+  title: string;
+}
+
 export interface PendingReviewInteraction {
   readonly key: string;
   readonly kind: 'tarven-review';
@@ -57,6 +63,8 @@ export interface TarvenStoreSnapshot {
   revision: number;
   dashboards: ReadonlyMap<string, DashboardState>;
   workspaceGames: ReadonlyMap<string, string>;
+  deletingWorkspaces: ReadonlySet<string>;
+  deleteSaveTarget: DeleteSaveTarget | null;
   consultations: ReadonlyMap<string, readonly ConsultationReviewRow[]>;
   dismissedFailures: ReadonlySet<string>;
   codexFocus: CodexFocusRequest | null;
@@ -78,6 +86,9 @@ export class TarvenUiController {
   private readonly listeners = new Set<() => void>();
   private dashboards = new Map<string, DashboardState>();
   private workspaceGames = new Map<string, string>();
+  private deletingWorkspaces = new Set<string>();
+  private workspaceRefresh = 0;
+  private deleteSaveTarget: DeleteSaveTarget | null = null;
   private consultations = new Map<string, readonly ConsultationReviewRow[]>();
   private dismissedFailures = new Set<string>();
   private activatedSessions = new Set<string>();
@@ -109,6 +120,8 @@ export class TarvenUiController {
       revision: this.revision,
       dashboards: this.dashboards,
       workspaceGames: this.workspaceGames,
+      deletingWorkspaces: this.deletingWorkspaces,
+      deleteSaveTarget: this.deleteSaveTarget,
       consultations: this.consultations,
       dismissedFailures: this.dismissedFailures,
       codexFocus: this.codexFocus,
@@ -185,19 +198,60 @@ export class TarvenUiController {
   }
 
   async refreshWorkspaceGames(): Promise<void> {
+    const refresh = ++this.workspaceRefresh;
     try {
       const rows = await this.call('workspaceGames', {});
+      if (refresh !== this.workspaceRefresh) return;
       const next = new Map<string, string>();
+      const deleting = new Set<string>();
       for (const row of rows) {
         if (row.workspaceId && row.gameId) {
           next.set(row.workspaceId, row.gameId);
+          if (row.deleting) deleting.add(row.workspaceId);
         }
       }
       this.workspaceGames = next;
+      this.deletingWorkspaces = deleting;
       this.emit();
     } catch {
       // Keep previous workspace mapping on transient poll errors.
     }
+  }
+
+  requestDeleteSave(target: DeleteSaveTarget | null): void {
+    this.deleteSaveTarget = target;
+    this.emit();
+  }
+
+  async deleteSave({ gameId, workspaceId }: DeleteSaveTarget): Promise<void> {
+    const { sessionIds } = await this.call('gamesDelete', { gameId, workspaceId });
+    this.consultations = new Map(this.consultations);
+    for (const id of sessionIds) {
+      this.bridge.uiWorkspace?.closeSession?.(id);
+      this.consultations.delete(id);
+      this.pendingDisposers.get(id)?.dispose();
+      this.pendingDisposers.delete(id);
+      this.activatedSessions.delete(id);
+    }
+    if (this.flowWishModal.sessionId && sessionIds.includes(this.flowWishModal.sessionId)) {
+      this.flowWishModal = { sessionId: null, source: 'toolbar' };
+    }
+    this.workspaceRefresh += 1;
+    this.workspaceGames = new Map(this.workspaceGames);
+    this.workspaceGames.delete(workspaceId);
+    this.deletingWorkspaces = new Set(this.deletingWorkspaces);
+    this.deletingWorkspaces.delete(workspaceId);
+    this.dashboards = new Map([...this.dashboards].filter(([, dashboard]) => dashboard.game?.gameId !== gameId));
+    this.newStoryModal = {
+      ...this.newStoryModal,
+      games: this.newStoryModal.games.filter(game => game.gameId !== gameId),
+    };
+    if (this.chapterSetupTarget?.gameId === gameId) {
+      this.chapterSetupTarget = null;
+      this.bridge.layout?.selectPanel?.(null);
+    }
+    this.requestDeleteSave(null);
+    void this.bridge.sessions?.refresh?.()?.catch(() => {});
   }
 
   async refreshSessionState(sessionId: string): Promise<DashboardState | null> {

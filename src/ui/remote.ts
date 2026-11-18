@@ -330,6 +330,7 @@ export interface PreferenceCorrectionInput {
 export const TARVEN_RPC_METHODS = [
   'gamesList',
   'workspaceGames',
+  'gamesDelete',
   'workspaceState',
   'state',
   'bind',
@@ -361,7 +362,11 @@ export interface TarvenRpcMap {
   };
   workspaceGames: {
     input: Record<string, never>;
-    output: { workspaceId: string; gameId: string }[];
+    output: { workspaceId: string; gameId: string; deleting?: boolean }[];
+  };
+  gamesDelete: {
+    input: { workspaceId: string; gameId: string };
+    output: { deleted: true; sessionIds: string[] };
   };
   workspaceState: {
     input: { workspaceId: string };

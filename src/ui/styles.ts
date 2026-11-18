@@ -274,6 +274,10 @@ export const TARVEN_STYLES_CSS = `
   margin: 0 auto;
 }
 
+.tv-delete-save-action:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 .tv-event-card {
   display: flex;
   flex-direction: column;

@@ -666,6 +666,7 @@ async function bootUiPlugin(options: {
   const defaultHandlers: Record<string, (input: any) => any> = {
     gamesList: () => defaultDash.games,
     workspaceGames: () => [{ workspaceId: 'ws-1', gameId: 'g-1' }],
+    gamesDelete: () => ({ deleted: true, sessionIds: [] }),
     workspaceState: () => defaultDash,
     state: () => defaultDash,
     bind: () => ({ ok: true }),
@@ -1034,15 +1035,60 @@ test('Client bundle compiles cleanly and registers all native DSH slots, workspa
       'dsh-tarven-plugin#dsh-tarven-plugin',
     );
 
-    // Workspace context menu offers mainline + episode actions only for Tarven game workspaces
+    // Tarven actions are scoped to the Workspace owning the save.
     const wsMenu = env.registeredMenus.find((m) => m.id === 'tarven.chapters');
     assert.ok(wsMenu);
     assert.equal(wsMenu.resolve({ workspaceId: 'non-tarven-ws' }).length, 0);
     const actions = wsMenu.resolve({ workspaceId: 'ws-1' });
     assert.deepEqual(
       JSON.parse(JSON.stringify(actions.map((a: any) => a.label))),
-      ['开启新主线章节', '开启新单元剧'],
+      ['开启新主线章节', '开启新单元剧', '删除存档'],
     );
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('删除存档 confirms the captured workspace, handles failure and disables duplicate confirmation', async () => {
+  const result = Promise.withResolvers<{ deleted: true; sessionIds: string[] }>();
+  let attempts = 0;
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      gamesDelete: () => {
+        if (attempts++ === 0) throw new Error('存档删除未完成，请重试');
+        return result.promise;
+      },
+    },
+  });
+  try {
+    const menu = env.registeredMenus.find(item => item.id === 'tarven.chapters')!;
+    const overlay = env.registeredSlots.get('shell.overlay')!
+      .find(item => item.options.id === 'tarven-delete-save')!;
+    const tree = env.harness.mount(overlay.component, {});
+    const action = menu.resolve({ workspaceId: 'ws-1', displayTitle: '雾港' }).at(-1);
+    assert.equal(action.label, '删除存档');
+    assert.equal(action.danger, true);
+    action.run();
+    assert.match(tree.text(), /永久删除「雾港」的全部会话和存档文件/);
+    tree.findButton('取消')!.props.onClick();
+    assert.equal(attempts, 0);
+
+    action.run();
+    tree.findButton('删除存档')!.props.onClick();
+    await flushAsync();
+    assert.match(tree.text(), /存档删除未完成，请重试/);
+    const confirm = tree.findButton('删除存档')!.props.onClick;
+    confirm();
+    confirm();
+    assert.equal(attempts, 2);
+    assert.equal(tree.findButton('取消')!.props.disabled, true);
+    result.resolve({ deleted: true, sessionIds: ['sess-play'] });
+    await flushAsync();
+    assert.equal(tree.findAll(node => node.props.role === 'dialog').length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.rpcCalls.filter(call => call.method === 'gamesDelete'))), [
+      { method: 'gamesDelete', input: { workspaceId: 'ws-1', gameId: 'g-1' } },
+      { method: 'gamesDelete', input: { workspaceId: 'ws-1', gameId: 'g-1' } },
+    ]);
   } finally {
     env.disposeAll();
   }

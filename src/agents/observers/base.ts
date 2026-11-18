@@ -476,6 +476,7 @@ function buildFeedbackTaskPrompt(params: {
  */
 export class ObserverCoordinator implements ObserverCoordinatorPort {
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly gameControllers = new Map<string, AbortController>();
   private readonly shutdownController = new AbortController();
   private failures: FeedbackFailureNotice[] = [];
   private disposed = false;
@@ -528,10 +529,18 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
       throw new Error(`未知观察领域：${String(domain)}`);
     }
 
-    return this.enqueueDomainTask(feedback.gameId, domain, async () => {
+    const gameId = feedback.gameId;
+    const controller = this.gameControllers.get(gameId) ?? new AbortController();
+    this.gameControllers.set(gameId, controller);
+    const combinedSignal = AbortSignal.any([
+      this.shutdownController.signal,
+      controller.signal,
+      ...(context.signal ? [context.signal] : []),
+    ]);
+    return this.enqueueDomainTask(gameId, domain, async () => {
+      combinedSignal.throwIfAborted();
       const host = this.runtime();
       const ws = host.workspace;
-      const gameId = feedback.gameId;
       ws.ensureObserverDirectories(gameId);
 
       // Idempotency check: skip if this feedback eventId was already completed for this domain
@@ -559,9 +568,6 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
       );
 
       const observerAgent = this.resolveDomainAgent(domain);
-      const combinedSignal = context.signal
-        ? AbortSignal.any([context.signal, this.shutdownController.signal])
-        : this.shutdownController.signal;
 
       let updatedSummary = false;
       try {
@@ -581,6 +587,7 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
           signal: combinedSignal,
         });
 
+        combinedSignal.throwIfAborted();
         const analysis = parseObserverAnalysis(spawnResult.structured, domain);
 
         if (analysis.actualKeywords.length > 0) {
@@ -692,6 +699,15 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
       updatedSummary: res.updatedSummary,
       ...(res.nativeSessionId ? { nativeSessionId: res.nativeSessionId } : {}),
     }));
+  }
+
+  async cancelGame(gameId: string): Promise<void> {
+    const controller = this.gameControllers.get(gameId);
+    controller?.abort(new Error('存档正在删除'));
+    await this.withStablePlayer(gameId, () => {
+      this.gameControllers.delete(gameId);
+      this.failures = this.failures.filter(failure => failure.gameId !== gameId);
+    });
   }
 
   enqueueFeedback(

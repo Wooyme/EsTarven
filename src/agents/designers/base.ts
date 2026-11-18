@@ -180,6 +180,12 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
       .map((e) => structuredClone(e.row));
   }
 
+  forgetGame(gameId: string): void {
+    for (const [id, entry] of this.entries) {
+      if (entry.row.gameId === gameId) this.entries.delete(id);
+    }
+  }
+
   async runCharacterReview(params: {
     gameId: string;
     chapterId: string;

@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
+import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import {
   OBSERVER_DOMAINS,
   type ChapterRecord,
@@ -50,6 +50,7 @@ import {
 } from './story/index.ts';
 import { WishAssistant, completedActionSeqs } from './story/wish-assistant.ts';
 import { GameWorkspace, type TranscriptTurnInput } from './workspace.ts';
+import { SaveDeletion, SaveDeletionError } from './save-deletion.ts';
 
 const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
   'tarven-wish-assistant': 'wishAssistant',
@@ -112,6 +113,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   readonly agentsByRole: Readonly<Record<ModelRole, TarvenAgent>>;
 
   private readonly configuredTopLevelAgents = new Map<Agent, { key: string; dispose: () => void }>();
+  private readonly saveDeletion: SaveDeletion;
 
   constructor(ctx: Context, config: TarvenPluginConfig) {
     super(ctx, 'tarven');
@@ -153,6 +155,9 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     };
 
     this.observers = new ObserverCoordinator(getRuntime);
+    this.saveDeletion = new SaveDeletion(ctx, this.workspace, gameId =>
+      this.observers.cancelGame?.(gameId) ?? this.observers.withStablePlayer(gameId, () => {}),
+    );
     this.reviews = new ConsultationReviewGate(
       getRuntime,
       () => this.characterDesigner,
@@ -209,6 +214,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!resolved) {
       throw new Error('会话尚未绑定篇章');
     }
+    this.saveDeletion.assertWritable(resolved.gameId);
     return resolved;
   }
 
@@ -258,7 +264,11 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     }
 
     ctx.on('agent/created', async ({ agent }: { agent: Agent }) => {
-      if ((agent.session as any)?.header?.origin === 'subagent') return;
+      const header = agent.session.header;
+      if (this.saveDeletion.blocks(header)) throw new Error('存档正在删除');
+      if (header.origin === 'subagent') return;
+      const bound = this.tryResolveSession(agent.id);
+      if (bound && this.saveDeletion.isDeleting(bound.gameId)) throw new Error('存档正在删除');
       const scope = agent.ctx as any;
 
       scope.systemPrompt?.suppressRuntimeContext?.();
@@ -287,7 +297,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
         },
       });
 
-      const bound = this.tryResolveSession(agent.id);
       if (bound) {
         await this.configureBoundTopLevelAgent(agent, bound);
       }
@@ -338,25 +347,46 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     await this.observers.dispose();
   }
 
-  // ── 19 Typert Remote RPC Handlers (`tarven/*`) ──────────────────────────────
+  // ── Typert Remote RPC Handlers (`tarven/*`) ─────────────────────────────────
 
   async gamesList(_input: TarvenRpcMap['gamesList']['input'] = {}): Promise<GameSummary[]> {
-    return this.workspace.listGames();
+    return this.workspace.listGames().filter(game => !this.saveDeletion.isDeleting(game.gameId));
   }
 
   async workspaceGames(
     _input: TarvenRpcMap['workspaceGames']['input'] = {},
-  ): Promise<{ workspaceId: string; gameId: string }[]> {
-    return this.workspace
+  ): Promise<TarvenRpcMap['workspaceGames']['output']> {
+    const rows = new Map<string, TarvenRpcMap['workspaceGames']['output'][number]>();
+    for (const game of this.workspace
       .listGames()
-      .filter((g): g is GameSummary & { workspaceId: string } => Boolean(g.workspaceId))
-      .map((g) => ({ workspaceId: g.workspaceId, gameId: g.gameId }));
+      .filter((g): g is GameSummary & { workspaceId: string } => Boolean(g.workspaceId))) {
+      rows.set(game.workspaceId, { workspaceId: game.workspaceId, gameId: game.gameId });
+    }
+    for (const { workspaceId, gameId } of this.saveDeletion.pending()) {
+      rows.set(workspaceId, { workspaceId, gameId, deleting: true });
+    }
+    return [...rows.values()];
+  }
+
+  async gamesDelete(input: TarvenRpcMap['gamesDelete']['input']): Promise<TarvenRpcMap['gamesDelete']['output']> {
+    try {
+      if (typeof input?.workspaceId !== 'string' || typeof input.gameId !== 'string') {
+        throw new SaveDeletionError('缺少工作区或存档标识');
+      }
+      const sessionIds = await this.saveDeletion.delete({ workspaceId: input.workspaceId, gameId: input.gameId });
+      this.reviews.forgetGame?.(input.gameId);
+      return { deleted: true, sessionIds };
+    } catch (error) {
+      this.ctx.logger.warn('删除存档失败：%s', error);
+      const message = error instanceof SaveDeletionError ? error.message : '存档删除未完成，请重试';
+      throw new RemoteError('gateway/bad-request', message, {}, { cause: error });
+    }
   }
 
   async workspaceState(input: TarvenRpcMap['workspaceState']['input']): Promise<DashboardState | null> {
     if (!input?.workspaceId) return null;
     const match = this.workspace.listGames().find((g) => g.workspaceId === input.workspaceId);
-    if (!match) return null;
+    if (!match || this.saveDeletion.isDeleting(match.gameId)) return null;
     return this.state({ gameId: match.gameId });
   }
 
@@ -402,6 +432,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!dshSessionId || !gameId) {
       throw new Error('缺少会话标识或篇章编号');
     }
+    this.saveDeletion.assertWritable(gameId);
 
     const existing = this.tryResolveSession(dshSessionId);
     if (existing) {
@@ -445,11 +476,16 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     input: TarvenRpcMap['gamesCoCreateStart']['input'] = {},
   ): Promise<{ game: GameInfo }> {
     const { gameId, inheritFromGameId, inheritSetupFromGameId } = input;
-    const createFn = () => this.workspace.createGame({
-      gameId: gameId || undefined,
-      inheritFromGameId,
-      inheritSetupFromGameId,
-    });
+    const createFn = () => {
+      if (gameId && this.saveDeletion.isDeleting(gameId)) throw new Error('存档正在删除');
+      if (inheritFromGameId) this.saveDeletion.assertWritable(inheritFromGameId);
+      if (inheritSetupFromGameId) this.saveDeletion.assertWritable(inheritSetupFromGameId);
+      return this.workspace.createGame({
+        gameId: gameId || undefined,
+        inheritFromGameId,
+        inheritSetupFromGameId,
+      });
+    };
 
     let game = inheritFromGameId
       ? await this.observers.withStablePlayer(inheritFromGameId, createFn)
@@ -482,6 +518,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   async gamesConfirmCoCreation(
     input: TarvenRpcMap['gamesConfirmCoCreation']['input'],
   ): Promise<{ game: GameInfo; chapter: ChapterRecord }> {
+    this.saveDeletion.assertWritable(input.gameId);
     const result = this.workspace.confirmCoCreation(input.gameId);
     const ctx = this.ctx as any;
     if (result.game.workspaceId && ctx.workspaceRegistry?.rename) {
@@ -493,6 +530,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   async chaptersCreate(
     input: TarvenRpcMap['chaptersCreate']['input'],
   ): Promise<{ chapter: ChapterRecord }> {
+    this.saveDeletion.assertWritable(input.gameId);
     const chapter = this.workspace.createChapter(input.gameId, {
       kind: input.kind,
       characterIds: input.characterIds,
@@ -512,11 +550,11 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       throw new Error('当前会话不属于目标章节');
     }
     const chapter = this.workspace.readChapter(binding.gameId, chapterId);
-    const opened = await this.archiveAgent.openOrResumeArchiveSession({
+    const opened = await this.saveDeletion.track(binding.gameId, () => this.archiveAgent.openOrResumeArchiveSession({
       gameId: binding.gameId,
       chapterId,
       parentSessionId: chapter.sessionId ?? input.dshSessionId,
-    });
+    }));
     return {
       parentSessionId: chapter.sessionId ?? input.dshSessionId,
       childSessionId: opened.summarySessionId,
@@ -533,11 +571,12 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (chapter.summarySessionId && chapter.summarySessionId !== input.dshSessionId) {
       throw new Error('请在章节整理会话中点击确认归档');
     }
-    return this.archiveAgent.confirmArchive({
+    const chapterId = binding.chapterId;
+    return this.saveDeletion.track(binding.gameId, () => this.archiveAgent.confirmArchive({
       gameId: binding.gameId,
-      chapterId: binding.chapterId,
+      chapterId,
       version: input.version,
-    });
+    }));
   }
 
   async chaptersCancel(
@@ -547,10 +586,11 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!binding.chapterId || binding.isWishAssistant) {
       throw new Error('当前会话未绑定章节');
     }
-    return this.archiveAgent.cancelArchive({
+    const chapterId = binding.chapterId;
+    return this.saveDeletion.track(binding.gameId, () => this.archiveAgent.cancelArchive({
       gameId: binding.gameId,
-      chapterId: binding.chapterId,
-    });
+      chapterId,
+    }));
   }
 
   async sessionEdit(input: TarvenRpcMap['sessionEdit']['input']): Promise<{ draft: string }> {
@@ -558,33 +598,35 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
       throw new Error('只有进行中的故事正文会话支持撤回或重新生成');
     }
-    if (input.action === 'undo') {
-      const undone = await this.storyAgent.undoLastTurn({
-        gameId: binding.gameId,
-        chapterId: binding.chapterId,
-        sessionId: input.dshSessionId,
-        expectedMessageId: input.expectedMessageId,
-      });
-      return { draft: undone.restoredInput };
-    }
-    if (input.action === 'regenerate') {
-      if (!input.domain) {
-        throw new Error('重新生成前请选择反馈领域');
+    const { gameId, chapterId } = binding;
+    return this.saveDeletion.track(gameId, async () => {
+      if (input.action === 'undo') {
+        const undone = await this.storyAgent.undoLastTurn({
+          gameId,
+          chapterId,
+          sessionId: input.dshSessionId,
+          expectedMessageId: input.expectedMessageId,
+        });
+        return { draft: undone.restoredInput };
       }
-      await this.storyAgent.regenerateLastTurn({
-        gameId: binding.gameId,
-        chapterId: binding.chapterId,
-        sessionId: input.dshSessionId,
-        domain: input.domain,
-        reason: input.reason,
-        expectedMessageId: input.expectedMessageId,
-      });
-      return { draft: '' };
-    }
-    throw new Error(`未知会话编辑动作：${String(input.action)}`);
+      if (input.action === 'regenerate') {
+        if (!input.domain) throw new Error('重新生成前请选择反馈领域');
+        await this.storyAgent.regenerateLastTurn({
+          gameId,
+          chapterId,
+          sessionId: input.dshSessionId,
+          domain: input.domain,
+          reason: input.reason,
+          expectedMessageId: input.expectedMessageId,
+        });
+        return { draft: '' };
+      }
+      throw new Error(`未知会话编辑动作：${String(input.action)}`);
+    });
   }
 
   async archivesEdit(input: TarvenRpcMap['archivesEdit']['input']): Promise<ChapterRecord> {
+    this.saveDeletion.assertWritable(input.gameId);
     return this.workspace.editArchivedChapter(input.gameId, input.chapterId, {
       revision: input.revision,
       events: input.events,
@@ -613,7 +655,9 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   async consultationsDecide(
     input: TarvenRpcMap['consultationsDecide']['input'],
   ): Promise<ConsultationReviewRow> {
-    return this.reviews.decide(input);
+    const review = this.reviews.state(input.dshSessionId).find(row => row.id === input.id);
+    if (!review) return this.reviews.decide(input);
+    return this.saveDeletion.track(review.gameId, () => this.reviews.decide(input));
   }
 
   async playerCharacterUpdate(
@@ -625,6 +669,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!gameId) {
       throw new Error('缺少篇章标识，无法保存主角资料');
     }
+    this.saveDeletion.assertWritable(gameId);
     return this.workspace.updatePlayerCharacter(gameId, {
       revision: input.revision,
       name: input.name,
@@ -640,6 +685,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!gameId) {
       throw new Error('缺少篇章标识，无法记录反馈');
     }
+    this.saveDeletion.assertWritable(gameId);
     const domain = inferFeedbackDomain(input);
     const envelope = this.workspace.recordFeedback({
       gameId,
@@ -669,6 +715,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     if (!gameId) {
       throw new Error('缺少篇章标识，无法更新偏好');
     }
+    this.saveDeletion.assertWritable(gameId);
     const directive = input.directive?.trim();
     if (!directive) {
       throw new Error('请输入具体的偏好说明或调整要求');
@@ -735,11 +782,15 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   }
 
   async checkWishAssistant(sessionId: string): Promise<void> {
-    await this.wishAssistant.open(sessionId, true);
+    const binding = this.tryResolveSession(sessionId);
+    if (!binding || this.saveDeletion.isDeleting(binding.gameId)) return;
+    await this.saveDeletion.track(binding.gameId, () => this.wishAssistant.open(sessionId, true));
   }
 
   async wishAssistantOpen(input: TarvenRpcMap['wishAssistantOpen']['input']) {
-    return { childSessionId: await this.wishAssistant.open(input.dshSessionId, false) };
+    const { gameId } = this.resolveSession(input.dshSessionId);
+    const childSessionId = await this.saveDeletion.track(gameId, () => this.wishAssistant.open(input.dshSessionId, false));
+    return { childSessionId };
   }
 
   async wishAssistantConfirm(input: TarvenRpcMap['wishAssistantConfirm']['input']) {
@@ -748,11 +799,13 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
     const draft = this.wishAssistant.view(binding.gameId, chapter.id).draft;
     if (!chapter.sessionId || !draft || draft.version !== input.version) throw new Error('定稿已更新，请重新查看');
-    return this.submitWish({ dshSessionId: chapter.sessionId, wish: draft.text }, input);
+    const { sessionId } = chapter;
+    return this.saveDeletion.track(binding.gameId, () => this.submitWish({ dshSessionId: sessionId, wish: draft.text }, input));
   }
 
   async flowWishSubmit(input: TarvenRpcMap['flowWishSubmit']['input']) {
-    return this.submitWish(input);
+    const { gameId } = this.resolveSession(input.dshSessionId);
+    return this.saveDeletion.track(gameId, () => this.submitWish(input));
   }
 
   private async submitWish(
@@ -811,20 +864,22 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     sessionId?: string;
   }): Promise<FlowTimeoutObservationResult | undefined> {
     try {
-      const flow = this.workspace.readChapterFlow(params.gameId, params.chapterId);
-      if (!flow || flow.status !== 'active') return undefined;
-      const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
-      const targetSessionId = params.sessionId ?? chapter.sessionId;
-      const { turns: turnsSinceWish, latestSeq } = await this.extractTurnsSinceSeq(
-        targetSessionId,
-        flow.wishStartSeq,
-      );
-      return await this.flowObserver.observeTimeout({
-        gameId: params.gameId,
-        chapterId: params.chapterId,
-        parentSessionId: targetSessionId,
-        turnsSinceWish,
-        latestSeq,
+      return await this.saveDeletion.track(params.gameId, async () => {
+        const flow = this.workspace.readChapterFlow(params.gameId, params.chapterId);
+        if (!flow || flow.status !== 'active') return undefined;
+        const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
+        const targetSessionId = params.sessionId ?? chapter.sessionId;
+        const { turns: turnsSinceWish, latestSeq } = await this.extractTurnsSinceSeq(
+          targetSessionId,
+          flow.wishStartSeq,
+        );
+        return this.flowObserver.observeTimeout({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          parentSessionId: targetSessionId,
+          turnsSinceWish,
+          latestSeq,
+        });
       });
     } catch {
       return undefined;

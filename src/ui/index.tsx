@@ -1,6 +1,7 @@
 import { TarvenChapterSetupView } from './ChapterSetupView.tsx';
 import { TarvenCodexTabView } from './CodexView.tsx';
 import { ConsultationCard, ConsultationComposer } from './ConsultationUi.tsx';
+import { TarvenDeleteSaveModal } from './DeleteSaveModal.tsx';
 import { TarvenQuietDockBar } from './DockBar.tsx';
 import { TarvenFlowToolbarButton } from './FlowWishModal.tsx';
 import { TarvenAssistantMessageActions } from './MessageActions.tsx';
@@ -150,17 +151,32 @@ function mountTarvenUi(uiCtx: any): void {
     () => <TarvenChapterSetupView controller={controller} />,
   );
 
-  // 4. Workspace Right-Click Context Menu (`开启新主线章节` & `开启新单元剧`)
+  registerInSlot(
+    uiCtx,
+    'shell.overlay',
+    { id: 'tarven-delete-save' },
+    () => <TarvenDeleteSaveModal controller={controller} />,
+  );
+
+  // 4. Workspace right-click actions
   if (uiCtx.contextMenus?.register) {
     const disposeMenu = uiCtx.contextMenus.register({
       id: 'tarven.chapters',
       target: 'workspace',
       order: 50,
       observe: () => [controller],
-      resolve: ({ workspaceId }: { workspaceId: string }) => {
-        const gameId = controller.getSnapshot().workspaceGames.get(workspaceId);
+      resolve: ({ workspaceId, displayTitle }: { workspaceId: string; displayTitle: string }) => {
+        const snapshot = controller.getSnapshot();
+        const gameId = snapshot.workspaceGames.get(workspaceId);
         if (!gameId) return [];
-        return [
+        const deleteSave = {
+          id: 'tarven.delete-save',
+          label: '删除存档',
+          icon: { key: 'workspace.delete' },
+          danger: true,
+          run: () => controller.requestDeleteSave({ gameId, workspaceId, title: displayTitle }),
+        };
+        return snapshot.deletingWorkspaces.has(workspaceId) ? [deleteSave] : [
           {
             id: 'tarven.new-mainline',
             label: '开启新主线章节',
@@ -181,6 +197,7 @@ function mountTarvenUi(uiCtx: any): void {
               controller.openChapterSetup(gameId, workspaceId, 'episode');
             },
           },
+          deleteSave,
         ];
       },
     });

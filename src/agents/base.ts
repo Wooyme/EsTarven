@@ -128,6 +128,7 @@ export interface ObserverCoordinatorPort {
     sessionId?: string,
   ): { accepted: true; feedbackEventId: string };
   withStablePlayer<T>(gameId: string, fn: () => Promise<T> | T): Promise<T>;
+  cancelGame?(gameId: string): Promise<void>;
   buildTrailingPreferenceContext(gameId: string): string;
   getFailures(gameId: string, sessionId?: string): FeedbackFailureNotice[];
   dispose(): Promise<void> | void;
@@ -160,6 +161,7 @@ export interface ConsultationReviewGatePort {
   }): Promise<unknown>;
   state(sessionId: string): ConsultationReviewRow[];
   decide(input: TarvenRpcMap['consultationsDecide']['input']): Promise<ConsultationReviewRow>;
+  forgetGame?(gameId: string): void;
   dispose(): void;
 }
 
