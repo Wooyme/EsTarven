@@ -1,0 +1,336 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  SUBJECT_KINDS,
+  type CharacterCard,
+  type SceneCard,
+  type SceneProposalPublic,
+  type SubjectKind,
+  type SubjectRecord,
+} from '../../ui/remote.ts';
+import { enterScene } from './chapters.ts';
+import {
+  asStringArray,
+  parseMarkdownDocument,
+  sectionOf,
+  serializeMarkdownDocument,
+  writeFileAtomic,
+} from './markdown.ts';
+import { assertSafeId, type WorkspacePaths } from './paths.ts';
+import type { CharacterProposalRecord } from './types.ts';
+import {
+  getCharacter,
+  getScene,
+  getSubject,
+  hasCharacter,
+  hasSubject,
+  sceneRevision,
+  transferSubjectReferences,
+  upsertSubject,
+} from './world.ts';
+
+export function writeCharacterProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+  proposal: CharacterProposalRecord,
+): string {
+  const dir = paths.stagingDir(gameId, reviewId);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'PROPOSAL.md');
+  const sections: [string, string][] = [
+    ['身份与背景', proposal.identity.trim()],
+    ['外貌与穿搭', proposal.appearance.trim()],
+    ['性格与处事', proposal.personality.trim()],
+  ];
+  if (proposal.heldItemsAndInfo?.trim()) {
+    sections.push(['相关线索与物品', proposal.heldItemsAndInfo.trim()]);
+  }
+  writeFileAtomic(
+    file,
+    serializeMarkdownDocument({
+      frontmatter: {
+        name: proposal.name.trim(),
+        gender: proposal.gender.trim() || '未知',
+        affiliations: proposal.affiliations,
+        candidateKeywords: proposal.candidateKeywords,
+        explorationKeywords: proposal.explorationKeywords,
+        rationale: proposal.rationale.trim(),
+      },
+      title: proposal.name.trim(),
+      sections,
+    }),
+  );
+  return file;
+}
+
+export function parseCharacterProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+): CharacterProposalRecord {
+  const file = path.join(paths.stagingDir(gameId, reviewId), 'PROPOSAL.md');
+  if (!fs.existsSync(file)) {
+    throw new Error('未找到人物提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
+  }
+  const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
+  const name = ((typeof doc.frontmatter.name === 'string' ? doc.frontmatter.name : '') || doc.title).trim();
+  const gender = (typeof doc.frontmatter.gender === 'string' ? doc.frontmatter.gender : '').trim();
+  const identity = sectionOf(doc, ['身份与背景', '身份']).trim();
+  const appearance = sectionOf(doc, ['外貌与穿搭', '外貌']).trim();
+  const personality = sectionOf(doc, ['性格与处事', '性格']).trim();
+  const heldItemsAndInfo = sectionOf(doc, ['相关线索与物品', '所持信息与器物']).trim();
+  if (!name) throw new Error('PROPOSAL.md 缺少人物姓名（name 或一级标题）');
+  if (!gender) throw new Error('PROPOSAL.md 缺少 frontmatter 字段 gender');
+  if (!identity || !appearance || !personality) {
+    throw new Error('PROPOSAL.md 必须包含「## 身份与背景」「## 外貌与穿搭」「## 性格与处事」三个完整章节');
+  }
+  const affiliations = asStringArray(doc.frontmatter.affiliations).filter((id) => hasSubject(paths, gameId, id));
+  const candidateKeywords = asStringArray(doc.frontmatter.candidateKeywords);
+  const explorationKeywords = asStringArray(doc.frontmatter.explorationKeywords);
+  const rationale = typeof doc.frontmatter.rationale === 'string' ? doc.frontmatter.rationale.trim() : '';
+
+  return {
+    name,
+    gender,
+    identity,
+    appearance,
+    personality,
+    ...(heldItemsAndInfo ? { heldItemsAndInfo } : {}),
+    affiliations,
+    content: doc.body,
+    candidateKeywords,
+    explorationKeywords,
+    rationale,
+  };
+}
+
+export function promoteCharacterProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+  options: {
+    charId?: string;
+    fromSubjectId?: string;
+    expectedSubjectSnapshot?: SubjectRecord;
+  } = {},
+): CharacterCard {
+  const proposal = parseCharacterProposal(paths, gameId, reviewId);
+  if (options.fromSubjectId) {
+    if (options.fromSubjectId === 'protagonist') {
+      throw new Error('玩家角色资料由玩家自行维护，不能作为人物设计转移来源');
+    }
+    if (hasCharacter(paths, gameId, options.fromSubjectId)) {
+      throw new Error('已有完整人物档案，不能重复设计转移');
+    }
+    const currentSubj = getSubject(paths, gameId, options.fromSubjectId);
+    if (
+      options.expectedSubjectSnapshot &&
+      (currentSubj.name !== options.expectedSubjectSnapshot.name ||
+        currentSubj.knownFacts !== options.expectedSubjectSnapshot.knownFacts)
+    ) {
+      throw new Error('原简单主体资料已发生变化，请重新发起人物设计');
+    }
+  }
+
+  const charId = assertSafeId(options.charId ?? `char-${crypto.randomUUID().slice(0, 8)}`, '人物 ID');
+  const sections: [string, string][] = [
+    ['身份与背景', proposal.identity],
+    ['外貌与穿搭', proposal.appearance],
+    ['性格与处事', proposal.personality],
+  ];
+  if (proposal.heldItemsAndInfo) {
+    sections.push(['相关线索与物品', proposal.heldItemsAndInfo]);
+  }
+
+  writeFileAtomic(
+    path.join(paths.charactersDir(gameId), `${charId}.md`),
+    serializeMarkdownDocument({
+      frontmatter: {
+        id: charId,
+        name: proposal.name,
+        gender: proposal.gender,
+        affiliations: proposal.affiliations,
+      },
+      title: proposal.name,
+      sections,
+    }),
+  );
+
+  upsertSubject(paths, gameId, {
+    id: charId,
+    name: proposal.name,
+    kind: 'individual',
+    knownFacts: `${proposal.identity}\n${proposal.personality}`.trim(),
+    ...(proposal.heldItemsAndInfo ? { heldItemsAndInfo: proposal.heldItemsAndInfo } : {}),
+  });
+
+  if (options.fromSubjectId) {
+    transferSubjectReferences(paths, gameId, options.fromSubjectId, charId);
+  }
+
+  fs.rmSync(paths.stagingDir(gameId, reviewId), { recursive: true, force: true });
+  return getCharacter(paths, gameId, charId);
+}
+
+export function writeSceneProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+  proposal: SceneProposalPublic,
+): string {
+  const dir = paths.stagingDir(gameId, reviewId);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'PROPOSAL.md');
+  writeFileAtomic(
+    file,
+    serializeMarkdownDocument({
+      frontmatter: {
+        name: proposal.name.trim(),
+        spaceType: proposal.spaceType.trim(),
+        parentSceneId: proposal.parentSceneId ?? null,
+        ...(proposal.ownerId ? { ownerId: proposal.ownerId } : {}),
+        ...(proposal.newSubject ? { newSubject: proposal.newSubject } : {}),
+      },
+      title: proposal.name.trim(),
+      sections: [
+        ['空间结构', proposal.structure.trim()],
+        ['氛围与细节', proposal.atmosphere.trim()],
+      ],
+    }),
+  );
+  return file;
+}
+
+export function parseSceneProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+): SceneProposalPublic {
+  const file = path.join(paths.stagingDir(gameId, reviewId), 'PROPOSAL.md');
+  if (!fs.existsSync(file)) {
+    throw new Error('未找到场景提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
+  }
+  const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
+  const name = ((typeof doc.frontmatter.name === 'string' ? doc.frontmatter.name : '') || doc.title).trim();
+  const spaceType = (typeof doc.frontmatter.spaceType === 'string' ? doc.frontmatter.spaceType : '').trim();
+  const parentSceneId =
+    typeof doc.frontmatter.parentSceneId === 'string' && doc.frontmatter.parentSceneId.trim()
+      ? doc.frontmatter.parentSceneId.trim()
+      : null;
+  if (parentSceneId && !fs.existsSync(path.join(paths.scenesDir(gameId), `${parentSceneId}.md`))) {
+    throw new Error(`父空间不存在：${parentSceneId}`);
+  }
+
+  const ownerId =
+    typeof doc.frontmatter.ownerId === 'string' && doc.frontmatter.ownerId.trim()
+      ? doc.frontmatter.ownerId.trim()
+      : undefined;
+  const rawNewSubject = doc.frontmatter.newSubject;
+  const hasNewSubject = rawNewSubject !== undefined && rawNewSubject !== null;
+
+  if ((ownerId ? 1 : 0) + (hasNewSubject ? 1 : 0) !== 1) {
+    throw new Error('场景提案必须且只能提供 ownerId（已有主体）或 newSubject（新建简单主体）其中之一');
+  }
+
+  let ownerName: string | undefined;
+  let newSubject: SceneProposalPublic['newSubject'];
+
+  if (ownerId) {
+    if (fs.existsSync(path.join(paths.scenesDir(gameId), `${ownerId}.md`)) && !hasSubject(paths, gameId, ownerId)) {
+      throw new Error('空间本身不能作为归属主体');
+    }
+    if (!hasSubject(paths, gameId, ownerId)) {
+      throw new Error(`归属主体不存在于当前篇章主体目录：${ownerId}`);
+    }
+    ownerName = getSubject(paths, gameId, ownerId).name;
+  } else if (typeof rawNewSubject === 'object' && !Array.isArray(rawNewSubject)) {
+    const record = rawNewSubject as Record<string, unknown>;
+    const allowedKeys = new Set(['name', 'kind', 'knownFacts']);
+    for (const key of Object.keys(record)) {
+      if (!allowedKeys.has(key)) {
+        throw new Error(`newSubject 包含不允许的字段 ${key}（场景提案不得夹带完整人物档案字段）`);
+      }
+    }
+    const subjName = typeof record.name === 'string' ? record.name.trim() : '';
+    const subjKind = typeof record.kind === 'string' ? record.kind.trim() : '';
+    const subjFacts = typeof record.knownFacts === 'string' ? record.knownFacts.trim() : '';
+    if (!subjName || !(SUBJECT_KINDS as readonly string[]).includes(subjKind) || !subjFacts) {
+      throw new Error('newSubject 必须提供非空的 name、合法 kind 与 knownFacts');
+    }
+    newSubject = { name: subjName, kind: subjKind as SubjectKind, knownFacts: subjFacts };
+    ownerName = subjName;
+  } else {
+    throw new Error('newSubject 格式无效');
+  }
+
+  const structure = sectionOf(doc, ['空间结构']).trim();
+  const atmosphere = sectionOf(doc, ['氛围与细节', '氛围与风物']).trim();
+  if (!name || !spaceType || !structure || !atmosphere) {
+    throw new Error('场景提案必须包含名称、spaceType、「## 空间结构」与「## 氛围与细节」');
+  }
+
+  return {
+    name,
+    spaceType,
+    parentSceneId,
+    structure,
+    atmosphere,
+    ...(ownerId ? { ownerId } : {}),
+    ...(ownerName ? { ownerName } : {}),
+    ...(newSubject ? { newSubject } : {}),
+  };
+}
+
+export function promoteSceneProposal(
+  paths: WorkspacePaths,
+  gameId: string,
+  reviewId: string,
+  options: {
+    chapterId: string;
+    sceneId?: string;
+    expectedSceneRevision?: number;
+    operationSeq?: number;
+  },
+): SceneCard {
+  if (
+    options.expectedSceneRevision !== undefined &&
+    sceneRevision(paths, gameId) !== options.expectedSceneRevision
+  ) {
+    throw new Error('空间状态已变化，请重试场景构思');
+  }
+  const proposal = parseSceneProposal(paths, gameId, reviewId);
+  let resolvedOwnerId = proposal.ownerId;
+  if (!resolvedOwnerId && proposal.newSubject) {
+    resolvedOwnerId = `subj-${crypto.randomUUID().slice(0, 8)}`;
+    upsertSubject(paths, gameId, {
+      id: resolvedOwnerId,
+      name: proposal.newSubject.name,
+      kind: proposal.newSubject.kind,
+      knownFacts: proposal.newSubject.knownFacts,
+    });
+  }
+  const sceneId = assertSafeId(options.sceneId ?? `scene-${crypto.randomUUID().slice(0, 8)}`, '场景 ID');
+  writeFileAtomic(
+    path.join(paths.scenesDir(gameId), `${sceneId}.md`),
+    serializeMarkdownDocument({
+      frontmatter: {
+        id: sceneId,
+        name: proposal.name,
+        spaceType: proposal.spaceType,
+        parentSceneId: proposal.parentSceneId,
+        ownerId: resolvedOwnerId!,
+      },
+      title: proposal.name,
+      sections: [
+        ['空间结构', proposal.structure],
+        ['氛围与细节', proposal.atmosphere],
+      ],
+    }),
+  );
+
+  enterScene(paths, gameId, options.chapterId, sceneId, options.operationSeq ?? 0);
+  fs.rmSync(paths.stagingDir(gameId, reviewId), { recursive: true, force: true });
+  return getScene(paths, gameId, sceneId);
+}
