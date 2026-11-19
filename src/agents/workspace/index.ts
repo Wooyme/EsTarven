@@ -58,8 +58,6 @@ import {
   ensureChapterFlowSummary,
   formatArcLedgerEntry,
   incrementChapterFlowTurn,
-  parseFlowProposal,
-  promoteFlowProposal,
   readArcLedger,
   readChapterDirection,
   readChapterFlow,
@@ -71,7 +69,6 @@ import {
   writeChapterFlow,
   writeChapterFlowSummary,
   writeDirectionChannelState,
-  writeFlowProposal,
   type ArcLedgerEntry,
   type ChapterDirection,
   type ChapterDirectionInput,
@@ -106,7 +103,6 @@ import type {
   ChapterFlowState,
   ChapterSourceSnapshot,
   FlowNodeRecord,
-  FlowProposalRecord,
   ObservationEnvelope,
   TranscriptTurnInput,
 } from './types.ts';
@@ -546,15 +542,7 @@ export class GameWorkspace extends WorkspacePaths {
     return readTextSnapshot(this, gameId, messageId);
   }
 
-  // ── Chapter Flow State (`chapters/<chapterId>/flow/`) & Staging Proposals ────
-
-  writeFlowProposal(gameId: string, reviewId: string, proposal: FlowProposalRecord): string {
-    return writeFlowProposal(this, gameId, reviewId, proposal);
-  }
-
-  parseFlowProposal(gameId: string, reviewId: string): FlowProposalRecord {
-    return parseFlowProposal(this, gameId, reviewId);
-  }
+  // ── Chapter Flow State (`chapters/<chapterId>/flow/`) ────
 
   ensureChapterFlowSummary(gameId: string, chapterId: string): string {
     return ensureChapterFlowSummary(this, gameId, chapterId);
@@ -574,20 +562,6 @@ export class GameWorkspace extends WorkspacePaths {
 
   writeChapterFlow(gameId: string, chapterId: string, state: ChapterFlowState): ChapterFlowState {
     return writeChapterFlow(this, gameId, chapterId, state);
-  }
-
-  promoteFlowProposal(
-    gameId: string,
-    chapterId: string,
-    reviewId: string,
-    options: {
-      wish: string;
-      wishId?: string;
-      wishStartSeq?: number;
-      lastDesignSeq?: number;
-    },
-  ): ChapterFlowState {
-    return promoteFlowProposal(this, gameId, chapterId, reviewId, options);
   }
 
   advanceChapterFlowNode(

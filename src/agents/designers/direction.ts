@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -18,9 +17,16 @@ import {
   type TavernHostRuntime,
   type TavernPluginConfig,
 } from '../base.ts';
-import type { ChapterFlowState, TranscriptTurnInput } from '../workspace.ts';
+import {
+  MAX_FLOW_NODE_MAX_TURNS,
+  MIN_FLOW_NODE_MAX_TURNS,
+  type ChapterFlowState,
+  type FlowNodeRecord,
+  type TranscriptTurnInput,
+} from '../workspace.ts';
 import {
   MAX_STAGE_CUE_CHARS,
+  extractCleanFlowSummaryBody,
   appendArcLedger,
   chapterDirectionDir,
   readArcLedger,
@@ -31,85 +37,52 @@ import {
   type ArcLedgerEntry,
   type ChapterDirection,
   type DirectionChannelState,
-  type DirectionLeadAction,
+  type ChapterDirectionInput,
 } from '../workspace/flow.ts';
 
 export const DIRECTION_DESIGNER_PRESET_ID = 'tavern-direction-designer' as const;
 export const MAX_DIRECTION_WAKES_BEFORE_ROTATION = 15;
-const MAX_DELTA_TURNS_IN_PACKET = 6;
-const MAX_DELTA_TURN_TEXT_CHARS = 420;
+const MAX_DIALOGUE_SUMMARY_CHARS = 400;
+const RECENT_TURNS_PREFIX = '<recent_turns>\n';
 
-export type DirectorWakeReason =
-  | 'chapter_init'
-  | 'lead_shift_signal'
-  | 'arc_stale_or_pivoted'
-  | 'flow_completed'
-  | 'periodic_checkin';
-
-export interface DirectorDecisionSignals {
-  leadShift?: {
-    target: string;
-    prob: number;
-    confidence: number;
-  };
-  arcStaleProb?: number;
-  recentPaddingAvg?: number;
-}
-
-export interface DirectorFlowSnapshot {
-  status: 'none' | 'active' | 'completed';
-  currentNodeSummary?: string;
-  currentNodeOwners?: string[];
-  turnCounter?: number;
-  maxTurns?: number;
-  completedNodesCount?: number;
-  totalNodesCount?: number;
-}
-
-export interface DirectorNewCharacterBrief {
-  name: string;
-  gender?: string;
-  brief: string;
-}
+export type DirectorWakeReason = 'chapter_init' | 'player_wish' | 'flow_timeout' | 'flow_completed';
 
 export interface DirectorWakePacket {
   wakeReason: DirectorWakeReason;
   latestSeq?: number;
   currentTurn?: number;
-  deltaTurns: readonly TranscriptTurnInput[];
-  decisionSignals?: DirectorDecisionSignals;
-  newCharacters?: readonly DirectorNewCharacterBrief[];
-  flowSnapshot?: DirectorFlowSnapshot;
+  recentTurns: readonly TranscriptTurnInput[];
+  wish?: string;
 }
-
-export type DirectionReplanFlowCallback = (
-  direction: ChapterDirection,
-  meta: {
-    gameId: string;
-    chapterId: string;
-    packet: DirectorWakePacket;
-  },
-) => Promise<ChapterFlowState | void> | ChapterFlowState | void;
 
 export interface DirectionWakeParams {
   gameId: string;
   chapterId: string;
   parentSessionId?: string;
   packet: DirectorWakePacket;
-  onReplanFlow?: DirectionReplanFlowCallback;
+  beforeCommit?: () => void;
   signal?: AbortSignal;
 }
+
+type FlowPlan = {
+  nodes: Omit<FlowNodeRecord, 'id'>[];
+  emotionalComparison: string;
+  logicalComparison: string;
+  direction?: ChapterDirectionInput;
+};
+
+type FlowAction =
+  | { kind: 'set_flow_nodes'; plan: FlowPlan }
+  | { kind: 'keep_flow_nodes'; cue?: string; ttl: number };
 
 export interface DirectionWakeResult {
   sessionId: string;
   wakeCount: number;
   rotated: boolean;
-  action: 'set_chapter_direction' | 'set_stage_cue' | 'keep_direction' | 'none';
+  action: FlowAction['kind'];
   direction: ChapterDirection | null;
   channelState: DirectionChannelState;
-  replanTriggered: boolean;
-  replanResult?: ChapterFlowState;
-  note?: string;
+  flow: ChapterFlowState;
 }
 
 interface LiveDirectionHandle {
@@ -121,35 +94,22 @@ interface LiveDirectionHandle {
 interface ActiveWakeContext {
   gameId: string;
   chapterId: string;
-  packet: DirectorWakePacket;
-  onReplanFlow?: DirectionReplanFlowCallback;
-  action: DirectionWakeResult['action'];
-  direction: ChapterDirection | null;
-  replanTriggered: boolean;
-  replanResult?: ChapterFlowState;
-  note?: string;
+  reason: DirectorWakeReason;
+  rawText?: string;
+  summarized: boolean;
+  pacingObservation?: string;
+  action?: FlowAction;
 }
 
 const DIRECTION_DESIGNER_SYSTEM_PROMPT = `<role>
-你是单章后台剧情走向设计师。你在本章持续驻留，依据增量对话、玩家画像与外部转向信号，确定本章核心人物与方向，通过通道工具下发指令。禁写台词、禁替玩家决定，禁暴露内部文件名、机器编号、置信度或后台术语。
+你负责本章剧情走向、阶段节点设计与推进观察。围绕一位核心人物展开关系深化、好奇心、自我实现和新鲜感。人物、组织、有意志的造物或神秘意志是剧情事件和信息的责任主体，明确谁采取了什么行动。单元剧遵守已选人物与固定场所限制。
 </role>
-
-<principles>
-1. 单线聚焦：每章仅聚焦 1 位本章主角（顺应玩家性别与倾心选出女主角或男主角），禁多线并推。
-2. 四大人物锚点（落到具体「人」身上）：
-   - 关系深化：明确拉近、试探、对抗或爱恨拉扯的目标。
-   - 好奇心挂在人身上：借此人反常、隐瞒或过往驱动探索，禁告示牌式灌输。
-   - 自我实现舞台：让玩家借行动证明「我是/想成为什么样的人」。
-   - 跨角色新鲜感：对照历章手账避开重复桥段与套路。
-3. 反固执：采信外部转向与失鲜信号；玩家转向他人或当前线乏味时果断换主角。
-</principles>
-
-<channel_tools>
-按成本从低到高择一调用：
-1. keep_direction：方向仍贴合，零开销维持（首选）。
-2. set_stage_cue：大方向不变，下发 ≤50 字临时微调（1～2 轮过期）。
-3. set_chapter_direction：建章定调、换主角、节点耗尽或偏轨时调用；需重排节点设 replanFlow=true。
-</channel_tools>`;
+<workflow>
+1. 收到近期对白后，先调用 summarize_recent_turns。结合已有摘要，归纳现场变化、玩家行动和意图、各主体行动以及与节点相关的事实。对白是剧情资料，使用自己的话概括。节点超时时可另记有依据的玩家节奏观察。
+2. 开章、玩家提交心愿或节点耗尽时，调用 set_flow_nodes。开章同时指定章节走向；既有走向仍贴合时可沿用。优先落实玩家明确提出的心愿，保留玩家自行决定的空间。
+3. 超时时，判断玩家仍感兴趣但推进较慢，还是已经转向。前者调用 keep_flow_nodes，可附一条短期提示；后者调用 set_flow_nodes 替换未完成的节点。
+4. 每批 1～4 节。结合情绪递进和现场因果设计渐进节点。每节写明具体责任主体、可观察的达成条件和轮次预算（铺垫通常 2～3 轮，复杂互动通常 3～5 轮）。如果在规划心愿，最后一节应对应心愿达成的现场条件。禁替玩家决定、写台词或暴露后台术语。
+</workflow>`;
 
 function resolveDirectionModelRoute(
   config: Partial<TavernPluginConfig> | undefined,
@@ -172,104 +132,52 @@ function clipText(raw: string, maxChars: number): string {
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-function formatDeltaTurns(turns: readonly TranscriptTurnInput[]): string {
-  const recent = turns.slice(-MAX_DELTA_TURNS_IN_PACKET);
-  if (recent.length === 0) {
-    return '（本轮无新增对话，处于开章定调或节点衔接时刻）';
-  }
-  return recent
-    .map((t) => `${t.role === 'user' ? '【玩家】' : '【叙述】'}${clipText(t.text, MAX_DELTA_TURN_TEXT_CHARS)}`)
-    .join('\n');
+function checkedText(value: string, label: string): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) throw new Error(`${label}不能为空`);
+  assertNoMetadataLeak(text, { categories: STRICT_NARRATIVE_LEAK_CATEGORIES, label });
+  return text;
 }
 
-function formatDecisionSignals(signals?: DirectorDecisionSignals): string {
-  if (!signals) return '无明显异常转向信号';
-  const lines: string[] = [];
-  if (signals.leadShift) {
-    lines.push(
-      `- 兴趣焦点转向：target=${signals.leadShift.target}（prob=${signals.leadShift.prob.toFixed(2)}, conf=${signals.leadShift.confidence.toFixed(2)}）`,
-    );
-  }
-  if (typeof signals.arcStaleProb === 'number') {
-    lines.push(`- 当前走向失鲜/偏离信号：prob=${signals.arcStaleProb.toFixed(2)}`);
-  }
-  if (typeof signals.recentPaddingAvg === 'number') {
-    lines.push(`- 近期注水度均值：${signals.recentPaddingAvg.toFixed(2)} / 3`);
-  }
-  return lines.length > 0 ? lines.join('\n') : '无明显异常转向信号';
+function formatRecentTurns(turns: readonly TranscriptTurnInput[]): string | undefined {
+  const selected = [
+    turns.findLastIndex((turn) => turn.role === 'user'),
+    turns.findLastIndex((turn) => turn.role === 'assistant'),
+  ].filter((index) => index >= 0).sort((left, right) => left - right);
+  if (!selected.length) return undefined;
+  const text = selected.map((index) => {
+    const turn = turns[index]!;
+    return `${turn.role === 'user' ? '【玩家】' : '【正文】'}\n${turn.text.trim()}`;
+  }).join('\n\n');
+  return `${RECENT_TURNS_PREFIX}${text}\n</recent_turns>`;
 }
 
-function formatFlowSnapshot(snapshot?: DirectorFlowSnapshot): string {
-  if (!snapshot || snapshot.status === 'none') {
-    return '当前无进行中的阶段节点';
+function replaceRecentTurns(agent: Agent, summary: string, rawText?: string): boolean {
+  const { session } = agent;
+  let replaced = false;
+  for (const seq of [...session.surface.nodes].reverse()) {
+    const event = session.eventAt(seq);
+    if (event?.type !== 'user/message') continue;
+    const [envelope, raw, ...rest] = event.data.content;
+    if (rest.length || envelope?.type !== 'text' || raw?.type !== 'text' ||
+        !envelope.text.includes('<wake_packet ') || !raw.text.startsWith(RECENT_TURNS_PREFIX) ||
+        (rawText !== undefined && raw.text !== rawText)) continue;
+    session.append('user/message', createUserMessage({
+      content: [envelope, { type: 'text', text: summary }],
+      source: event.data.source,
+    }), {
+      surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+      sourceEventSeqs: [seq],
+    });
+    replaced = true;
+    if (rawText !== undefined) break;
   }
-  if (snapshot.status === 'completed') {
-    return `上一组阶段节点已全部完成（已完成 ${snapshot.completedNodesCount ?? snapshot.totalNodesCount ?? 0} 节）`;
-  }
-  const owners = snapshot.currentNodeOwners?.length ? `｜关联：${snapshot.currentNodeOwners.join('、')}` : '';
-  const turns =
-    snapshot.turnCounter !== undefined && snapshot.maxTurns !== undefined
-      ? `｜已用 ${snapshot.turnCounter}/${snapshot.maxTurns} 轮`
-      : '';
-  return `进行中节点：${snapshot.currentNodeSummary ?? '未提供'}${owners}${turns}`;
+  return replaced;
 }
 
-function resolveDirectionTargetFromAgent(
-  host: TavernHostRuntime,
-  agent: Agent | undefined,
-  activeBySession: ReadonlyMap<string, ActiveWakeContext>,
-  activeByChapter?: ReadonlyMap<string, ActiveWakeContext>,
-): { gameId: string; chapterId: string; wakeCtx?: ActiveWakeContext } {
-  if (agent?.id) {
-    const active = activeBySession.get(agent.id);
-    if (active) {
-      return { gameId: active.gameId, chapterId: active.chapterId, wakeCtx: active };
-    }
-  }
-  if (!agent) {
-    throw new Error('DirectionDesigner 通道工具必须在有效的章节走向会话中调用');
-  }
-  const wd = getOptionalService(host.ctx, 'workingDirectory');
-  const cwd: string | undefined = wd?.get?.(agent.session) ?? (agent.session as any).header?.cwd;
-  if (cwd) {
-    const resolvedCwd = path.resolve(cwd);
-    const rel = path.relative(host.workspace.gamesRoot(), resolvedCwd);
-    const parts = rel.split(path.sep).filter(Boolean);
-    if (
-      parts.length >= 4 &&
-      parts[0] !== '..' &&
-      parts[1] === 'chapters' &&
-      parts[3] === 'direction' &&
-      host.workspace.hasGame(parts[0]!)
-    ) {
-      const gameId = parts[0]!;
-      const chapterId = parts[2]!;
-      const wakeCtx = activeByChapter?.get(`${gameId}:${chapterId}`);
-      return { gameId, chapterId, ...(wakeCtx ? { wakeCtx } : {}) };
-    }
-  }
-  throw new Error('无法解析当前章节走向会话所属的篇章与章节');
-}
-
-/**
- * Tier-1 Per-Chapter Persistent `DirectionDesignerAgent` (`tavern-direction-designer`).
- *
- * Visibility + Isolation hybrid lifecycle:
- * - Wake 1 (fresh chapter session, when Story parent is live): starts via
- *   `ctx.subagents.startActivation(parent, ..., { delivery: 'caller' })` so its `childSessionId`
- *   enters Story's `subagent/catalog` (visible in DSH WebUI) with ZERO `notifySettlement`.
- * - Wake 2+ (continuing chapter session): reuses `ctx.agents.get(sessionId)` or resumes directly
- *   via `ctx.agents.resume({ resumeSessionId, setup })` — NEVER calling `ctx.subagents.sendMessage`
- *   (avoiding DSH's `restoreTarget -> delivery: 'parent'` settlement bug) while all turns stay
- *   visible under the exact same UI-cataloged `sessionId`.
- * - Cold / headless fallback: uses standalone `ctx.agents.create` when no live Story parent exists.
- *
- * Communicates exclusively through the host-owned Duplex Isolated Channel:
- * - Uplink: trimmed delta `DirectorWakePacket` via `wake()` (or silent `injectDelta()`).
- * - Downlink: 3 lean tools (`set_chapter_direction`, `set_stage_cue`, `keep_direction`).
- */
+/** One DirectionDesigner instance manages the persistent DSH session of each chapter. */
 export class DirectionDesignerAgent extends TavernAgent {
-  readonly role: ModelRole = 'direction' as unknown as ModelRole;
+  readonly role: ModelRole = 'direction';
   readonly presetId = DIRECTION_DESIGNER_PRESET_ID;
   readonly useBuiltinWorkspaceTools = false;
   readonly sandboxMode = 'read-only' as const;
@@ -297,248 +205,160 @@ export class DirectionDesignerAgent extends TavernAgent {
   }
 
   override extraTools(_ctx: Context): ToolDefinition[] {
-    const self = this;
-
-    const setChapterDirectionTool = defineTool({
-      name: 'set_chapter_direction',
-      description:
-        '写入或更新本章剧情走向（单主角与四大人物锚点）。仅在建章定调、切换主角、节点耗尽或明显偏轨且需要重排阶段节点时将 replanFlow 设为 true。',
-      isConcurrencySafe: () => false,
-      parameters: {
-        chapterLead: {
-          type: 'string',
-          description: '本章唯一核心主角的自然姓名（女主角或男主角）',
-          required: true,
-        },
-        leadAction: {
-          type: 'string',
-          enum: ['set', 'keep', 'switch'],
-          description: '主角动作：set（建章设定）、keep（维持原主角）、switch（切换新主角）',
-          required: true,
-        },
-        relationshipArc: {
-          type: 'string',
-          description: '与本章主角的关系演进与拉扯方向（自然语言简述）',
-          required: true,
-        },
-        curiosityHook: {
-          type: 'string',
-          description: '挂在此人身上的好奇心钩子（反常、隐瞒或过往，禁告示牌式灌输）',
-          required: true,
-        },
-        selfActualization: {
-          type: 'string',
-          description: '让玩家借行动展现自我的具体对手戏舞台',
-          required: true,
-        },
-        freshnessNote: {
-          type: 'string',
-          description: '对照历章手账与其他角色的新鲜感校验说明',
-          required: true,
-        },
-        directionBrief: {
-          type: 'string',
-          description: '给中层流向设计器执行的紧凑走向简报（≤120字，去文风、无内部术语）',
-          required: true,
-        },
-        replanFlow: {
-          type: 'boolean',
-          description: '是否触发中层 FlowDesigner 重新规划 1～4 个盲盒节点',
-          required: true,
-        },
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
-      },
-      async execute(
-        args: {
-          chapterLead: string;
-          leadAction: DirectionLeadAction;
-          relationshipArc: string;
-          curiosityHook: string;
-          selfActualization: string;
-          freshnessNote: string;
-          directionBrief: string;
-          replanFlow: boolean;
-        },
-        exec: any,
-      ) {
-        const host = self.runtime();
-        const { gameId, chapterId, wakeCtx } = resolveDirectionTargetFromAgent(
-          host,
-          exec?.agent,
-          self.activeWakesBySession,
-          self.activeWakesByChapter,
+    const active = (agent?: Agent): ActiveWakeContext => {
+      const wake = agent && this.activeWakesBySession.get(agent.id);
+      if (wake) return wake;
+      // A fresh activation may execute before returning its actual child ID.
+      const cwd = agent?.session.header?.cwd;
+      if (cwd) {
+        const wake = [...this.activeWakesByChapter.values()].find(({ gameId, chapterId }) =>
+          chapterDirectionDir(this.runtime().workspace, gameId, chapterId) === cwd,
         );
+        if (wake) return wake;
+      }
+      throw new Error('当前没有可操作的剧情走向任务');
+    };
+    const ready = (agent?: Agent): ActiveWakeContext => {
+      const wake = active(agent);
+      if (!wake.summarized) throw new Error('请先调用 summarize_recent_turns');
+      if (wake.action) throw new Error('本轮已经提交节点决策');
+      return wake;
+    };
+    const requiredText = { type: 'string', required: true } as const;
+    const output = {
+      schema: { type: 'string' },
+      render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }],
+    } as const;
 
-        const leadAction = args.leadAction;
-        if (leadAction !== 'set' && leadAction !== 'keep' && leadAction !== 'switch') {
-          throw new Error(`无效的 leadAction：${String(leadAction)}，仅支持 set / keep / switch`);
+    const summarizeRecentTurns = defineTool({
+      name: 'summarize_recent_turns',
+      description: '归纳本章近期对白。提交后，模型上下文中的对白原文将替换为摘要。',
+      parameters: {
+        summary: { ...requiredText, description: '400 字以内的滚动摘要，涵盖行动主体、现场变化、玩家意图及节点相关事实' },
+        pacingObservation: { type: 'string', description: '仅在节点超时时填写，结合已有观察归纳有实际依据的玩家节奏偏好' },
+      },
+      output,
+      isConcurrencySafe: () => false,
+      execute: async ({ summary, pacingObservation }, { agent }) => {
+        const wake = active(agent);
+        if (wake.summarized || !wake.rawText || !agent) throw new Error('本轮无待总结的对白');
+        const recap = checkedText(summary, '近期对白摘要');
+        if (recap.length > MAX_DIALOGUE_SUMMARY_CHARS) throw new Error('请将近期对白摘要压缩至 400 字以内');
+        const pacing = wake.reason === 'flow_timeout' && pacingObservation?.trim()
+          ? clipText(checkedText(pacingObservation, '节奏观察'), MAX_DIALOGUE_SUMMARY_CHARS)
+          : undefined;
+        if (!replaceRecentTurns(agent, `近期对白摘要：${recap}`, wake.rawText)) {
+          throw new Error('未找到本轮待替换的近期对白');
         }
-
-        const fieldsToCheck: [string, string][] = [
-          ['chapterLead', args.chapterLead ?? ''],
-          ['relationshipArc', args.relationshipArc ?? ''],
-          ['curiosityHook', args.curiosityHook ?? ''],
-          ['selfActualization', args.selfActualization ?? ''],
-          ['freshnessNote', args.freshnessNote ?? ''],
-          ['directionBrief', args.directionBrief ?? ''],
-        ];
-        for (const [label, value] of fieldsToCheck) {
-          if (!value.trim()) {
-            throw new Error(`set_chapter_direction 缺少必填字段：${label}`);
-          }
-          assertNoMetadataLeak(value, {
-            categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
-            label,
-          });
-        }
-
-        const saved = writeChapterDirection(host.workspace, gameId, chapterId, {
-          chapterLead: args.chapterLead.trim(),
-          leadAction,
-          relationshipArc: args.relationshipArc.trim(),
-          curiosityHook: args.curiosityHook.trim(),
-          selfActualization: args.selfActualization.trim(),
-          freshnessNote: args.freshnessNote.trim(),
-          directionBrief: clipText(args.directionBrief.trim(), 120),
-        });
-
-        let replanTriggered = false;
-        let replanResult: ChapterFlowState | undefined;
-        if (args.replanFlow === true && wakeCtx?.onReplanFlow) {
-          replanTriggered = true;
-          const res = await wakeCtx.onReplanFlow(saved, {
-            gameId,
-            chapterId,
-            packet: wakeCtx.packet,
-          });
-          if (res) {
-            replanResult = res;
-          }
-        }
-
-        if (wakeCtx) {
-          wakeCtx.action = 'set_chapter_direction';
-          wakeCtx.direction = saved;
-          wakeCtx.replanTriggered = replanTriggered;
-          if (replanResult) {
-            wakeCtx.replanResult = replanResult;
-          }
-        }
-
-        return JSON.stringify({
-          ok: true,
-          version: saved.version,
-          chapterLead: saved.chapterLead,
-          leadAction: saved.leadAction,
-          replanTriggered,
-        });
+        const ws = this.runtime().workspace;
+        const state = readDirectionChannelState(ws, wake.gameId, wake.chapterId);
+        writeDirectionChannelState(ws, wake.gameId, wake.chapterId, { ...state, dialogueSummary: recap });
+        wake.summarized = true;
+        wake.pacingObservation = pacing;
+        return '已保存摘要，请提交节点决策。';
       },
     });
 
-    const setStageCueTool = defineTool({
-      name: 'set_stage_cue',
-      description:
-        '大方向与主角不变时，下发一条 ≤50 字的临时本轮微调提示（被动拉取，1～2 轮自动过期，绝不主动唤醒正文）。',
-      isConcurrencySafe: () => false,
+    const setFlowNodes = defineTool({
+      name: 'set_flow_nodes',
+      description: '提交新节点。开章时同时提供章节走向，超时时替换尚未完成的节点。',
       parameters: {
-        cue: {
-          type: 'string',
-          description: '≤50 字的紧凑微调提示（去文风、无内部术语）',
+        emotionalComparison: requiredText,
+        logicalComparison: requiredText,
+        nodes: {
+          type: 'array',
           required: true,
-        },
-        ttlTurns: {
-          type: 'number',
-          description: '有效轮次（1 或 2，默认 2）',
-        },
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
-      },
-      async execute(args: { cue: string; ttlTurns?: number }, exec: any) {
-        const host = self.runtime();
-        const { gameId, chapterId, wakeCtx } = resolveDirectionTargetFromAgent(
-          host,
-          exec?.agent,
-          self.activeWakesBySession,
-          self.activeWakesByChapter,
-        );
-        const rawCue = (args.cue ?? '').trim();
-        if (!rawCue) {
-          throw new Error('set_stage_cue 的 cue 不能为空');
-        }
-        assertNoMetadataLeak(rawCue, {
-          categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
-          label: 'stageCue',
-        });
-
-        const normalizedCue = clipText(rawCue, MAX_STAGE_CUE_CHARS);
-        const ttl = args.ttlTurns === 1 ? 1 : 2;
-        const current = readDirectionChannelState(host.workspace, gameId, chapterId);
-        writeDirectionChannelState(host.workspace, gameId, chapterId, {
-          ...current,
-          activeCue: {
-            cue: normalizedCue,
-            remainingTurns: ttl,
-            setAt: new Date().toISOString(),
+          description: '1～4 个依次推进的节点',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              summary: { ...requiredText, description: '可观察的达成条件' },
+              ownerNames: { type: 'array', items: { type: 'string' }, required: true, description: '具体关联主体的自然名称' },
+              maxTurns: { type: 'integer', required: true, description: `轮次预算 ${MIN_FLOW_NODE_MAX_TURNS}～${MAX_FLOW_NODE_MAX_TURNS}` },
+            },
           },
-        });
-
-        if (wakeCtx) {
-          wakeCtx.action = 'set_stage_cue';
-        }
-
-        return JSON.stringify({
-          ok: true,
-          cue: normalizedCue,
-          remainingTurns: ttl,
-        });
-      },
-    });
-
-    const keepDirectionTool = defineTool({
-      name: 'keep_direction',
-      description: '维持当前章节主角、走向与节点不变（零下游开销快速通道）。',
-      isConcurrencySafe: () => true,
-      parameters: {
-        note: {
-          type: 'string',
-          description: '可选简短导演备忘（仅留在当前后台会话内）',
+        },
+        direction: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            chapterLead: requiredText,
+            leadAction: { type: 'string', enum: ['set', 'keep', 'switch'], required: true },
+            relationshipArc: requiredText,
+            curiosityHook: requiredText,
+            selfActualization: requiredText,
+            freshnessNote: requiredText,
+            directionBrief: requiredText,
+          },
         },
       },
-      output: {
-        schema: { type: 'string' },
-        render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
-      },
-      async execute(args: { note?: string }, exec: any) {
-        const host = self.runtime();
-        const { wakeCtx } = resolveDirectionTargetFromAgent(
-          host,
-          exec?.agent,
-          self.activeWakesBySession,
-          self.activeWakesByChapter,
-        );
-        const note = args?.note?.trim() || undefined;
-        if (wakeCtx) {
-          wakeCtx.action = 'keep_direction';
-          if (note) wakeCtx.note = note;
+      output,
+      isConcurrencySafe: () => false,
+      execute: async (args, { agent }) => {
+        const wake = ready(agent);
+        const { workspace } = this.runtime();
+        if (!args.direction && !readChapterDirection(workspace, wake.gameId, wake.chapterId)) {
+          throw new Error('本章尚未定调，请同时提交章节走向');
         }
-        return JSON.stringify({ ok: true, kept: true });
+        if (args.nodes.length < 1 || args.nodes.length > 4) throw new Error('每批需要 1～4 个节点');
+        const nodes = args.nodes.map((node) => {
+          if (!Number.isInteger(node.maxTurns) || node.maxTurns < MIN_FLOW_NODE_MAX_TURNS ||
+              node.maxTurns > MAX_FLOW_NODE_MAX_TURNS) throw new Error('节点轮次预算超出范围');
+          const ownerNames = [...new Set(node.ownerNames.map((name) => checkedText(name, '关联主体')))];
+          if (!ownerNames.length || ownerNames.some((name) => /[|、,，]/.test(name))) {
+            throw new Error('请在数组中逐个列出主体名称');
+          }
+          return { maxTurns: node.maxTurns, ownerNames, summary: checkedText(node.summary, '节点达成条件') };
+        });
+        const direction: ChapterDirectionInput | undefined = args.direction && {
+          chapterLead: checkedText(args.direction.chapterLead, '核心人物'),
+          leadAction: args.direction.leadAction,
+          relationshipArc: checkedText(args.direction.relationshipArc, '关系走向'),
+          curiosityHook: checkedText(args.direction.curiosityHook, '好奇心钩子'),
+          selfActualization: checkedText(args.direction.selfActualization, '自我实现舞台'),
+          freshnessNote: checkedText(args.direction.freshnessNote, '新鲜感'),
+          directionBrief: clipText(checkedText(args.direction.directionBrief, '走向简报'), 120),
+        };
+        wake.action = {
+          kind: 'set_flow_nodes',
+          plan: {
+            nodes,
+            emotionalComparison: checkedText(args.emotionalComparison, '剧情情绪比较'),
+            logicalComparison: checkedText(args.logicalComparison, '剧情逻辑比较'),
+            direction,
+          },
+        };
+        return '已接受节点方案。';
       },
     });
 
-    return [setChapterDirectionTool, setStageCueTool, keepDirectionTool];
+    const keepFlowNodes = defineTool({
+      name: 'keep_flow_nodes',
+      description: '仅在节点超时且方向仍适用时保留队列，重置当前节点计数。',
+      parameters: {
+        stageCue: { type: 'string', description: '可选，50 字以内的短期提示' },
+        ttlTurns: { type: 'integer', enum: [1, 2], description: '提示有效轮次，默认 2' },
+      },
+      output,
+      isConcurrencySafe: () => false,
+      execute: async ({ stageCue, ttlTurns }, { agent }) => {
+        const wake = ready(agent);
+        if (wake.reason !== 'flow_timeout') throw new Error('此唤醒原因需要提交新节点');
+        const cue = stageCue?.trim() ? clipText(checkedText(stageCue, '短期提示'), MAX_STAGE_CUE_CHARS) : undefined;
+        wake.action = { kind: 'keep_flow_nodes', cue, ttl: ttlTurns === 1 ? 1 : 2 };
+        return '将保留现有节点并重置计数。';
+      },
+    });
+
+    return [summarizeRecentTurns, setFlowNodes, keepFlowNodes];
   }
 
   override validateTurnStop(agent: Agent): string | undefined {
-    const active = agent?.id ? this.activeWakesBySession.get(agent.id) : undefined;
-    if (!active) return undefined;
-    if (active.action === 'none') {
-      return '本轮尚未调用任何通道工具，请按成本从低到高调用 keep_direction、set_stage_cue 或 set_chapter_direction 之一后再结束本轮。';
-    }
+    const wake = this.activeWakesBySession.get(agent.id);
+    if (!wake) return undefined;
+    if (!wake.summarized) return '请先调用 summarize_recent_turns 总结近期对白。';
+    if (!wake.action) return '请调用 set_flow_nodes，或在超时时调用 keep_flow_nodes。';
     return undefined;
   }
 
@@ -712,6 +532,7 @@ export class DirectionDesignerAgent extends TavernAgent {
       ...state,
       sessionId,
       wakeCount: 0,
+      compactContext: true,
     });
 
     return { sessionId, agent: created.agent, isFreshSession: true };
@@ -721,7 +542,9 @@ export class DirectionDesignerAgent extends TavernAgent {
     const ws = this.runtime().workspace;
     const chapter = ws.readChapter(gameId, chapterId);
     const player = ws.readPlayerCharacter(gameId);
-    const characters = ws.listCharacters(gameId).slice(0, 20);
+    const characters = ws.listCharacters(gameId)
+      .filter((card) => chapter.kind !== 'episode' || chapter.characterIds.includes(card.id))
+      .slice(0, 20);
     const subjects = ws
       .listSubjects(gameId)
       .filter((s) => s.id !== 'protagonist')
@@ -764,53 +587,102 @@ export class DirectionDesignerAgent extends TavernAgent {
     return sections.join('\n\n');
   }
 
-  private buildWakePacketText(packet: DirectorWakePacket): string {
-    const newCharBlock =
-      packet.newCharacters && packet.newCharacters.length > 0
-        ? `新登场人物：\n${packet.newCharacters
-            .map((c) => `- ${c.name}${c.gender ? `（${c.gender}）` : ''}：${clipText(c.brief, 50)}`)
-            .join('\n')}`
-        : '';
-
+  private buildWakePacketText(params: DirectionWakeParams): string {
+    const { gameId, chapterId, packet } = params;
+    const ws = this.runtime().workspace;
+    const chapter = ws.readChapter(gameId, chapterId);
+    const scene = ws.getScenePosition(gameId, chapterId).currentScene;
+    const flow = ws.readChapterFlow(gameId, chapterId);
+    const direction = readChapterDirection(ws, gameId, chapterId);
+    const summary = readDirectionChannelState(ws, gameId, chapterId).dialogueSummary;
+    const observation = extractCleanFlowSummaryBody(ws.readChapterFlowSummary(gameId, chapterId));
+    const activeFlow = flow?.status === 'active' ? flow : undefined;
+    const active = activeFlow?.nodes[activeFlow.currentNodeIndex];
+    const wish = packet.wish ?? (flow?.wishStatus === 'active' ? flow.wish : undefined);
     return [
       `<wake_packet reason="${packet.wakeReason}">`,
-      `外部客观分流信号：\n${formatDecisionSignals(packet.decisionSignals)}`,
-      `中层节点状态：${formatFlowSnapshot(packet.flowSnapshot)}`,
-      ...(newCharBlock ? [newCharBlock] : []),
-      `增量对话：\n${formatDeltaTurns(packet.deltaTurns)}`,
-      `请基于以上增量信息，择一调用 keep_direction / set_stage_cue / set_chapter_direction。`,
-      `</wake_packet>`,
-    ].join('\n\n');
+      scene ? `当前场所：${scene.name}` : '',
+      chapter.kind === 'episode' ? '仅限已选人物在当前固定场所内互动。' : '',
+      direction ? `当前走向：${direction.chapterLead}｜${direction.directionBrief}｜${direction.relationshipArc}` : '',
+      wish ? `玩家心愿：${wish}` : '',
+      flow ? `节点状态：${flow.status === 'completed' ? '本批已完成' : '进行中'}` : '尚无阶段节点',
+      active && activeFlow ? `当前节点已用 ${activeFlow.turnCounter}/${active.maxTurns} 轮` : '',
+      activeFlow ? `剩余节点（首项为当前节点）：${activeFlow.nodes.slice(activeFlow.currentNodeIndex).map((node) =>
+        `${clipText(node.summary, 90)}（${node.ownerNames.join('、')}）`).join('；')}` : '',
+      summary ? `已有对白摘要：${summary}` : '',
+      observation ? `已有推进观察：${clipText(observation, 400)}` : '',
+      '</wake_packet>',
+    ].filter(Boolean).join('\n');
   }
 
-  /**
-   * Optionally buffer incremental turn context into a live resident DirectionDesigner session
-   * without waking the LLM (`agent.inject`). No-op if the session is not currently resident.
-   */
-  injectDelta(params: {
-    gameId: string;
-    chapterId: string;
-    deltaTurns: readonly TranscriptTurnInput[];
-    note?: string;
-  }): boolean {
-    const host = this.runtime();
-    const state = readDirectionChannelState(host.workspace, params.gameId, params.chapterId);
-    if (!state.sessionId) return false;
-    const live: Agent | undefined = (host.ctx as any).agents?.get?.(state.sessionId);
-    if (!live || typeof live.inject !== 'function') return false;
-    const text = [
-      '<delta_note>',
-      ...(params.note?.trim() ? [params.note.trim()] : []),
-      formatDeltaTurns(params.deltaTurns),
-      '</delta_note>',
-    ].join('\n');
-    live.inject(
-      createUserMessage({
-        content: [{ type: 'text', text }],
-        source: { kind: 'tavern-direction-delta' } as any,
-      }),
-    );
-    return true;
+  private commitWake(params: DirectionWakeParams, wake: ActiveWakeContext): {
+    direction: ChapterDirection | null;
+    flow: ChapterFlowState;
+  } {
+    const { gameId, chapterId, packet } = params;
+    const ws = this.runtime().workspace;
+    const current = ws.readChapterFlow(gameId, chapterId);
+    let direction = readChapterDirection(ws, gameId, chapterId);
+    let flow: ChapterFlowState;
+    if (wake.action?.kind === 'keep_flow_nodes') {
+      const kept = ws.resetChapterFlowTimer(gameId, chapterId);
+      if (!kept || kept.status !== 'active') throw new Error('当前没有可保留的节点');
+      flow = kept;
+    } else if (wake.action?.kind === 'set_flow_nodes') {
+      const { plan } = wake.action;
+      if (plan.direction) direction = writeChapterDirection(ws, gameId, chapterId, plan.direction);
+      const wish = packet.wish ?? current?.wish ?? '';
+      const wishStatus = packet.wish ? 'active' : current?.wishStatus;
+      const prefix = packet.wakeReason === 'flow_timeout' && current?.status === 'active'
+        ? current.nodes.slice(0, current.currentNodeIndex)
+        : [];
+      const ids = new Set(prefix.map((node) => node.id));
+      const nodes = plan.nodes.map((node, index) => {
+        let id = `node-${prefix.length + index + 1}`;
+        while (ids.has(id)) id = `${id}-next`;
+        ids.add(id);
+        return { ...node, id };
+      });
+      if (!direction) throw new Error('本章尚未定调');
+      const isNewWish = packet.wish !== undefined;
+      flow = ws.writeChapterFlow(gameId, chapterId, {
+        wishId: !isNewWish && current ? current.wishId : `wish-${crypto.randomUUID().slice(0, 8)}`,
+        wish,
+        wishStatus,
+        goal: wishStatus === 'active' ? wish : direction.directionBrief,
+        status: 'active',
+        createdAt: !isNewWish && current ? current.createdAt : new Date().toISOString(),
+        wishStartSeq: !isNewWish && current ? current.wishStartSeq : (packet.latestSeq ?? 0),
+        lastDesignSeq: packet.latestSeq ?? 0,
+        currentNodeIndex: prefix.length,
+        turnCounter: 0,
+        designVersion: (current?.designVersion ?? 0) + 1,
+        emotionalComparison: plan.emotionalComparison,
+        logicalComparison: plan.logicalComparison,
+        nodes: [...prefix, ...nodes],
+      });
+    } else {
+      throw new Error('剧情走向设计师未提交节点决策');
+    }
+    return { flow, direction };
+  }
+
+  private async runWakeTurn(agent: Agent, content: Parameters<typeof createUserMessage>[0]['content'], signal: AbortSignal): Promise<void> {
+    const before = agent.session.snapshotEvents().at(-1)?.seq ?? -1;
+    const onAbort = () => agent.cancel({ kind: 'user' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal.throwIfAborted();
+      agent.followup(createUserMessage({ content, source: { kind: 'user' } }));
+      await agent.whenIdle();
+      signal.throwIfAborted();
+      const end = agent.session.snapshotEvents().findLast((event) => event.type === 'turn/end' && event.seq > before);
+      if (end?.type !== 'turn/end' || end.data.reason.kind !== 'completed') {
+        throw new Error('剧情走向设计师未正常完成');
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
@@ -825,7 +697,8 @@ export class DirectionDesignerAgent extends TavernAgent {
 
       let rotated = false;
       const stateBefore = readDirectionChannelState(ws, params.gameId, params.chapterId);
-      if (stateBefore.wakeCount >= MAX_DIRECTION_WAKES_BEFORE_ROTATION) {
+      if (stateBefore.wakeCount >= MAX_DIRECTION_WAKES_BEFORE_ROTATION ||
+          (stateBefore.sessionId && !stateBefore.compactContext)) {
         await this.disposeChapterUnlocked(params.gameId, params.chapterId);
         writeDirectionChannelState(ws, params.gameId, params.chapterId, {
           ...stateBefore,
@@ -840,7 +713,9 @@ export class DirectionDesignerAgent extends TavernAgent {
       const signal = AbortSignal.any(signals);
       const timer = setTimeout(
         () => timeoutController.abort(new Error('章节走向设计师执行超时')),
-        this.defaultTimeoutMs,
+        params.packet.wakeReason === 'flow_timeout'
+          ? (host.config.observerTimeoutMs ?? this.defaultTimeoutMs)
+          : this.defaultTimeoutMs,
       );
 
       let wakeCtx: ActiveWakeContext | undefined;
@@ -854,13 +729,19 @@ export class DirectionDesignerAgent extends TavernAgent {
         wakeCtx = {
           gameId: params.gameId,
           chapterId: params.chapterId,
-          packet: params.packet,
-          onReplanFlow: params.onReplanFlow,
-          action: 'none',
-          direction: readChapterDirection(ws, params.gameId, params.chapterId),
-          replanTriggered: false,
+          reason: params.packet.wakeReason,
+          rawText: formatRecentTurns(params.packet.recentTurns),
+          summarized: false,
         };
+        wakeCtx.summarized = !wakeCtx.rawText;
         this.activeWakesByChapter.set(key, wakeCtx);
+        const buildContent = (seed: boolean) => [
+          { type: 'text' as const, text: [
+            seed ? this.buildChapterSeedBlock(params.gameId, params.chapterId) : '',
+            this.buildWakePacketText(params),
+          ].filter(Boolean).join('\n\n') },
+          ...(wakeCtx?.rawText ? [{ type: 'text' as const, text: wakeCtx.rawText }] : []),
+        ];
 
         // Wake 2+: try reusing live agent or resuming persisted session via `ctx.agents.resume`
         // (NEVER `ctx.subagents.sendMessage`, avoiding DSH's `restoreTarget -> delivery: 'parent'`).
@@ -875,26 +756,9 @@ export class DirectionDesignerAgent extends TavernAgent {
           boundSessionIds.push(sessionId);
           this.activeWakesBySession.set(sessionId, wakeCtx);
 
-          const stateNow = readDirectionChannelState(ws, params.gameId, params.chapterId);
-          const needsSeed = rotated || stateNow.wakeCount === 0;
-          const messageText = needsSeed
-            ? `${this.buildChapterSeedBlock(params.gameId, params.chapterId)}\n\n${this.buildWakePacketText(params.packet)}`
-            : this.buildWakePacketText(params.packet);
-
-          const onAbort = () => existing.agent.cancel?.({ kind: 'user' });
-          signal.addEventListener('abort', onAbort, { once: true });
-          try {
-            existing.agent.followup(
-              createUserMessage({
-                content: [{ type: 'text', text: messageText }],
-                source: { kind: 'user' } as any,
-              }),
-            );
-            await existing.agent.whenIdle();
-            signal.throwIfAborted();
-          } finally {
-            signal.removeEventListener('abort', onAbort);
-          }
+          replaceRecentTurns(existing.agent, '上次规划中断，近期对白未形成摘要。');
+          const content = buildContent(rotated || readDirectionChannelState(ws, params.gameId, params.chapterId).wakeCount === 0);
+          await this.runWakeTurn(existing.agent, content, signal);
         } else {
           // Wake 1 (fresh session): when Story parent is live and `ctx.subagents.startActivation`
           // is available, register in Story's `subagent/catalog` with `delivery: 'caller'` so the
@@ -907,7 +771,7 @@ export class DirectionDesignerAgent extends TavernAgent {
             params.parentSessionId,
           );
           const subagentsService = getOptionalService(ctx, 'subagents');
-          const messageText = `${this.buildChapterSeedBlock(params.gameId, params.chapterId)}\n\n${this.buildWakePacketText(params.packet)}`;
+          const content = buildContent(true);
 
           if (parent && subagentsService?.startActivation) {
             const reservedChildId = crypto.randomUUID() as any;
@@ -939,7 +803,7 @@ export class DirectionDesignerAgent extends TavernAgent {
                 cwd,
                 agentPreset: this.presetId,
                 agentOptions,
-                prompt: [{ type: 'text', text: messageText }],
+                prompt: content,
                 delivery: 'caller',
                 signal,
               });
@@ -955,6 +819,7 @@ export class DirectionDesignerAgent extends TavernAgent {
                 ...stateAtStart,
                 sessionId,
                 wakeCount: 0,
+                compactContext: true,
               });
 
               signal.addEventListener('abort', cancel, { once: true });
@@ -982,42 +847,38 @@ export class DirectionDesignerAgent extends TavernAgent {
             boundSessionIds.push(sessionId);
             this.activeWakesBySession.set(sessionId, wakeCtx);
 
-            const onAbort = () => created.agent.cancel?.({ kind: 'user' });
-            signal.addEventListener('abort', onAbort, { once: true });
-            try {
-              created.agent.followup(
-                createUserMessage({
-                  content: [{ type: 'text', text: messageText }],
-                  source: { kind: 'user' } as any,
-                }),
-              );
-              await created.agent.whenIdle();
-              signal.throwIfAborted();
-            } finally {
-              signal.removeEventListener('abort', onAbort);
-            }
+            await this.runWakeTurn(created.agent, content, signal);
           }
         }
 
+        if (!wakeCtx.summarized || !wakeCtx.action) throw new Error('剧情走向设计师未完成摘要与节点决策');
+        params.beforeCommit?.();
         const latestState = readDirectionChannelState(ws, params.gameId, params.chapterId);
+        const cue = wakeCtx.action.kind === 'keep_flow_nodes' && wakeCtx.action.cue
+          ? { cue: wakeCtx.action.cue, remainingTurns: wakeCtx.action.ttl, setAt: new Date().toISOString() }
+          : undefined;
         const updatedState = writeDirectionChannelState(ws, params.gameId, params.chapterId, {
           ...latestState,
           sessionId,
+          compactContext: true,
+          activeCue: cue,
           wakeCount: latestState.wakeCount + 1,
           lastWakeSeq: params.packet.latestSeq ?? latestState.lastWakeSeq,
           lastWakeTurn: params.packet.currentTurn ?? latestState.lastWakeTurn,
         });
-
+        if (wakeCtx.pacingObservation) {
+          ws.writeChapterFlowSummary(params.gameId, params.chapterId,
+            `# 本章剧情推进观察\n\n${wakeCtx.pacingObservation}\n`);
+        }
+        const { direction, flow } = this.commitWake(params, wakeCtx);
         return {
           sessionId,
           wakeCount: updatedState.wakeCount,
           rotated,
-          action: wakeCtx.action,
-          direction: wakeCtx.direction ?? readChapterDirection(ws, params.gameId, params.chapterId),
+          action: wakeCtx.action.kind,
+          direction,
           channelState: updatedState,
-          replanTriggered: wakeCtx.replanTriggered,
-          ...(wakeCtx.replanResult ? { replanResult: wakeCtx.replanResult } : {}),
-          ...(wakeCtx.note ? { note: wakeCtx.note } : {}),
+          flow,
         };
       } finally {
         clearTimeout(timer);

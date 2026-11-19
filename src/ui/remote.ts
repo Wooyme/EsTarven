@@ -15,8 +15,6 @@ export const MODEL_ROLES = {
   decision: '决策判定模型',
   character: '人物设计 SubAgent',
   scene: '场景构思 SubAgent',
-  flow: '剧情流向设计 SubAgent',
-  flowObserver: '剧情流向观察 Agent',
   characterObserver: '人物偏好分析 Agent',
   plotObserver: '情节偏好分析 Agent',
   worldObserver: '世界偏好分析 Agent',
@@ -27,7 +25,7 @@ export const MODEL_ROLES = {
 export type ModelRole = keyof typeof MODEL_ROLES;
 
 export const MODEL_ROLE_DESCRIPTIONS: Partial<Record<ModelRole, string>> = {
-  direction: '在后台把握本章核心人物与剧情走向，让故事围绕人物关系自然展开。',
+  direction: '在后台把握本章核心人物与剧情走向，规划阶段节点并观察推进。',
   decision: '负责轻量走向与文风判定，可选配专用决策模型（如 OpenRouter 的 google/gemini-decision-1）或沿用默认模型。',
 };
 

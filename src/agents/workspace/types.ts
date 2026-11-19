@@ -65,15 +65,11 @@ export interface FlowNodeRecord {
   summary: string;
 }
 
-export interface FlowProposalRecord {
-  emotionalComparison: string;
-  logicalComparison: string;
-  nodes: FlowNodeRecord[];
-}
-
 export interface ChapterFlowState {
   wishId: string;
   wish: string;
+  goal?: string;
+  wishStatus?: 'active' | 'completed';
   status: 'active' | 'completed';
   createdAt: string;
   wishStartSeq: number;

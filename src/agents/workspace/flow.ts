@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -13,8 +12,8 @@ import {
   serializeMarkdownDocument,
   writeFileAtomic,
 } from './markdown.ts';
-import { assertSafeId, type WorkspacePaths } from './paths.ts';
-import type { ChapterFlowState, FlowNodeRecord, FlowProposalRecord } from './types.ts';
+import { type WorkspacePaths } from './paths.ts';
+import type { ChapterFlowState, FlowNodeRecord } from './types.ts';
 
 export type DirectionLeadAction = 'set' | 'keep' | 'switch';
 
@@ -45,6 +44,8 @@ export interface DirectionChannelState {
   lastWakeTurn: number;
   wakeCount: number;
   activeCue?: StageCueState;
+  dialogueSummary?: string;
+  compactContext?: boolean;
 }
 
 export interface ArcLedgerEntry {
@@ -60,83 +61,18 @@ export const MAX_STORY_PULL_BLOCK_CHARS = 160;
 export const MAX_ARC_LEDGER_ENTRY_CHARS = 150;
 export const MAX_ARC_LEDGER_CHAPTERS = 10;
 
-export function writeFlowProposal(
-  paths: WorkspacePaths,
-  gameId: string,
-  reviewId: string,
-  proposal: FlowProposalRecord,
-): string {
-  const dir = paths.stagingDir(gameId, reviewId);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, 'PROPOSAL.md');
-  writeFileAtomic(
-    file,
-    serializeMarkdownDocument({
-      title: '剧情流向节点方案',
-      sections: [
-        ['剧情情绪比较', proposal.emotionalComparison.trim()],
-        ['剧情逻辑比较', proposal.logicalComparison.trim()],
-        ['节点序列', formatFlowNodesSection(proposal.nodes)],
-      ],
-    }),
-  );
-  return file;
-}
-
-export function parseFlowProposal(
-  paths: WorkspacePaths,
-  gameId: string,
-  reviewId: string,
-): FlowProposalRecord {
-  const file = path.join(paths.stagingDir(gameId, reviewId), 'PROPOSAL.md');
-  if (!fs.existsSync(file)) {
-    throw new Error('未找到剧情流向提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
-  }
-  const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
-  const emotionalComparison = sectionOf(doc, ['剧情情绪比较', '剧情情绪']).trim();
-  const logicalComparison = sectionOf(doc, ['剧情逻辑比较', '剧情逻辑']).trim();
-  const nodes = parseFlowNodesSection(sectionOf(doc, ['节点序列', '过渡节点']));
-
-  if (!emotionalComparison) {
-    throw new Error('PROPOSAL.md 必须包含非空的「## 剧情情绪比较」章节');
-  }
-  if (!logicalComparison) {
-    throw new Error('PROPOSAL.md 必须包含非空的「## 剧情逻辑比较」章节');
-  }
-  if (nodes.length === 0) {
-    throw new Error(
-      'PROPOSAL.md 的「## 节点序列」必须包含至少一个节点（格式如：### [node-1] maxTurns: 3 | owners: 主体名称）',
-    );
-  }
-
-  const seenIds = new Set<string>();
-  const normalizedNodes: FlowNodeRecord[] = nodes.map((node, idx) => {
-    const id = node.id.trim() || `node-${idx + 1}`;
-    if (seenIds.has(id)) {
-      throw new Error(`PROPOSAL.md 包含重复的节点编号：${id}`);
+export function extractCleanFlowSummaryBody(raw: string): string {
+  const doc = parseMarkdownDocument(raw);
+  const parts: string[] = [];
+  if (doc.preamble) parts.push(doc.preamble);
+  for (const [heading, content] of doc.sections.entries()) {
+    if (content.trim()) {
+      parts.push(`### ${heading}\n${content.trim()}`);
     }
-    seenIds.add(id);
-    if (node.ownerNames.length === 0) {
-      throw new Error(
-        `节点 ${id} 必须显式指定至少一个关联主体（owners: 具体人物/组织/造物/自然主体名称）`,
-      );
-    }
-    if (!node.summary.trim()) {
-      throw new Error(`节点 ${id} 的描述内容不能为空`);
-    }
-    return {
-      id,
-      maxTurns: node.maxTurns,
-      ownerNames: node.ownerNames,
-      summary: node.summary.trim(),
-    };
-  });
-
-  return {
-    emotionalComparison,
-    logicalComparison,
-    nodes: normalizedNodes,
-  };
+  }
+  return stripMetadataLeaks(parts.join('\n\n'), {
+    categories: DEFAULT_LEAK_CATEGORIES,
+  }).trim();
 }
 
 export function ensureChapterFlowSummary(paths: WorkspacePaths, gameId: string, chapterId: string): string {
@@ -192,15 +128,21 @@ export function readChapterFlow(
     const designVersion =
       typeof fm.designVersion === 'number' && fm.designVersion >= 1 ? fm.designVersion : 1;
 
-    const wish = sectionOf(doc, ['玩家心愿', '章节走向目标']).trim();
+    const wish = typeof fm.wishText === 'string' ? fm.wishText : sectionOf(doc, ['玩家心愿']).trim();
+    const goal = sectionOf(doc, ['章节走向目标']).trim() || wish;
+    const wishStatus = wish
+      ? fm.wishStatus === 'active' || fm.wishStatus === 'completed' ? fm.wishStatus : status
+      : undefined;
     const emotionalComparison = sectionOf(doc, ['剧情情绪比较', '剧情情绪']).trim();
     const logicalComparison = sectionOf(doc, ['剧情逻辑比较', '剧情逻辑']).trim();
     const nodes = parseFlowNodesSection(sectionOf(doc, ['节点序列', '过渡节点']));
-    if (!wish || nodes.length === 0) return null;
+    if (!goal || nodes.length === 0) return null;
 
     return {
       wishId,
       wish,
+      goal,
+      wishStatus,
       status,
       createdAt,
       wishStartSeq,
@@ -234,6 +176,8 @@ export function writeChapterFlow(
       frontmatter: {
         wishId: state.wishId,
         status: state.status,
+        wishStatus: state.wishStatus ?? null,
+        wishText: state.wish.trim(),
         createdAt: state.createdAt,
         wishStartSeq: state.wishStartSeq,
         lastDesignSeq: state.lastDesignSeq,
@@ -244,7 +188,8 @@ export function writeChapterFlow(
       },
       title: '本章剧情流向节点',
       sections: [
-        ['玩家心愿', state.wish.trim()],
+        ['玩家心愿', state.wish.trim().replace(/^#/gm, '\\#')],
+        ['章节走向目标', state.goal === state.wish ? '' : (state.goal?.trim() ?? '')],
         ['剧情情绪比较', state.emotionalComparison.trim()],
         ['剧情逻辑比较', state.logicalComparison.trim()],
         ['节点序列', formatFlowNodesSection(state.nodes)],
@@ -252,49 +197,6 @@ export function writeChapterFlow(
     }),
   );
   return readChapterFlow(paths, gameId, chapterId)!;
-}
-
-export function promoteFlowProposal(
-  paths: WorkspacePaths,
-  gameId: string,
-  chapterId: string,
-  reviewId: string,
-  options: {
-    wish: string;
-    wishId?: string;
-    wishStartSeq?: number;
-    lastDesignSeq?: number;
-  },
-): ChapterFlowState {
-  const proposal = parseFlowProposal(paths, gameId, reviewId);
-  const existing = readChapterFlow(paths, gameId, chapterId);
-  const isRedesign = Boolean(options.wishId && existing && existing.wishId === options.wishId);
-
-  const wishId = isRedesign
-    ? existing!.wishId
-    : assertSafeId(options.wishId ?? `wish-${crypto.randomUUID().slice(0, 8)}`, '心愿 ID');
-  const createdAt = isRedesign ? existing!.createdAt : new Date().toISOString();
-  const wishStartSeq = isRedesign ? existing!.wishStartSeq : (options.wishStartSeq ?? 0);
-  const lastDesignSeq = options.lastDesignSeq ?? options.wishStartSeq ?? wishStartSeq;
-  const designVersion = isRedesign ? existing!.designVersion + 1 : 1;
-
-  const saved = writeChapterFlow(paths, gameId, chapterId, {
-    wishId,
-    wish: options.wish.trim(),
-    status: 'active',
-    createdAt,
-    wishStartSeq,
-    lastDesignSeq,
-    currentNodeIndex: 0,
-    turnCounter: 0,
-    designVersion,
-    emotionalComparison: proposal.emotionalComparison,
-    logicalComparison: proposal.logicalComparison,
-    nodes: proposal.nodes,
-  });
-
-  fs.rmSync(paths.stagingDir(gameId, reviewId), { recursive: true, force: true });
-  return saved;
 }
 
 export function advanceChapterFlowNode(
@@ -319,6 +221,7 @@ export function advanceChapterFlowNode(
     const updated = writeChapterFlow(paths, gameId, chapterId, {
       ...current,
       status: 'completed',
+      wishStatus: current.wish ? 'completed' : undefined,
       turnCounter: 0,
       ...(operationSeq !== undefined ? { lastAdvanceSeq: operationSeq } : {}),
     });
@@ -588,6 +491,8 @@ function normalizeChannelState(raw: unknown): DirectionChannelState {
     lastWakeTurn,
     wakeCount,
     ...(activeCue ? { activeCue } : {}),
+    ...(typeof obj.dialogueSummary === 'string' ? { dialogueSummary: obj.dialogueSummary.slice(0, 400) } : {}),
+    ...(obj.compactContext === true ? { compactContext: true } : {}),
   };
 }
 

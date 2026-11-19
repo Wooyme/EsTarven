@@ -28,7 +28,7 @@ import {
   type ArchiveDraftState,
 } from '../workspace.ts';
 import { assertSafeIdentifier } from '../../validators/identifier-safety.ts';
-import { extractCleanFlowSummaryBody } from '../observers/flow.ts';
+import { extractCleanFlowSummaryBody } from '../workspace/flow.ts';
 import { readStoryPreset, renderStoryPreset } from './presets.ts';
 import { extractChapterTranscript } from './story.ts';
 
@@ -1248,10 +1248,10 @@ export class ArchiveAgent extends TavernAgent {
     if (cleanFlowSummary) {
       const flow = host.workspace.readChapterFlow(params.gameId, params.chapterId);
       const flowFeedbackText = [
-        flow
-          ? `本章玩家心愿：${flow.wish}（章节收尾状态：${flow.status === 'completed' ? '已达成' : '未完全达成'}）`
+        flow?.wish
+          ? `本章玩家心愿：${flow.wish}（章节收尾状态：${(flow.wishStatus ?? flow.status) === 'completed' ? '已达成' : '未完全达成'}）`
           : '',
-        `本章心愿节点推进与玩家互动观察总结：\n${cleanFlowSummary}`,
+        `本章节点推进与玩家互动观察总结：\n${cleanFlowSummary}`,
       ]
         .filter(Boolean)
         .join('\n\n');

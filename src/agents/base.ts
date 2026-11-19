@@ -167,16 +167,9 @@ export interface TavernHostRuntime {
     playerInput: string;
     assistantText: string;
     latestSeq: number;
-    advancedFlowInTurn: boolean;
+    flowTimedOut: boolean;
   }): Promise<void> | void;
-  peekStoryMicroAnchor?(gameId: string, chapterId: string): string | undefined;
-  clearStoryMicroAnchor?(gameId: string, chapterId: string): void;
   onChapterArchived?(gameId: string, chapterId: string, summaryHint?: string): Promise<void> | void;
-  scheduleFlowObserverTimeout?(params: {
-    gameId: string;
-    chapterId: string;
-    sessionId?: string;
-  }): Promise<unknown> | void;
 }
 
 declare module '@deepseek-ai/cordis' {

@@ -4,7 +4,7 @@
       config:
         id: tavern-direction-designer
         name: 剧情走向设计师
-        description: 在后台持续把握本章核心人物与剧情走向，协调中层流向节点与微调提示
+        description: 确定章节走向、规划阶段节点并观察推进
         plugins:
           - id: tavern-direction-designer-agent
             name: dsh-tavern-plugin/preset
@@ -42,28 +42,6 @@
             name: dsh-tavern-plugin/preset
             config:
               role: scene
-    - id: tavern-flow-preset
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: tavern-flow
-        name: 剧情流向设计
-        description: 依据近期对话与玩家心愿从情绪和逻辑两个方向构思过渡节点序列
-        plugins:
-          - id: tavern-flow-agent
-            name: dsh-tavern-plugin/preset
-            config:
-              role: flow
-    - id: tavern-flow-observer-preset
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: tavern-flow-observer
-        name: 剧情流向观察
-        description: 观察心愿节点推进状况并落盘章节隔离的流向总结
-        plugins:
-          - id: tavern-flow-observer-agent
-            name: dsh-tavern-plugin/preset
-            config:
-              role: flowObserver
     - id: tavern-character-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

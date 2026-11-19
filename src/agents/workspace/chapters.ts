@@ -67,11 +67,11 @@ export function readChapter(paths: WorkspacePaths, gameId: string, chapterId: st
   const continuation = sectionOf(doc, ['接续状态']).trim();
   const events = parseEventsSection(sectionOf(doc, ['事件记录']), id);
   const flow = readChapterFlow(paths, gameId, id);
-  const activeWish: ChapterWishPublic | undefined = flow
+  const activeWish: ChapterWishPublic | undefined = flow?.wish
     ? {
         wishId: flow.wishId,
         wish: flow.wish,
-        status: flow.status,
+        status: flow.wishStatus ?? flow.status,
         createdAt: flow.createdAt,
       }
     : undefined;

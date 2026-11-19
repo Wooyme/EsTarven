@@ -226,16 +226,7 @@ export class StoryAgent extends TavernAgent {
       .map((c) => ({ id: c.id, title: c.title, kind: c.kind }));
 
     const trailingPreferences = observers.buildTrailingPreferenceContext(gameId).trim();
-    const directionPull = workspace
-      .readStoryDirectionPullBlock(gameId, chapter.id, { consumeCue: false })
-      .trim();
-    const microAnchor = host.peekStoryMicroAnchor?.(gameId, chapter.id)?.trim();
-    const d0DirectionBlock = [
-      directionPull,
-      microAnchor ? `[本轮纠偏] ${microAnchor}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const d0DirectionBlock = workspace.readStoryDirectionPullBlock(gameId, chapter.id, { consumeCue: false }).trim();
 
     return [
       worldMd,
@@ -368,31 +359,20 @@ export class StoryAgent extends TavernAgent {
         },
       });
 
-      const advancedFlowInTurn = turnEvents.some(
-        (e) => e?.type === 'tool/call' && e?.data?.name === 'advance_flow_node',
+      const advanceCalls = new Set(turnEvents
+        .filter((e) => e?.type === 'tool/call' && e?.data?.name === 'advance_flow_node')
+        .map((e) => e.data.callId));
+      const advancedFlowInTurn = turnEvents.some((e) =>
+        e?.type === 'tool/result' && advanceCalls.has(e.data?.message?.callId) && !e.data.message.isError,
       );
       const lastUserSeq: number | undefined = turnEvents
         .filter((e) => e?.type === 'user/message' && e?.data?.source?.kind === 'user')
         .at(-1)?.seq;
 
-      // Consume passive stage-cue TTL and clear ephemeral Decision micro-anchor once per completed turn.
       host.workspace.consumeStageCue(binding.gameId, binding.chapterId);
-      host.clearStoryMicroAnchor?.(binding.gameId, binding.chapterId);
-
-      if (!advancedFlowInTurn) {
-        const flowTick = host.workspace.incrementChapterFlowTurn(
-          binding.gameId,
-          binding.chapterId,
-          lastUserSeq,
-        );
-        if (flowTick.timedOut) {
-          void host.scheduleFlowObserverTimeout?.({
-            gameId: binding.gameId,
-            chapterId: binding.chapterId,
-            sessionId: session.id,
-          });
-        }
-      }
+      const flowTimedOut = !advancedFlowInTurn && host.workspace.incrementChapterFlowTurn(
+        binding.gameId, binding.chapterId, lastUserSeq,
+      ).timedOut;
 
       if (host.onAgentOutput) {
         void Promise.resolve(
@@ -403,10 +383,10 @@ export class StoryAgent extends TavernAgent {
             playerInput,
             assistantText,
             latestSeq: Number(event.seq ?? 0),
-            advancedFlowInTurn,
+            flowTimedOut,
           }),
         ).catch((error) => {
-          ctx.logger?.warn?.('后台决策与走向协调失败', error);
+          ctx.logger?.warn?.('后台剧情走向规划失败', error);
         });
       }
     });

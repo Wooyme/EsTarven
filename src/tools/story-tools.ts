@@ -481,7 +481,7 @@ export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefiniti
         return JSON.stringify({
           status: 'completed',
           instruction:
-            '当前心愿的所有阶段性剧情节点均已自然达成，后续请继续顺应现场情境与玩家行动自然展开叙事。',
+            '本批阶段性剧情节点均已自然达成，后续请继续顺应现场情境与玩家行动自然展开叙事。',
         });
       }
       return JSON.stringify({
