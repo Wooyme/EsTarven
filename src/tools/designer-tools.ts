@@ -1,38 +1,24 @@
 import path from 'node:path';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import { getOptionalService, type TarvenHostRuntime } from '../agents/base.ts';
+import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { TarvenHostRuntime } from '../agents/base.ts';
 
 /**
- * Extract `{ gameId, reviewId }` from a Designer subagent's working directory (`games/<gameId>/.staging/<reviewId>`)
- * or its parent session binding.
+ * `{ gameId, reviewId }` of a Designer subagent, read from its staging working directory
+ * (`games/<gameId>/.staging/<reviewId>`).
  */
-export function resolveDesignerAgentContext(
+export function resolveStagingTarget(
   host: TarvenHostRuntime,
-  agent: Agent | undefined,
-): { gameId: string; reviewId?: string } {
-  if (!agent) {
-    throw new Error('设计工具必须在有效的子会话中调用');
+  agent: Agent,
+): { gameId: string; reviewId: string } {
+  const cwd: string = (host.ctx as any).workingDirectory.get(agent.session);
+  const [gameId, staging, reviewId] = path
+    .relative(host.workspace.gamesRoot(), path.resolve(cwd))
+    .split(path.sep);
+  if (!gameId || gameId === '..' || staging !== '.staging' || !reviewId) {
+    throw new Error('设计工具只能在设计暂存目录中调用');
   }
-  const workingDirService = getOptionalService(host.ctx, 'workingDirectory');
-  const cwd: string | undefined =
-    workingDirService?.get?.(agent.session) ?? (agent.session as any).header?.cwd;
-  if (cwd) {
-    const rel = path.relative(host.workspace.gamesRoot(), path.resolve(cwd));
-    const parts = rel.split(path.sep).filter(Boolean);
-    if (parts.length >= 3 && parts[0] !== '..' && parts[1] === '.staging') {
-      return { gameId: parts[0], reviewId: parts[2] };
-    }
-    if (parts.length >= 1 && parts[0] !== '..' && host.workspace.hasGame(parts[0])) {
-      return { gameId: parts[0] };
-    }
-  }
-  const parentSessionId: string | undefined = (agent.session as any).header?.parentSession;
-  if (parentSessionId) {
-    const bound = host.tryResolveSession(parentSessionId);
-    if (bound) return { gameId: bound.gameId };
-  }
-  throw new Error('无法确定当前设计子会话所属的故事篇章');
+  return { gameId, reviewId };
 }
 
 /**
@@ -66,10 +52,10 @@ export function createSceneContextTool(runtime: () => TarvenHostRuntime): ToolDe
     },
     async execute(
       args: { section: 'world' | 'subjects' | 'subject' | 'scenes'; subjectId?: string; offset?: number },
-      exec: any,
+      exec: ToolRunContext,
     ) {
       const host = runtime();
-      const { gameId } = resolveDesignerAgentContext(host, exec?.agent);
+      const { gameId } = resolveStagingTarget(host, exec.agent!);
       const start = Math.max(0, Math.floor(args.offset ?? 0));
 
       switch (args.section) {

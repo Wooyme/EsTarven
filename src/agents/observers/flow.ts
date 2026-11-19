@@ -5,7 +5,6 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   TarvenAgent,
-  getOptionalService,
   type AgentRunTarget,
   type TarvenHostRuntime,
 } from '../base.ts';
@@ -24,43 +23,14 @@ import {
 
 export function resolveFlowObserverContext(
   host: TarvenHostRuntime,
-  agent: Agent | undefined,
+  agent: Agent,
 ): { gameId: string; chapterId: string; cwd: string } {
-  if (!agent) {
-    throw new Error('FlowObserver 工具必须在有效的观察子会话中调用');
+  const cwd = path.resolve((host.ctx as any).workingDirectory.get(agent.session));
+  const [gameId, chapters, chapterId, flow] = path.relative(host.workspace.gamesRoot(), cwd).split(path.sep);
+  if (!gameId || gameId === '..' || chapters !== 'chapters' || !chapterId || flow !== 'flow') {
+    throw new Error('FlowObserver 工具只能在章节流向观察目录中调用');
   }
-  const workingDirService = getOptionalService(host.ctx, 'workingDirectory');
-  const cwd: string | undefined =
-    workingDirService?.get?.(agent.session) ?? (agent.session as any).header?.cwd;
-
-  if (cwd) {
-    const resolvedCwd = path.resolve(cwd);
-    const rel = path.relative(host.workspace.gamesRoot(), resolvedCwd);
-    const parts = rel.split(path.sep).filter(Boolean);
-    if (
-      parts.length >= 4 &&
-      parts[0] !== '..' &&
-      parts[1] === 'chapters' &&
-      parts[3] === 'flow' &&
-      host.workspace.hasGame(parts[0]!)
-    ) {
-      return { gameId: parts[0]!, chapterId: parts[2]!, cwd: resolvedCwd };
-    }
-  }
-
-  const parentSessionId: string | undefined = (agent.session as any).header?.parentSession;
-  if (parentSessionId) {
-    const bound = host.tryResolveSession(parentSessionId);
-    if (bound?.chapterId) {
-      return {
-        gameId: bound.gameId,
-        chapterId: bound.chapterId,
-        cwd: host.workspace.chapterFlowDir(bound.gameId, bound.chapterId),
-      };
-    }
-  }
-
-  throw new Error('无法确定当前剧情流向观察任务所属的篇章与章节');
+  return { gameId, chapterId, cwd };
 }
 
 export function extractCleanFlowSummaryBody(raw: string): string {
@@ -195,7 +165,7 @@ export class FlowObserverAgent extends TarvenAgent {
       },
       async execute(args: { guidance: string }, exec: any) {
         const host = self.runtime();
-        const { gameId, chapterId, cwd } = resolveFlowObserverContext(host, exec?.agent);
+        const { gameId, chapterId, cwd } = resolveFlowObserverContext(host, exec.agent);
         const dirProblem = validateFlowObserverDirectory(cwd);
         if (dirProblem) {
           throw new Error(`调用 redesign_flow 前请先完成 FLOW_SUMMARY.md 的写入与校验：${dirProblem}`);
@@ -275,16 +245,7 @@ export class FlowObserverAgent extends TarvenAgent {
   }
 
   override validateTurnStop(agent: Agent): string | undefined {
-    let cwd: string | undefined;
-    try {
-      const wd = getOptionalService(this.runtime().ctx, 'workingDirectory');
-      cwd = wd ? wd.get(agent.session) : undefined;
-    } catch {
-      cwd = undefined;
-    }
-    cwd ??= (agent.session as any)?.header?.cwd;
-    if (!cwd) return undefined;
-    return validateFlowObserverDirectory(cwd);
+    return validateFlowObserverDirectory((this.runtime().ctx as any).workingDirectory.get(agent.session));
   }
 
   private enqueueChapterTask<T>(gameId: string, chapterId: string, task: () => Promise<T>): Promise<T> {
@@ -353,9 +314,8 @@ export class FlowObserverAgent extends TarvenAgent {
       ].join('\n\n');
 
       try {
-        await this.runOneShotSubagent({
-          parentSessionId: input.parentSessionId,
-          namePrefix: 'flow-observer',
+        await this.runPreset({
+          parent: this.liveAgent(input.parentSessionId),
           label: '剧情流向观察',
           cwd,
           prompt,

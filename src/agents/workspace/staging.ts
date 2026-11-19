@@ -4,8 +4,9 @@ import path from 'node:path';
 import {
   SUBJECT_KINDS,
   type CharacterCard,
+  type CharacterProposal,
   type SceneCard,
-  type SceneProposalPublic,
+  type SceneProposal,
   type SubjectKind,
   type SubjectRecord,
 } from '../../ui/remote.ts';
@@ -39,22 +40,6 @@ export const CHARACTER_PROPOSAL_SECTIONS = [
 export type CharacterProposalSection = (typeof CHARACTER_PROPOSAL_SECTIONS)[number];
 
 const ALLOWED_CHARACTER_PROPOSAL_SECTIONS = new Set<string>(CHARACTER_PROPOSAL_SECTIONS);
-
-export interface CharacterProposalPublicFields {
-  name: string;
-  gender: string;
-  ageRange: string;
-  personality: string;
-  appearance: string;
-  usualAttire: string;
-  dailyIdentity: string;
-  content: string;
-}
-
-export interface CharacterProposal extends CharacterProposalPublicFields {
-  explorationKeywords: string[];
-  rationale: string;
-}
 
 export function writeCharacterProposal(
   paths: WorkspacePaths,
@@ -216,7 +201,7 @@ export function writeSceneProposal(
   paths: WorkspacePaths,
   gameId: string,
   reviewId: string,
-  proposal: SceneProposalPublic,
+  proposal: SceneProposal,
 ): string {
   const dir = paths.stagingDir(gameId, reviewId);
   fs.mkdirSync(dir, { recursive: true });
@@ -245,7 +230,7 @@ export function parseSceneProposal(
   paths: WorkspacePaths,
   gameId: string,
   reviewId: string,
-): SceneProposalPublic {
+): SceneProposal {
   const file = path.join(paths.stagingDir(gameId, reviewId), 'PROPOSAL.md');
   if (!fs.existsSync(file)) {
     throw new Error('未找到场景提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
@@ -273,7 +258,7 @@ export function parseSceneProposal(
   }
 
   let ownerName: string | undefined;
-  let newSubject: SceneProposalPublic['newSubject'];
+  let newSubject: SceneProposal['newSubject'];
 
   if (ownerId) {
     if (fs.existsSync(path.join(paths.scenesDir(gameId), `${ownerId}.md`)) && !hasSubject(paths, gameId, ownerId)) {

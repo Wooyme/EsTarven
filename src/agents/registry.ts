@@ -5,7 +5,6 @@ import {
   OBSERVER_DOMAINS,
   type ChapterRecord,
   type ChapterWishPublic,
-  type ConsultationReviewRow,
   type DashboardState,
   type FeedbackInput,
   type GameInfo,
@@ -20,7 +19,6 @@ import {
   TarvenAgent,
   getOptionalService,
   resolveModelRoute,
-  type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
   type SessionBinding,
   type TarvenHostRuntime,
@@ -28,7 +26,6 @@ import {
 } from './base.ts';
 import {
   CharacterDesignerAgent,
-  ConsultationReviewGate,
   DIRECTION_DESIGNER_PRESET_ID,
   DirectionDesignerAgent,
   FlowDesignerAgent,
@@ -114,7 +111,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   readonly config: TarvenPluginConfig;
   readonly workspace: GameWorkspace;
   readonly observers: ObserverCoordinatorPort;
-  readonly reviews: ConsultationReviewGatePort;
 
   readonly coCreationAgent: CoCreationAgent;
   readonly storyAgent: StoryAgent;
@@ -178,11 +174,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       await this.disposeGameDirectionSessions(gameId);
       await (this.observers.cancelGame?.(gameId) ?? this.observers.withStablePlayer(gameId, () => {}));
     });
-    this.reviews = new ConsultationReviewGate(
-      getRuntime,
-      () => this.characterDesigner,
-      () => this.sceneDesigner,
-    );
 
     this.decisionEngine = createDefaultDecisionEngine({
       ctx,
@@ -509,7 +500,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     this.configuredTopLevelAgents.clear();
     this.storyMicroAnchors.clear();
     this.turnWokeDirection.clear();
-    this.reviews.dispose();
     await this.directionDesigner.disposeAll();
     await this.observers.dispose();
   }
@@ -541,7 +531,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
         throw new SaveDeletionError('缺少工作区或存档标识');
       }
       const sessionIds = await this.saveDeletion.delete({ workspaceId: input.workspaceId, gameId: input.gameId });
-      this.reviews.forgetGame?.(input.gameId);
       return { deleted: true, sessionIds };
     } catch (error) {
       this.ctx.logger.warn('删除存档失败：%s', error);
@@ -806,21 +795,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       text: source.text,
       lineCount: source.lineCount,
     };
-  }
-
-  async consultationsState(
-    input: TarvenRpcMap['consultationsState']['input'],
-  ): Promise<ConsultationReviewRow[]> {
-    if (!input?.dshSessionId) return [];
-    return this.reviews.state(input.dshSessionId);
-  }
-
-  async consultationsDecide(
-    input: TarvenRpcMap['consultationsDecide']['input'],
-  ): Promise<ConsultationReviewRow> {
-    const review = this.reviews.state(input.dshSessionId).find(row => row.id === input.id);
-    if (!review) return this.reviews.decide(input);
-    return this.saveDeletion.track(review.gameId, () => this.reviews.decide(input));
   }
 
   async playerCharacterUpdate(

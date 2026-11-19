@@ -227,7 +227,8 @@ export interface DashboardState {
   activeWish?: ChapterWishPublic | null;
 }
 
-export interface CharacterProposalPublic {
+/** Parsed `PROPOSAL.md` written by the Character Designer subagent. */
+export interface CharacterProposal {
   name: string;
   gender: string;
   ageRange: string;
@@ -236,9 +237,12 @@ export interface CharacterProposalPublic {
   usualAttire: string;
   dailyIdentity: string;
   content: string;
+  explorationKeywords: string[];
+  rationale: string;
 }
 
-export interface SceneProposalPublic {
+/** Parsed `PROPOSAL.md` written by the Scene Designer subagent. */
+export interface SceneProposal {
   name: string;
   spaceType: string;
   parentSceneId: string | null;
@@ -253,28 +257,20 @@ export interface SceneProposalPublic {
   };
 }
 
-export type ConsultationToolName = 'design_character' | 'consult_scene';
-export type ConsultationStatus = 'generating' | 'pending' | 'accepted' | 'rejected' | 'failed';
-
-export interface ConsultationHistoryItem {
+/** One proposal the player reviewed, with the feedback given on it. */
+export interface DesignRevision<P> {
   version: number;
-  output: CharacterProposalPublic | SceneProposalPublic;
-  preference?: string;
+  proposal: P;
+  feedback?: string;
 }
 
-export interface ConsultationReviewRow {
-  id: string;
-  gameId: string;
-  sessionId: string;
-  callId: string;
-  tool: ConsultationToolName;
-  version: number;
-  status: ConsultationStatus;
-  output: CharacterProposalPublic | SceneProposalPublic | null;
-  error?: string;
-  history: ConsultationHistoryItem[];
-  preference?: string;
-  processingPreference?: boolean;
+/**
+ * `tool/result.meta` of `design_character` / `consult_scene`: the replayable
+ * facts the tool card renders once the review has settled.
+ */
+export interface DesignToolMeta<P = CharacterProposal | SceneProposal> {
+  status: 'accepted' | 'rejected';
+  revisions: DesignRevision<P>[];
 }
 
 export type FeedbackPolarity =
@@ -341,8 +337,6 @@ export const TARVEN_RPC_METHODS = [
   'sessionEdit',
   'archivesEdit',
   'archivesSource',
-  'consultationsState',
-  'consultationsDecide',
   'playerCharacterUpdate',
   'feedback',
   'preferenceCorrection',
@@ -434,20 +428,6 @@ export interface TarvenRpcMap {
   archivesSource: {
     input: { gameId: string; chapterId: string };
     output: { id: string; text: string; lineCount: number };
-  };
-  consultationsState: {
-    input: { dshSessionId: string };
-    output: ConsultationReviewRow[];
-  };
-  consultationsDecide: {
-    input: {
-      dshSessionId: string;
-      id: string;
-      version: number;
-      action: 'accept' | 'retry' | 'reject';
-      preference?: string;
-    };
-    output: ConsultationReviewRow;
   };
   playerCharacterUpdate: {
     input: {

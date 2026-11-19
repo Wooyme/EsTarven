@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { TARVEN_OPENING_REQUEST_ID } from './remote.ts';
 import type {
-  ConsultationReviewRow,
   DashboardState,
   GameSummary,
   TarvenRemoteClient,
@@ -38,13 +37,6 @@ export interface DeleteSaveTarget {
   title: string;
 }
 
-export interface PendingReviewInteraction {
-  readonly key: string;
-  readonly kind: 'tarven-review';
-  readonly sessionId: any;
-  readonly review: ConsultationReviewRow;
-}
-
 export interface DshClientBridge {
   remoteTarven: TarvenRemoteClient;
   sessions?: any;
@@ -53,10 +45,6 @@ export interface DshClientBridge {
   uiConversation?: any;
   conversation?: any;
   layout?: any;
-  publishPendingReview?: (
-    interaction: PendingReviewInteraction,
-    delegate: () => Promise<void>,
-  ) => () => void;
 }
 
 export interface TarvenStoreSnapshot {
@@ -65,7 +53,6 @@ export interface TarvenStoreSnapshot {
   workspaceGames: ReadonlyMap<string, string>;
   deletingWorkspaces: ReadonlySet<string>;
   deleteSaveTarget: DeleteSaveTarget | null;
-  consultations: ReadonlyMap<string, readonly ConsultationReviewRow[]>;
   dismissedFailures: ReadonlySet<string>;
   codexFocus: CodexFocusRequest | null;
   chapterSetupTarget: { gameId: string; workspaceId: string; mode: 'mainline' | 'episode' } | null;
@@ -89,11 +76,9 @@ export class TarvenUiController {
   private deletingWorkspaces = new Set<string>();
   private workspaceRefresh = 0;
   private deleteSaveTarget: DeleteSaveTarget | null = null;
-  private consultations = new Map<string, readonly ConsultationReviewRow[]>();
   private dismissedFailures = new Set<string>();
   private activatedSessions = new Set<string>();
   private mainlineLaunches = new Map<string, Promise<void>>();
-  private pendingDisposers = new Map<string, { key: string; dispose: () => void }>();
   private codexFocus: CodexFocusRequest | null = null;
   private chapterSetupTarget: { gameId: string; workspaceId: string; mode: 'mainline' | 'episode' } | null = null;
   private newStoryModal: TarvenStoreSnapshot['newStoryModal'] = {
@@ -122,7 +107,6 @@ export class TarvenUiController {
       workspaceGames: this.workspaceGames,
       deletingWorkspaces: this.deletingWorkspaces,
       deleteSaveTarget: this.deleteSaveTarget,
-      consultations: this.consultations,
       dismissedFailures: this.dismissedFailures,
       codexFocus: this.codexFocus,
       chapterSetupTarget: this.chapterSetupTarget,
@@ -154,10 +138,6 @@ export class TarvenUiController {
 
   dispose(): void {
     this.disposed = true;
-    for (const entry of this.pendingDisposers.values()) {
-      entry.dispose();
-    }
-    this.pendingDisposers.clear();
     this.listeners.clear();
   }
 
@@ -225,12 +205,8 @@ export class TarvenUiController {
 
   async deleteSave({ gameId, workspaceId }: DeleteSaveTarget): Promise<void> {
     const { sessionIds } = await this.call('gamesDelete', { gameId, workspaceId });
-    this.consultations = new Map(this.consultations);
     for (const id of sessionIds) {
       this.bridge.uiWorkspace?.closeSession?.(id);
-      this.consultations.delete(id);
-      this.pendingDisposers.get(id)?.dispose();
-      this.pendingDisposers.delete(id);
       this.activatedSessions.delete(id);
     }
     if (this.flowWishModal.sessionId && sessionIds.includes(this.flowWishModal.sessionId)) {
@@ -268,84 +244,6 @@ export class TarvenUiController {
     } catch {
       // Unbound sessions throw "会话尚未绑定篇章"; leave dashboard absent without auto-binding.
       return null;
-    }
-  }
-
-  async refreshConsultations(sessionId: string): Promise<readonly ConsultationReviewRow[]> {
-    if (!sessionId) return [];
-    try {
-      const rows = await this.call('consultationsState', { dshSessionId: sessionId });
-      this.consultations = new Map(this.consultations);
-      this.consultations.set(sessionId, rows);
-      this.syncPendingReviewInteraction(sessionId, rows);
-      this.emit();
-      return rows;
-    } catch {
-      return [];
-    }
-  }
-
-  markConsultationGenerating(
-    sessionId: string,
-    id: string,
-    processingPreference = false,
-  ): void {
-    const current = this.consultations.get(sessionId);
-    if (!current) return;
-    let changed = false;
-    const nextRows = current.map((row) => {
-      if (row.id !== id) return row;
-      changed = true;
-      return {
-        ...row,
-        status: 'generating' as const,
-        output: null,
-        error: undefined,
-        processingPreference,
-      };
-    });
-    if (!changed) return;
-    this.consultations = new Map(this.consultations);
-    this.consultations.set(sessionId, nextRows);
-    this.syncPendingReviewInteraction(sessionId, nextRows);
-    this.emit();
-  }
-
-  private syncPendingReviewInteraction(
-    sessionId: string,
-    rows: readonly ConsultationReviewRow[],
-  ): void {
-    // Prefer an actionable (`pending` / `failed`) review over a still-`generating` sibling
-    // when multiple concurrent `design_character` calls are in flight.
-    const active =
-      rows.find((r) => r.status === 'pending' || r.status === 'failed') ??
-      rows.find((r) => r.status === 'generating');
-    const existing = this.pendingDisposers.get(sessionId);
-    if (!active) {
-      if (existing) {
-        existing.dispose();
-        this.pendingDisposers.delete(sessionId);
-      }
-      return;
-    }
-    const hasOutput = active.output ? '1' : '0';
-    const nextKey = `tarven-review:${active.id}:${active.version}:${active.status}:${hasOutput}:${active.processingPreference ? '1' : '0'}`;
-    if (existing?.key === nextKey) return;
-    if (existing) {
-      existing.dispose();
-      this.pendingDisposers.delete(sessionId);
-    }
-    if (this.bridge.publishPendingReview) {
-      const dispose = this.bridge.publishPendingReview(
-        {
-          key: nextKey,
-          kind: 'tarven-review',
-          sessionId,
-          review: active,
-        },
-        async () => {},
-      );
-      this.pendingDisposers.set(sessionId, { key: nextKey, dispose });
     }
   }
 

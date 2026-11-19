@@ -1,6 +1,5 @@
 import type {
   ArchiveDraftData,
-  CharacterProposalPublic,
   FeedbackTarget,
   ObserverDomain,
 } from '../../ui/remote.ts';
@@ -16,11 +15,6 @@ export interface ParsedMarkdownDoc {
   preamble: string;
   sections: Map<string, string>;
   body: string;
-}
-
-export interface CharacterProposalRecord extends CharacterProposalPublic {
-  explorationKeywords: string[];
-  rationale: string;
 }
 
 export interface ObservationEnvelope {

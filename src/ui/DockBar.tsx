@@ -16,17 +16,10 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
 
   useEffect(() => {
     void controller.refreshSessionState(sessionId);
-    void controller.refreshConsultations(sessionId);
     const stateTimer = setInterval(() => {
       void controller.refreshSessionState(sessionId);
     }, 2000);
-    const consultTimer = setInterval(() => {
-      void controller.refreshConsultations(sessionId);
-    }, 1000);
-    return () => {
-      clearInterval(stateTimer);
-      clearInterval(consultTimer);
-    };
+    return () => clearInterval(stateTimer);
   }, [controller, sessionId]);
 
   const game = dashboard?.game;

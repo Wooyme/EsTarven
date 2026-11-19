@@ -1,6 +1,6 @@
 import { TarvenChapterSetupView } from './ChapterSetupView.tsx';
 import { TarvenCodexTabView } from './CodexView.tsx';
-import { ConsultationCard, ConsultationComposer } from './ConsultationUi.tsx';
+import { ConsultationCard } from './ConsultationUi.tsx';
 import { TarvenDeleteSaveModal } from './DeleteSaveModal.tsx';
 import { TarvenQuietDockBar } from './DockBar.tsx';
 import { TarvenFlowToolbarButton } from './FlowWishModal.tsx';
@@ -9,7 +9,7 @@ import { ModelSettings } from './ModelSettings.tsx';
 import { TarvenNewStoryLauncherPanel, TarvenNewStorySidebarIcon } from './NewStoryPanel.tsx';
 import { TarvenPreferencesTabView } from './PreferencesView.tsx';
 import remote, { type TarvenRemoteClient } from './remote.ts';
-import { type PendingReviewInteraction, TarvenUiController } from './store.ts';
+import { TarvenUiController } from './store.ts';
 import { ensureStylesInjected } from './styles.ts';
 import { TarvenTimelineTabView } from './TimelineView.tsx';
 import { storyVisibilityDefinition, storyVisibilityView, TarvenStoryVisibility } from './story-visibility.tsx';
@@ -17,7 +17,6 @@ import { storyVisibilityDefinition, storyVisibilityView, TarvenStoryVisibility }
 export const name = 'dsh-tarven-plugin';
 
 export const inject = [
-  'uiSession',
   'remote',
   'slots',
   'uiConversation',
@@ -49,10 +48,6 @@ function dismissDefaultOnboarding(): void {
 }
 
 function mountTarvenUi(uiCtx: any): void {
-  const publishPendingReview = uiCtx.uiSession?.registerPendingInteraction
-    ? uiCtx.uiSession.registerPendingInteraction((_interaction: PendingReviewInteraction) => 10)
-    : undefined;
-
   const optionalConversation =
     uiCtx && typeof uiCtx === 'object' && Object.hasOwn(uiCtx, 'conversation')
       ? uiCtx.conversation
@@ -66,7 +61,6 @@ function mountTarvenUi(uiCtx: any): void {
     uiConversation: uiCtx.uiConversation,
     conversation: optionalConversation,
     layout: uiCtx.layout,
-    publishPendingReview,
   });
 
   // Register target-neutral shell view activation (`ConversationViewDefinition` contract)
@@ -245,39 +239,15 @@ function mountTarvenUi(uiCtx: any): void {
     ),
   );
 
-  // 7. Inline Designer Proposal Cards (`tool.call.toolview`) & Composer Gate (`conversation.composer`)
+  // 7. Inline Designer Proposal Cards (`tool.call.toolview`); the decision itself uses DSH's question composer.
   for (const toolKey of ['design_character', 'consult_scene'] as const) {
     registerInSlot(
       uiCtx,
       'tool.call.toolview',
       { key: toolKey },
-      (props: any) => (
-        <ConsultationCard
-          sessionId={String(props.sessionId ?? '')}
-          callId={String(props.callId ?? props.block?.callId ?? '')}
-          toolName={String(props.toolName ?? props.block?.name ?? toolKey)}
-          block={props.block}
-          controller={controller}
-        />
-      ),
+      (props: any) => <ConsultationCard toolName={toolKey} phase={props.phase} block={props.block} />,
     );
   }
-
-  registerInSlot(
-    uiCtx,
-    'conversation.composer',
-    {
-      select: (owner: { pendingInteraction?: PendingReviewInteraction }) =>
-        owner?.pendingInteraction?.kind === 'tarven-review' ? owner.pendingInteraction : null,
-    },
-    (props: any) => (
-      <ConsultationComposer
-        sessionId={String(props.sessionId ?? '')}
-        matched={props.matched}
-        controller={controller}
-      />
-    ),
-  );
 }
 
 function mountModelSettings(settingsCtx: any): void {

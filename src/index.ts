@@ -21,6 +21,7 @@ export const inject = [
   'agentPresets',
   'typert',
   'subagents',
+  'userQuestions',
   'sessionPersistence',
   'sessions',
   'llm',

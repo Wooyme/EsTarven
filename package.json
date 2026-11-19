@@ -56,6 +56,7 @@
     "@deepseek-ai/dsh-tools": "link:../deepseek-harness/packages/core/tools",
     "@deepseek-ai/dsh-typert-protocol": "link:../deepseek-harness/packages/typert/protocol",
     "@deepseek-ai/dsh-typert-registry": "link:../deepseek-harness/packages/typert/registry",
+    "@deepseek-ai/dsh-user-questions": "link:../deepseek-harness/packages/interaction/user-questions",
     "@deepseek-ai/schemastery": "link:../deepseek-harness/vendor/schemastery",
     "dotenv": "^17.2.3",
     "react": "^19.0.1",

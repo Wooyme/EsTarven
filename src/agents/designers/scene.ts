@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { createSceneContextTool } from '../../tools/designer-tools.ts';
-import type { ConsultationHistoryItem, SceneProposalPublic } from '../../ui/remote.ts';
+import type { DesignRevision, SceneProposal } from '../../ui/remote.ts';
 import {
   MAX_SCENE_CLAUSE_UNITS,
   MAX_SCENE_COMMA_CLAUSES,
@@ -12,19 +12,14 @@ import {
   sceneFieldConcisenessPolicy,
 } from '../../validators/index.ts';
 import { DesignerAgent } from './base.ts';
+import { formatRevisionNotes, type DesignTarget } from './review.ts';
 
-export interface SceneGenerationInput {
-  reviewId: string;
-  gameId: string;
-  chapterId: string;
-  parentSessionId: string;
+/** `consult_scene` tool arguments: the objective spatial requirements of a new place. */
+export interface SceneDesignArgs {
   name: string;
   spaceType: string;
-  parentSceneId: string | null;
+  parentSceneId?: string;
   spatialConstraints?: string;
-  history?: ConsultationHistoryItem[];
-  latestPreference?: string;
-  signal?: AbortSignal;
 }
 
 export const MAX_SCENE_CLAUSE_CHARS = MAX_SCENE_CLAUSE_UNITS;
@@ -39,7 +34,7 @@ function assertConciseField(fieldLabel: string, text: string): void {
   assertConciseProse(text, sceneFieldConcisenessPolicy(fieldLabel));
 }
 
-export function assertConciseSceneProposal(proposal: SceneProposalPublic): void {
+export function assertConciseSceneProposal(proposal: SceneProposal): void {
   assertConciseField('空间名称 (name)', proposal.name);
   assertConciseField('空间类型 (spaceType)', proposal.spaceType);
   assertConciseField('空间结构 (## 空间结构)', proposal.structure);
@@ -56,7 +51,7 @@ export function assertConciseSceneProposal(proposal: SceneProposalPublic): void 
  * short phrases second, strictly no long prose sentences or literary rendering) and explicit Subject
  * ownership (`ownerId` XOR `newSubject`) in its staging `cwd`, without accessing `writing` preferences.
  */
-export class SceneDesignerAgent extends DesignerAgent<SceneProposalPublic> {
+export class SceneDesignerAgent extends DesignerAgent<SceneProposal> {
   readonly role = 'scene' as const;
   readonly presetId = 'tarven-scene';
 
@@ -104,63 +99,58 @@ export class SceneDesignerAgent extends DesignerAgent<SceneProposalPublic> {
     ].join('\n');
   }
 
-  parseProposal(gameId: string, reviewId: string): SceneProposalPublic {
+  parseProposal(gameId: string, reviewId: string): SceneProposal {
     const proposal = this.runtime().workspace.parseSceneProposal(gameId, reviewId);
     assertConciseSceneProposal(proposal);
     return proposal;
   }
 
-  toPublicProposal(record: SceneProposalPublic): SceneProposalPublic {
-    return record;
+  toMarkdown(proposal: SceneProposal): string {
+    const owner = proposal.newSubject?.name || proposal.ownerName || '';
+    return [
+      `**${proposal.name}**（${proposal.spaceType}${owner ? ` · 归属：${owner}` : ''}）`,
+      `#### 空间结构\n${proposal.structure}`,
+      `#### 氛围与细节\n${proposal.atmosphere}`,
+    ].join('\n\n');
   }
 
-  async generateProposal(input: SceneGenerationInput): Promise<SceneProposalPublic> {
-    const host = this.runtime();
-    const ws = host.workspace;
-    const cwd = this.resolveCwd({ gameId: input.gameId, reviewId: input.reviewId });
+  async design(
+    args: SceneDesignArgs,
+    target: DesignTarget,
+    revisions: readonly DesignRevision<SceneProposal>[],
+  ): Promise<SceneProposal> {
+    const ws = this.runtime().workspace;
+    const cwd = this.resolveCwd(target);
+    const parentSceneId = args.parentSceneId ?? null;
 
-    const observerDocs = ws.readObserverDocs(input.gameId, 'scene');
-    const scenePos = ws.getScenePosition(input.gameId, input.chapterId);
-    const parentScene = input.parentSceneId ? ws.getScene(input.gameId, input.parentSceneId) : null;
-    const subjects = ws.listSubjects(input.gameId).slice(0, 30);
-
-    const revisionNotes =
-      input.history && input.history.length > 0
-        ? [
-            '此前候选版本与玩家调整意见：',
-            ...input.history.map(
-              (h) =>
-                `- 第 ${h.version} 版（${(h.output as SceneProposalPublic).name}）${h.preference ? `｜玩家意见：${h.preference}` : ''}`,
-            ),
-            ...(input.latestPreference ? [`本次最新修改要求：${input.latestPreference}`] : []),
-          ].join('\n')
-        : input.latestPreference
-          ? `玩家修改要求：${input.latestPreference}`
-          : '';
+    const observerDocs = ws.readObserverDocs(target.gameId, 'scene');
+    const scenePos = ws.getScenePosition(target.gameId, target.chapterId);
+    const parentScene = parentSceneId ? ws.getScene(target.gameId, parentSceneId) : null;
+    const subjects = ws.listSubjects(target.gameId).slice(0, 30);
+    const revisionNotes = formatRevisionNotes(revisions, (p) => p.name);
 
     const prompt = [
-      `目标空间名称：${input.name}`,
-      `空间类型：${input.spaceType}`,
+      `目标空间名称：${args.name}`,
+      `空间类型：${args.spaceType}`,
       `父空间：${parentScene ? `${parentScene.name} (${parentScene.id})` : '无（顶层空间，parentSceneId 填 null）'}`,
-      ...(input.spatialConstraints?.trim() ? [`物理与情境约束：${input.spatialConstraints.trim()}`] : []),
+      ...(args.spatialConstraints ? [`物理与情境约束：${args.spatialConstraints}`] : []),
       `当前章节所在位置：${scenePos.currentScene ? `${scenePos.currentScene.name} (${scenePos.currentScene.id})` : '尚未进入具体场景'}`,
-      `已确认世界背景节选：\n${ws.readWorldMd(input.gameId).trim()}`,
+      `已确认世界背景节选：\n${ws.readWorldMd(target.gameId).trim()}`,
       `当前已登记主体前 30 项（更多可调用 read_scene_context 分页查看）：\n${JSON.stringify(subjects)}`,
       `玩家场景偏好摘要：\n${observerDocs.summaryMd.trim()}`,
       `待验证场景偏好假设：\n${observerDocs.hypothesesMd.trim()}`,
       ...(revisionNotes ? [revisionNotes] : []),
-      `请在当前工作目录写入完整的 \`PROPOSAL.md\`（parentSceneId 请保持为 ${input.parentSceneId ? JSON.stringify(input.parentSceneId) : 'null'}；严格执行「能用词汇就用词汇，其次是短句，严禁长句描述」，去除一切环境渲染与文学修辞，仅客观罗列结构化空间词条）。`,
+      `请在当前工作目录写入完整的 \`PROPOSAL.md\`（parentSceneId 请保持为 ${parentSceneId ? JSON.stringify(parentSceneId) : 'null'}；严格执行「能用词汇就用词汇，其次是短句，严禁长句描述」，去除一切环境渲染与文学修辞，仅客观罗列结构化空间词条）。`,
     ].join('\n\n');
 
-    await this.runOneShotSubagent({
-      parentSessionId: input.parentSessionId,
-      namePrefix: 'scene',
-      label: `场景构思：${input.name.slice(0, 18)}`,
+    await this.runPreset({
+      parent: target.agent,
+      label: `场景构思：${args.name.slice(0, 18)}`,
       cwd,
       prompt,
-      signal: input.signal,
+      signal: target.signal,
     });
 
-    return this.parseProposal(input.gameId, input.reviewId);
+    return this.parseProposal(target.gameId, target.reviewId);
   }
 }

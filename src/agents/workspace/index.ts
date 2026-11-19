@@ -14,9 +14,10 @@ import type {
   GameSummary,
   ObserverDomain,
   PlayerCharacter,
+  CharacterProposal,
   SceneCard,
   ScenePositionState,
-  SceneProposalPublic,
+  SceneProposal,
   SubjectRecord,
   TurnCheckpoint,
   WorldSettingCard,
@@ -104,7 +105,6 @@ import type {
   ArchiveDraftState,
   ChapterFlowState,
   ChapterSourceSnapshot,
-  CharacterProposalRecord,
   FlowNodeRecord,
   FlowProposalRecord,
   ObservationEnvelope,
@@ -177,8 +177,6 @@ export {
 } from './observers.ts';
 export {
   CHARACTER_PROPOSAL_SECTIONS,
-  type CharacterProposal,
-  type CharacterProposalPublicFields,
   type CharacterProposalSection,
 } from './staging.ts';
 
@@ -319,11 +317,11 @@ export class GameWorkspace extends WorkspacePaths {
 
   // ── Staging Proposals (`CharacterDesigner` & `SceneDesigner`) ───────────────
 
-  writeCharacterProposal(gameId: string, reviewId: string, proposal: CharacterProposalRecord): string {
+  writeCharacterProposal(gameId: string, reviewId: string, proposal: CharacterProposal): string {
     return writeCharacterProposal(this, gameId, reviewId, proposal);
   }
 
-  parseCharacterProposal(gameId: string, reviewId: string): CharacterProposalRecord {
+  parseCharacterProposal(gameId: string, reviewId: string): CharacterProposal {
     return parseCharacterProposal(this, gameId, reviewId);
   }
 
@@ -339,11 +337,11 @@ export class GameWorkspace extends WorkspacePaths {
     return promoteCharacterProposal(this, gameId, reviewId, options);
   }
 
-  writeSceneProposal(gameId: string, reviewId: string, proposal: SceneProposalPublic): string {
+  writeSceneProposal(gameId: string, reviewId: string, proposal: SceneProposal): string {
     return writeSceneProposal(this, gameId, reviewId, proposal);
   }
 
-  parseSceneProposal(gameId: string, reviewId: string): SceneProposalPublic {
+  parseSceneProposal(gameId: string, reviewId: string): SceneProposal {
     return parseSceneProposal(this, gameId, reviewId);
   }
 

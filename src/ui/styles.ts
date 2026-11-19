@@ -322,22 +322,6 @@ export const TARVEN_STYLES_CSS = `
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-surface, rgba(128, 128, 128, 0.06)));
 }
 
-.tv-consultation-composer {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px));
-  max-width: var(--dsh-composer-card-max-width, 952px);
-  margin: 0 auto 8px;
-  padding: 14px 16px;
-  border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
-  border-radius: var(--dsw-radius-xl, 20px);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.06)));
-  box-shadow: var(--dsw-elevation-panel, inset 0 0 0 0.5px rgba(128, 128, 128, 0.28));
-}
-
 .tv-consultation-generating-hint {
   display: inline-flex;
   align-items: center;
@@ -373,16 +357,6 @@ export const TARVEN_STYLES_CSS = `
   opacity: 0.55;
   cursor: not-allowed;
   color: var(--dsw-alias-label-tertiary, inherit);
-}
-
-.tv-consultation-actions button:disabled,
-.tv-approval-btn:disabled {
-  opacity: 0.45 !important;
-  cursor: not-allowed !important;
-  filter: grayscale(1);
-  color: var(--dsw-alias-label-tertiary, rgba(128, 128, 128, 0.7)) !important;
-  background: var(--dsw-alias-button-primary-dimmed, rgba(128, 128, 128, 0.14)) !important;
-  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22)) !important;
 }
 
 .tv-md-body {

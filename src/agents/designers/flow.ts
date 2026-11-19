@@ -34,8 +34,6 @@ export interface FlowGenerationInput {
   beforePromote?: () => void;
 }
 
-export type FlowGenerateRequest = FlowGenerationInput;
-
 export function assertValidFlowProposal(proposal: FlowProposalRecord): void {
   assertNoMetadataLeak(proposal.emotionalComparison, {
     categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
@@ -159,10 +157,6 @@ export class FlowDesignerAgent extends DesignerAgent<FlowProposalRecord> {
     return proposal;
   }
 
-  toPublicProposal(record: FlowProposalRecord): FlowProposalRecord {
-    return record;
-  }
-
   async generateFlow(input: FlowGenerationInput): Promise<ChapterFlowState> {
     const effectiveGoal = resolveFlowGoalSummary(input);
     const host = this.runtime();
@@ -201,9 +195,8 @@ export class FlowDesignerAgent extends DesignerAgent<FlowProposalRecord> {
       '请将当前剧情与上述目标在「剧情情绪」和「剧情逻辑」两个方向上做比较，并在当前工作目录写入完整的 `PROPOSAL.md`（包含 `## 剧情情绪比较`、`## 剧情逻辑比较`、`## 节点序列`，每个节点以 `### [node-序号] maxTurns: 轮数 | owners: 自然名称` 开头，严禁暴露内部编号或文件名）。',
     ].join('\n\n');
 
-    await this.runOneShotSubagent({
-      parentSessionId: input.parentSessionId,
-      namePrefix: 'flow',
+    await this.runPreset({
+      parent: this.liveAgent(input.parentSessionId),
       label: `流向节点设计：${effectiveGoal.slice(0, 16)}`,
       cwd,
       prompt,

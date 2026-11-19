@@ -1,5 +1,10 @@
-import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import crypto from 'node:crypto';
+import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { TarvenHostRuntime } from '../agents/base.ts';
+import type { CharacterDesignArgs, CharacterDesignerAgent } from '../agents/designers/character.ts';
+import { reviewProposal, type DesignTarget } from '../agents/designers/review.ts';
+import type { SceneDesignArgs, SceneDesignerAgent } from '../agents/designers/scene.ts';
+import type { CharacterCard, CharacterProposal, DesignToolMeta, SceneCard, SceneProposal } from '../ui/remote.ts';
 
 function strParam(description: string, required = false) {
   return {
@@ -16,11 +21,12 @@ function numParam(description: string) {
   };
 }
 
-function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: any) {
-  const sessionId: string | undefined = exec?.agent?.session?.id ?? exec?.agent?.id;
-  if (!sessionId) {
-    throw new Error('缺少当前故事会话标识');
+function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: ToolRunContext) {
+  const agent = exec.agent;
+  if (!agent) {
+    throw new Error('该工具仅适用于进行中的故事章节会话');
   }
+  const sessionId = agent.session.id;
   const binding = host.resolveSession(sessionId);
   if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
     throw new Error('该工具仅适用于进行中的故事章节会话');
@@ -29,16 +35,45 @@ function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: any) {
   if (chapter.status !== 'playing' || chapter.summarySessionId) {
     throw new Error('当前章节正在整理归档或已结束，暂停正文中工具操作');
   }
-  const events: any[] = exec?.agent?.session?.snapshotEvents?.() ?? [];
+  const events: any[] = (agent.session as any).snapshotEvents();
   const lastUserSeq: number =
     events.filter((e: any) => e?.type === 'user/message' && e?.data?.source?.kind === 'user').at(-1)?.seq ?? 0;
 
   return {
+    agent,
     sessionId,
     gameId: binding.gameId,
     chapter,
     operationSeq: lastUserSeq,
   };
+}
+
+const REJECTED_INSTRUCTION =
+  '玩家已拒绝本次设定提案。请勿采用该候选设定，也不要在同一回合自动重新发起设计调用，顺应对话自然推进即可。';
+
+/** Canonical value of a reviewed design call: the model reads `saved`, the card reads the revisions. */
+function designOutput(savedKey: 'character' | 'scene') {
+  return {
+    schema: { type: 'json' as const },
+    render: (_args: unknown, value: any) => [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(
+          value.status === 'accepted'
+            ? { reviewStatus: 'accepted', [savedKey]: value.saved }
+            : { reviewStatus: 'rejected', instruction: REJECTED_INSTRUCTION },
+        ),
+      },
+    ],
+    presentationMeta: (_args: unknown, value: any) => {
+      const meta: DesignToolMeta = { status: value.status, revisions: value.revisions };
+      return meta as any;
+    },
+  };
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  return value?.trim() || undefined;
 }
 
 /**
@@ -63,30 +98,66 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       subjectId: strParam('若基于已有简单记录深化，填写对应记录编号；全新人物省略'),
       constraints: strParam('已知事实约束（仅限客观事实，严禁传入文风、文笔或剧情指令）'),
     },
-    output: renderText,
+    output: designOutput('character'),
     isConcurrencySafe: () => true,
     async execute(
-      args: { gender: string; ageRange: string; subjectId?: string; constraints?: string },
-      exec: any,
+      raw: { gender: string; ageRange: string; subjectId?: string; constraints?: string },
+      exec: ToolRunContext,
     ) {
       const host = runtime();
-      const { sessionId, gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      const { agent, gameId, chapter } = resolvePlayingChapterContext(host, exec);
       if (chapter.kind === 'episode') {
         throw new Error('单元剧仅限开章所选人物登场，不能设计或新增其他人物');
       }
-      const result = await host.reviews.runCharacterReview({
+      const args: CharacterDesignArgs = {
+        gender: raw.gender.trim(),
+        ageRange: raw.ageRange.trim(),
+        ...(nonEmpty(raw.subjectId) ? { subjectId: nonEmpty(raw.subjectId) } : {}),
+        ...(nonEmpty(raw.constraints) ? { constraints: nonEmpty(raw.constraints) } : {}),
+      };
+      if (!args.gender) throw new Error('发起人物设计需要提供性别（gender）');
+      if (!args.ageRange) throw new Error('发起人物设计需要提供大致年龄（ageRange）');
+      if (args.subjectId === 'protagonist') {
+        throw new Error('玩家自身角色资料由玩家直接维护，无需调用人物设计');
+      }
+      if (args.subjectId && host.workspace.hasCharacter(gameId, args.subjectId)) {
+        throw new Error(`人物 ${args.subjectId} 已有完整人物档案，请直接通过 read_entity 读取复用`);
+      }
+      const expectedSubjectSnapshot = args.subjectId
+        ? host.workspace.getSubject(gameId, args.subjectId)
+        : undefined;
+
+      const designer = host.getAgentByRole('character') as CharacterDesignerAgent;
+      const target: DesignTarget = {
         gameId,
         chapterId: chapter.id,
-        parentSessionId: sessionId,
-        callId: String(exec?.callId ?? `call-${Date.now()}`),
-        gender: args.gender,
-        ageRange: args.ageRange,
-        ...(args.subjectId?.trim() ? { subjectId: args.subjectId.trim() } : {}),
-        ...(args.constraints?.trim() ? { constraints: args.constraints.trim() } : {}),
-        operationSeq,
-        signal: exec?.signal ?? new AbortController().signal,
-      });
-      return JSON.stringify(result);
+        reviewId: `rev-char-${crypto.randomUUID().slice(0, 8)}`,
+        agent,
+        signal: exec.signal,
+      };
+      return reviewProposal<CharacterProposal, CharacterCard>({
+        ...target,
+        host,
+        title: '新登场人物',
+        feedback: { domain: 'character', targetType: 'character' },
+        design: (revisions) => designer.design(args, target, revisions),
+        toMarkdown: (proposal) => designer.toMarkdown(proposal),
+        accept: (proposal) => {
+          const card = host.workspace.promoteCharacterProposal(gameId, target.reviewId, {
+            fromSubjectId: args.subjectId,
+            expectedSubjectSnapshot,
+          });
+          host.workspace.appendObservationEvent(gameId, {
+            kind: 'Exposure',
+            domain: 'character',
+            chapterId: chapter.id,
+            sourceRefs: [exec.callId],
+            target: { type: 'character', id: card.id },
+            payload: { status: 'accepted', explorationKeywords: proposal.explorationKeywords },
+          });
+          return card;
+        },
+      }) as any;
     },
   });
 
@@ -100,30 +171,61 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       parentSceneId: strParam('所属上层场所编号；顶层场所可省略'),
       spatialConstraints: strParam('正文中已确定的方位、陈设或环境细节约束（仅限客观物理与情境事实，严禁传入文风、文笔或修辞要求）'),
     },
-    output: renderText,
+    output: designOutput('scene'),
     isConcurrencySafe: () => false,
     async execute(
-      args: { name: string; spaceType: string; parentSceneId?: string; spatialConstraints?: string },
-      exec: any,
+      raw: { name: string; spaceType: string; parentSceneId?: string; spatialConstraints?: string },
+      exec: ToolRunContext,
     ) {
       const host = runtime();
-      const { sessionId, gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
+      const { agent, gameId, chapter, operationSeq } = resolvePlayingChapterContext(host, exec);
       if (chapter.kind === 'episode') {
         throw new Error('单元剧固定在开章所选场所进行，不能构思或新增其他场所');
       }
-      const result = await host.reviews.runSceneReview({
+      const args: SceneDesignArgs = {
+        name: raw.name.trim(),
+        spaceType: raw.spaceType.trim(),
+        ...(nonEmpty(raw.parentSceneId) ? { parentSceneId: nonEmpty(raw.parentSceneId) } : {}),
+        ...(nonEmpty(raw.spatialConstraints) ? { spatialConstraints: nonEmpty(raw.spatialConstraints) } : {}),
+      };
+
+      const designer = host.getAgentByRole('scene') as SceneDesignerAgent;
+      const target: DesignTarget = {
         gameId,
         chapterId: chapter.id,
-        parentSessionId: sessionId,
-        callId: String(exec?.callId ?? `call-${Date.now()}`),
-        name: args.name,
-        spaceType: args.spaceType,
-        parentSceneId: args.parentSceneId?.trim() || null,
-        ...(args.spatialConstraints?.trim() ? { spatialConstraints: args.spatialConstraints.trim() } : {}),
-        operationSeq,
-        signal: exec?.signal ?? new AbortController().signal,
-      });
-      return JSON.stringify(result);
+        reviewId: `rev-scene-${crypto.randomUUID().slice(0, 8)}`,
+        agent,
+        signal: exec.signal,
+      };
+      // Each revision is designed against the scene tree as it stands when that revision starts.
+      let expectedSceneRevision = host.workspace.sceneRevision(gameId);
+      return reviewProposal<SceneProposal, SceneCard>({
+        ...target,
+        host,
+        title: '新场所',
+        feedback: { domain: 'scene', targetType: 'location' },
+        design: (revisions) => {
+          expectedSceneRevision = host.workspace.sceneRevision(gameId);
+          return designer.design(args, target, revisions);
+        },
+        toMarkdown: (proposal) => designer.toMarkdown(proposal),
+        accept: () => {
+          const scene = host.workspace.promoteSceneProposal(gameId, target.reviewId, {
+            chapterId: chapter.id,
+            expectedSceneRevision,
+            operationSeq,
+          });
+          host.workspace.appendObservationEvent(gameId, {
+            kind: 'Exposure',
+            domain: 'scene',
+            chapterId: chapter.id,
+            sourceRefs: [exec.callId],
+            target: { type: 'location', id: scene.id },
+            payload: { status: 'accepted', spaceType: scene.spaceType },
+          });
+          return scene;
+        },
+      }) as any;
     },
   });
 

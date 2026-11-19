@@ -3,20 +3,24 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent';
-import type { ObjectJsonSchema, ToolDefinition } from '@deepseek-ai/dsh-tools';
+import {
+  ToolArgsError,
+  validateJsonSchemaValue,
+  type ObjectJsonSchema,
+  type ToolDefinition,
+  type ToolRunContext,
+} from '@deepseek-ai/dsh-tools';
 import * as BashTool from '@deepseek-ai/dsh-tool-bash';
 import * as FileTools from '@deepseek-ai/dsh-tool-fs';
 import z from '@deepseek-ai/schemastery';
 import {
   MODEL_ROLES,
-  type ConsultationReviewRow,
   type FeedbackFailureNotice,
   type FeedbackPolarity,
   type GamePhase,
   type ModelRole,
   type ModelRoute,
   type ModelRoutes,
-  type TarvenRpcMap,
 } from '../ui/remote.ts';
 import { STORY_PRESET_IDS, type StoryPresetId } from './story/presets.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
@@ -142,43 +146,11 @@ export interface ObserverCoordinatorPort {
   dispose(): Promise<void> | void;
 }
 
-export interface ConsultationReviewGatePort {
-  runCharacterReview(params: {
-    gameId: string;
-    chapterId: string;
-    parentSessionId: string;
-    callId: string;
-    gender: string;
-    ageRange: string;
-    subjectId?: string;
-    constraints?: string;
-    operationSeq?: number;
-    signal: AbortSignal;
-  }): Promise<unknown>;
-  runSceneReview(params: {
-    gameId: string;
-    chapterId: string;
-    parentSessionId: string;
-    callId: string;
-    name: string;
-    spaceType: string;
-    parentSceneId?: string | null;
-    spatialConstraints?: string;
-    operationSeq?: number;
-    signal: AbortSignal;
-  }): Promise<unknown>;
-  state(sessionId: string): ConsultationReviewRow[];
-  decide(input: TarvenRpcMap['consultationsDecide']['input']): Promise<ConsultationReviewRow>;
-  forgetGame?(gameId: string): void;
-  dispose(): void;
-}
-
 export interface TarvenHostRuntime {
   readonly ctx: Context;
   readonly config: TarvenPluginConfig;
   readonly workspace: GameWorkspace;
   readonly observers: ObserverCoordinatorPort;
-  readonly reviews: ConsultationReviewGatePort;
   resolveSession(sessionId: string): SessionBinding;
   tryResolveSession(sessionId: string): SessionBinding | undefined;
   getAgentByRole(role: ModelRole): TarvenAgent;
@@ -226,21 +198,27 @@ export function getOptionalService<T = any>(ctx: unknown, key: string): T | unde
   return typeof maybeGet === 'function' ? maybeGet.call(ctx, key) : undefined;
 }
 
-export interface SubagentSpawnParams {
-  parentSessionId?: string;
-  namePrefix: string;
-  label: string;
+/** One preset agent run: a prompt executed once inside a dedicated `cwd`. */
+export interface PresetRun {
   cwd: string;
+  label: string;
   prompt: string;
+  /**
+   * Present: the run is a `ctx.subagents.startActivation` child of this live agent
+   * (`delivery: 'caller'`), listed in its subagent catalog without notifying its model.
+   * Absent: the run is a standalone background session created with `ctx.agents.create`,
+   * for work that has no open session to attach to.
+   */
+  parent?: Agent;
+  /** Structured result the run must submit through `structured_output`. */
   outputSchema?: ObjectJsonSchema;
-  timeoutMs?: number;
   signal?: AbortSignal;
-  onAgentCreated?: (agentId: string) => void;
+  timeoutMs?: number;
 }
 
-export interface SubagentSpawnResult<TStructured = unknown> {
+export interface PresetRunResult<S> {
   childSessionId: string;
-  structured?: TStructured;
+  structured?: S;
 }
 
 /**
@@ -276,6 +254,16 @@ export abstract class TarvenAgent {
    * or `undefined` when valid.
    */
   validateTurnStop?(_agent: Agent): Promise<string | undefined> | string | undefined;
+
+  /**
+   * Optional domain check for `structured_output` arguments; throw an actionable message to reject them.
+   */
+  validateStructuredOutput?(args: unknown): void;
+
+  /** The live agent of `sessionId`, if that session is currently open. */
+  liveAgent(sessionId: string | undefined): Agent | undefined {
+    return sessionId ? (this.runtime().ctx as any).agents.get(sessionId) : undefined;
+  }
 
   /**
    * Restrict visible inherited tools on an agent scope so ONLY allowed built-in workspace tools
@@ -335,6 +323,22 @@ export abstract class TarvenAgent {
   }
 
   /**
+   * Reject `structured_output` calls that fail `validateStructuredOutput`, so the model corrects them.
+   */
+  private installStructuredOutputGuard(agent: Agent): void {
+    if (!this.validateStructuredOutput) return;
+    agent.ctx.tools.guard((exec: any) => {
+      if (exec.name !== 'structured_output') return undefined;
+      try {
+        this.validateStructuredOutput!(exec.arguments);
+        return undefined;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    });
+  }
+
+  /**
    * Install this agent's capabilities inside a dedicated DSH `@deepseek-ai/dsh-agent-preset` scope.
    */
   async installPreset(presetCtx: Context): Promise<void> {
@@ -361,6 +365,7 @@ export abstract class TarvenAgent {
       (agent.session as any).append('sandbox/mode', { mode: this.sandboxMode });
       this.applyToolMask(presetCtx, agent, extraNames);
       this.installTurnValidation(agent);
+      this.installStructuredOutputGuard(agent);
     });
   }
 
@@ -368,11 +373,7 @@ export abstract class TarvenAgent {
    * Configure a top-level chat `Agent` (`CoCreationAgent` or `StoryAgent`) once bound to a game/chapter.
    */
   async configureTopLevelSession(ctx: Context, agent: Agent, target: AgentRunTarget): Promise<() => void> {
-    const cwd = this.resolveCwd(target);
-    const workingDirService = getOptionalService(ctx, 'workingDirectory');
-    if (workingDirService?.set) {
-      await workingDirService.set(agent, cwd).catch(() => undefined);
-    }
+    await (ctx as any).workingDirectory.set(agent, this.resolveCwd(target));
     (agent.session as any).append('sandbox/mode', { mode: this.sandboxMode });
     const extraNames = this.extraTools(ctx).map((d) => d.name);
     const unmask = this.applyToolMask(ctx, agent, extraNames);
@@ -381,155 +382,141 @@ export abstract class TarvenAgent {
   }
 
   /**
-   * Spawn a one-shot managed background subagent with dedicated `cwd`, timeout, and clean disposal.
-   *
-   * Uses `ctx.subagents.startActivation(..., { delivery: 'caller' })` whenever `parentSessionId`
-   * resolves to a live `Agent` so the subagent is registered in the parent's `subagent/catalog`
-   * (visible in DSH WebUI) while NEVER triggering DSH `notifySettlement` back into StoryAgent.
-   * Falls back cleanly to standalone `ctx.agents.create` when no live parent is open or `ctx.subagents`
-   * is unavailable.
+   * Run this agent's preset once and await its completion (see {@link PresetRun.parent}
+   * for the two placement modes).
    */
-  async runOneShotSubagent<TStructured = unknown>(
-    params: SubagentSpawnParams,
-  ): Promise<SubagentSpawnResult<TStructured>> {
-    if (!this.presetId) {
+  async runPreset<S = unknown>(run: PresetRun): Promise<PresetRunResult<S>> {
+    const presetId = this.presetId;
+    if (!presetId) {
       throw new Error(`${this.role} 未配置 presetId，无法作为预设子任务启动`);
     }
     const host = this.runtime();
     const ctx = host.ctx as any;
-    const timeoutMs = params.timeoutMs ?? this.defaultTimeoutMs;
-    const timeoutController = new AbortController();
-    const signals = [timeoutController.signal, ...(params.signal ? [params.signal] : [])];
-    const signal = AbortSignal.any(signals);
+    const timeout = new AbortController();
     const timer = setTimeout(
-      () => timeoutController.abort(new Error(`${MODEL_ROLES[this.role]} 执行超时`)),
-      timeoutMs,
+      () => timeout.abort(new Error(`${MODEL_ROLES[this.role]} 执行超时`)),
+      run.timeoutMs ?? this.defaultTimeoutMs,
     );
-
-    const agentsService = getOptionalService(ctx, 'agents');
-    const subagentsService = getOptionalService(ctx, 'subagents');
-    const defaultModelService = getOptionalService(ctx, 'agentDefaultModel');
-    const parent: Agent | undefined = params.parentSessionId
-      ? agentsService?.get?.(params.parentSessionId)
-      : undefined;
+    const signal = run.signal ? AbortSignal.any([timeout.signal, run.signal]) : timeout.signal;
+    const agentOptions = resolveModelRoute(
+      host.config,
+      this.role,
+      run.parent?.model.current() ?? ctx.agentDefaultModel.currentSelection(),
+    );
 
     try {
       signal.throwIfAborted();
-      if (parent && subagentsService?.startActivation) {
-        let activation: SubagentActivation | undefined;
-        let disposal: Promise<void> | undefined;
-        const cancel = () => {
-          if (!activation) return;
-          disposal ??= activation.dispose();
-          void disposal.catch(() => undefined);
-        };
-        try {
-          const fallbackModel =
-            parent.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
-          const started: SubagentActivation = await subagentsService.startActivation({
-            provider: 'spawn',
-            parent,
-            name: `${params.namePrefix}-${crypto.randomUUID().slice(0, 8)}`,
-            label: params.label,
-            cwd: params.cwd,
-            agentPreset: this.presetId,
-            agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
-            prompt: [{ type: 'text', text: params.prompt }],
-            ...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
-            delivery: 'caller',
-            signal,
-          });
-          activation = started;
-          params.onAgentCreated?.(started.childId);
-          signal.addEventListener('abort', cancel, { once: true });
-          if (signal.aborted) cancel();
-          const result = await started.result;
-          signal.throwIfAborted();
-          if (result.stopReason !== 'completed') {
-            throw new Error(
-              `${MODEL_ROLES[this.role]} 未正常完成${result.diagnostic ? `：${result.diagnostic}` : ''}`,
-            );
-          }
-          if (params.outputSchema && result.structured === undefined) {
-            throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
-          }
-          return {
-            childSessionId: started.childId,
-            ...(result.structured !== undefined ? { structured: result.structured as TStructured } : {}),
-          };
-        } finally {
-          signal.removeEventListener('abort', cancel);
-          if (activation) {
-            await (disposal ?? activation.dispose());
-          }
-        }
-      }
-
-      // Cold-parent / headless fallback: create standalone scoped subagent directly via `ctx.agents.create`
-      const childSessionId = crypto.randomUUID() as any;
-      const fallbackModel =
-        parent?.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
-      let capturedStructured: TStructured | undefined;
-      const handle = await ctx.agents.create({
-        sessionId: childSessionId,
-        meta: {
-          cwd: params.cwd,
-          origin: 'subagent',
-          agentPreset: this.presetId,
-        },
-        agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
-        signal,
-        setup: async (agentCtx: Context) => {
-          const presetRegistry = getOptionalService(ctx, 'agentPresets');
-          if (presetRegistry?.mount) {
-            await presetRegistry.mount(agentCtx, this.presetId);
-          } else {
-            await this.installPreset(agentCtx);
-          }
-          if (params.outputSchema) {
-            agentCtx.tools.register({
-              name: 'structured_output',
-              description: '提交结构化分析结果',
-              parameters: (params.outputSchema.properties ?? {}) as any,
-              output: {
-                schema: { type: 'string' },
-                render: (_a: unknown, v: string) => [{ type: 'text', text: v }],
-              },
-              async execute(args: unknown, exec: any) {
-                capturedStructured = args as TStructured;
-                exec?.concludeTurn?.();
-                return '已记录';
-              },
-            });
-          }
-        },
-      });
-
-      const onAbort = () => handle.agent.cancel({ kind: 'user' });
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        params.onAgentCreated?.(childSessionId);
-        handle.agent.followup(
-          createUserMessage({
-            content: [{ type: 'text', text: params.prompt }],
-            source: { kind: 'user' } as any,
-          }),
-        );
-        await handle.agent.whenIdle();
-        signal.throwIfAborted();
-        if (params.outputSchema && capturedStructured === undefined) {
-          throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
-        }
-        return {
-          childSessionId,
-          ...(capturedStructured !== undefined ? { structured: capturedStructured } : {}),
-        };
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-        await handle.dispose();
-      }
+      return run.parent
+        ? await this.runAsSubagent<S>(run, run.parent, presetId, agentOptions, signal)
+        : await this.runStandalone<S>(run, presetId, agentOptions, signal);
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  private async runAsSubagent<S>(
+    run: PresetRun,
+    parent: Agent,
+    presetId: string,
+    agentOptions: AgentOptions,
+    signal: AbortSignal,
+  ): Promise<PresetRunResult<S>> {
+    const activation: SubagentActivation = await (this.runtime().ctx as any).subagents.startActivation({
+      provider: 'spawn',
+      parent,
+      name: `${presetId.replace(/^tarven-/, '')}-${crypto.randomUUID().slice(0, 8)}`,
+      label: run.label,
+      cwd: run.cwd,
+      agentPreset: presetId,
+      agentOptions,
+      prompt: [{ type: 'text', text: run.prompt }],
+      ...(run.outputSchema ? { outputSchema: run.outputSchema } : {}),
+      delivery: 'caller',
+      signal,
+    });
+    let disposal: Promise<void> | undefined;
+    const dispose = () => (disposal ??= activation.dispose());
+    const cancel = () => void dispose().catch(() => undefined);
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+    try {
+      const result = await activation.result;
+      signal.throwIfAborted();
+      if (result.stopReason !== 'completed') {
+        throw new Error(
+          `${MODEL_ROLES[this.role]} 未正常完成${result.diagnostic ? `：${result.diagnostic}` : ''}`,
+        );
+      }
+      if (run.outputSchema && result.structured === undefined) {
+        throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
+      }
+      return {
+        childSessionId: activation.childId,
+        ...(result.structured !== undefined ? { structured: result.structured as S } : {}),
+      };
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      await dispose();
+    }
+  }
+
+  private async runStandalone<S>(
+    run: PresetRun,
+    presetId: string,
+    agentOptions: AgentOptions,
+    signal: AbortSignal,
+  ): Promise<PresetRunResult<S>> {
+    const ctx = this.runtime().ctx as any;
+    const childSessionId = crypto.randomUUID();
+    let structured: S | undefined;
+    const handle = await ctx.agents.create({
+      sessionId: childSessionId,
+      meta: { cwd: run.cwd, origin: 'subagent', agentPreset: presetId },
+      agentOptions,
+      signal,
+      setup: async (agentCtx: Context) => {
+        await ctx.agentPresets.mount(agentCtx, presetId);
+        if (!run.outputSchema) return;
+        const schema = run.outputSchema;
+        const validate = this.validateStructuredOutput?.bind(this);
+        agentCtx.tools.register({
+          name: 'structured_output',
+          description: '提交本次任务的结构化结果（仅调用一次）',
+          parameters: { ...schema } as any,
+          output: {
+            schema: { type: 'string' },
+            render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
+          },
+          async execute(args: unknown, exec: ToolRunContext) {
+            const violations = validateJsonSchemaValue(schema, args);
+            if (violations.length > 0) throw new ToolArgsError(violations);
+            validate?.(args);
+            structured = args as S;
+            exec.concludeTurn();
+            return '已记录';
+          },
+        });
+      },
+    });
+
+    const onAbort = () => handle.agent.cancel({ kind: 'user' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      handle.agent.followup(
+        createUserMessage({
+          content: [{ type: 'text', text: run.prompt }],
+          source: { kind: 'user' } as any,
+        }),
+      );
+      await handle.agent.whenIdle();
+      signal.throwIfAborted();
+      if (run.outputSchema && structured === undefined) {
+        throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
+      }
+      return { childSessionId, ...(structured !== undefined ? { structured } : {}) };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      await handle.dispose();
     }
   }
 }

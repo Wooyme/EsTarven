@@ -1,18 +1,9 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import type { ObjectJsonSchema, ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
-  ToolArgsError,
-  validateJsonSchemaValue,
-  type ObjectJsonSchema,
-  type ToolDefinition,
-  type ToolRunContext,
-} from '@deepseek-ai/dsh-tools';
-import {
-  MODEL_ROLES,
   OBSERVER_DOMAINS,
   type FeedbackFailureNotice,
   type FeedbackPolarity,
@@ -21,15 +12,11 @@ import {
 } from '../../ui/remote.ts';
 import {
   TarvenAgent,
-  getOptionalService,
-  resolveModelRoute,
   type AgentRunTarget,
   type CharacterHypothesisItem,
   type ObserverAnalysisResult,
   type ObserverCoordinatorPort,
   type ObserverRunContext,
-  type SubagentSpawnParams,
-  type SubagentSpawnResult,
   type TarvenHostRuntime,
 } from '../base.ts';
 import { parseMarkdownDocument, writeFileAtomic, type ObservationEnvelope } from '../workspace.ts';
@@ -301,142 +288,11 @@ ${this.buildDomainGuidelines().trim()}
   }
 
   override validateTurnStop(agent: Agent): string | undefined {
-    let cwd: string | undefined;
-    try {
-      const wd = (this.runtime().ctx as any)?.get?.('workingDirectory');
-      cwd = wd ? wd.get(agent.session) : undefined;
-    } catch {
-      cwd = undefined;
-    }
-    cwd ??= (agent.session as any)?.header?.cwd;
-    if (!cwd) return undefined;
-    return validateObserverDirectory(cwd);
+    return validateObserverDirectory((this.runtime().ctx as any).workingDirectory.get(agent.session));
   }
 
-  override async installPreset(presetCtx: Context): Promise<void> {
-    await super.installPreset(presetCtx);
-    presetCtx.on('agent/created', ({ agent }) => {
-      agent.ctx.tools.guard((exec: any) => {
-        if (exec.name !== 'structured_output') return undefined;
-        try {
-          parseObserverAnalysis(exec.arguments, this.domain);
-          return undefined;
-        } catch (error) {
-          return (error as Error).message;
-        }
-      });
-    });
-  }
-
-  override async runOneShotSubagent<TStructured = unknown>(
-    params: SubagentSpawnParams,
-  ): Promise<SubagentSpawnResult<TStructured>> {
-    const effectiveTimeoutMs = params.timeoutMs ?? this.resolveTimeoutMs();
-    const host = this.runtime();
-    const ctx = host.ctx as any;
-    const agentsService = getOptionalService(ctx, 'agents');
-    const subagentsService = getOptionalService(ctx, 'subagents');
-    const parent: Agent | undefined = params.parentSessionId
-      ? agentsService?.get?.(params.parentSessionId)
-      : undefined;
-
-    if (parent && subagentsService?.startActivation) {
-      return super.runOneShotSubagent<TStructured>({ ...params, timeoutMs: effectiveTimeoutMs });
-    }
-
-    // Cold-parent / headless fallback with full ObjectJsonSchema registration & turn conclusion on structured_output
-    if (!this.presetId) {
-      throw new Error(`${this.role} 未配置 presetId`);
-    }
-    const presetId = this.presetId;
-    const timeoutController = new AbortController();
-    const signal = AbortSignal.any([timeoutController.signal, ...(params.signal ? [params.signal] : [])]);
-    const timer = setTimeout(
-      () => timeoutController.abort(new Error(`${MODEL_ROLES[this.role]} 执行超时`)),
-      effectiveTimeoutMs,
-    );
-
-    try {
-      signal.throwIfAborted();
-      const childSessionId = crypto.randomUUID() as any;
-      const defaultModelService = getOptionalService<{ currentSelection?: () => any }>(ctx, 'agentDefaultModel');
-      const fallbackModel = parent?.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
-      let capturedStructured: TStructured | undefined;
-
-      const domain = this.domain;
-      const handle = await ctx.agents.create({
-        sessionId: childSessionId,
-        meta: {
-          cwd: params.cwd,
-          origin: 'subagent',
-          agentPreset: presetId,
-        },
-        agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
-        signal,
-        setup: async (agentCtx: Context) => {
-          const presetRegistry = getOptionalService<{ mount?: (c: Context, id: string) => Promise<unknown> }>(
-            ctx,
-            'agentPresets',
-          );
-          if (presetRegistry?.mount) {
-            await presetRegistry.mount(agentCtx, presetId);
-          } else {
-            await this.installPreset(agentCtx);
-          }
-          if (params.outputSchema) {
-            const schema = params.outputSchema;
-            agentCtx.tools.register({
-              name: 'structured_output',
-              description: '提交本次偏好分析的结构化日志摘要（仅调用一次）',
-              parameters: { ...schema } as any,
-              output: {
-                schema: {
-                  type: 'object',
-                  properties: { recorded: { type: 'boolean', const: true } },
-                  required: ['recorded'],
-                  additionalProperties: false,
-                },
-                render: () => [{ type: 'text', text: 'Structured output recorded.' }],
-              },
-              async execute(args: unknown, exec: ToolRunContext) {
-                const violations = validateJsonSchemaValue(schema, args);
-                if (violations.length > 0) throw new ToolArgsError(violations);
-                parseObserverAnalysis(args, domain);
-                capturedStructured = args as TStructured;
-                exec.concludeTurn();
-                return { recorded: true as const };
-              },
-            });
-          }
-        },
-      });
-
-      const onAbort = () => handle.agent.cancel({ kind: 'user' });
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        params.onAgentCreated?.(childSessionId);
-        handle.agent.followup(
-          createUserMessage({
-            content: [{ type: 'text', text: params.prompt }],
-            source: { kind: 'user' } as any,
-          }),
-        );
-        await handle.agent.whenIdle();
-        signal.throwIfAborted();
-        if (params.outputSchema && capturedStructured === undefined) {
-          throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
-        }
-        return {
-          childSessionId,
-          ...(capturedStructured !== undefined ? { structured: capturedStructured } : {}),
-        };
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-        await handle.dispose();
-      }
-    } finally {
-      clearTimeout(timer);
-    }
+  override validateStructuredOutput(args: unknown): void {
+    parseObserverAnalysis(args, this.domain);
   }
 }
 
@@ -602,9 +458,8 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
 
       let updatedSummary = false;
       try {
-        const spawnResult = await observerAgent.runOneShotSubagent<ExtendedObserverAnalysis>({
-          parentSessionId: context.parentSessionId,
-          namePrefix: `${domain}-observer`,
+        const spawnResult = await observerAgent.runPreset<ExtendedObserverAnalysis>({
+          parent: observerAgent.liveAgent(context.parentSessionId),
           label: '阅读偏好分析',
           cwd,
           prompt: buildFeedbackTaskPrompt({

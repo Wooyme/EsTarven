@@ -1,10 +1,10 @@
-export { DesignerAgent, ConsultationReviewGate } from './base.ts';
-export { CharacterDesignerAgent, type CharacterGenerationInput } from './character.ts';
-export { SceneDesignerAgent, type SceneGenerationInput } from './scene.ts';
+export { DesignerAgent } from './base.ts';
+export { reviewProposal, formatRevisionNotes, type DesignTarget, type ProposalReview, type ReviewOutcome } from './review.ts';
+export { CharacterDesignerAgent, type CharacterDesignArgs } from './character.ts';
+export { SceneDesignerAgent, type SceneDesignArgs } from './scene.ts';
 export {
   FlowDesignerAgent,
   assertValidFlowProposal,
-  type FlowGenerateRequest,
   type FlowGenerationInput,
 } from './flow.ts';
 export {

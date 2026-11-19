@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { CharacterCard, ConsultationHistoryItem } from '../../ui/remote.ts';
+import type { CharacterCard, CharacterProposal, DesignRevision } from '../../ui/remote.ts';
 import {
   MAX_CHARACTER_CLAUSE_UNITS,
   MAX_CHARACTER_ENUM_ITEM_UNITS,
@@ -20,11 +20,10 @@ import { parseMarkdownDocument, sectionOf } from '../workspace/markdown.ts';
 import {
   CHARACTER_PROPOSAL_SECTIONS,
   parseCharacterProposal,
-  type CharacterProposal,
-  type CharacterProposalPublicFields,
   type CharacterProposalSection,
 } from '../workspace/staging.ts';
 import { DesignerAgent } from './base.ts';
+import { formatRevisionNotes, type DesignTarget } from './review.ts';
 
 export {
   CHARACTER_PROPOSAL_SECTIONS,
@@ -33,7 +32,6 @@ export {
   MAX_CHARACTER_SENTENCE_UNITS,
   countEffectiveUnits,
   type CharacterProposal,
-  type CharacterProposalPublicFields,
   type CharacterProposalSection,
 };
 
@@ -275,22 +273,14 @@ export function assertConciseCharacterProposal(record: CharacterProposal): void 
   }
 }
 
-export interface CharacterProposalRequest {
-  reviewId: string;
-  gameId: string;
-  chapterId: string;
-  parentSessionId: string;
+/** `design_character` tool arguments: the objective facts a new character must satisfy. */
+export interface CharacterDesignArgs {
   gender: string;
   ageRange: string;
+  /** Existing simple subject to deepen into a full character. */
   subjectId?: string;
   constraints?: string;
-  history?: ConsultationHistoryItem[];
-  latestPreference?: string;
-  signal?: AbortSignal;
 }
-
-/** @deprecated Use `CharacterProposalRequest` */
-export type CharacterGenerationInput = CharacterProposalRequest;
 
 /**
  * Character Designer SubAgent (`tarven-character`).
@@ -299,7 +289,7 @@ export type CharacterGenerationInput = CharacterProposalRequest;
  * translation, 4-field extraction, and minimal world-setting adaptation into `PROPOSAL.md`
  * without inventing original personas or blending multiple prototypes.
  */
-export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPublicFields, CharacterProposal> {
+export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
   readonly role = 'character' as const;
   readonly presetId = 'tarven-character';
 
@@ -355,17 +345,14 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPubli
     return record;
   }
 
-  toPublicProposal(record: CharacterProposal): CharacterProposalPublicFields {
-    return {
-      name: record.name,
-      gender: record.gender,
-      ageRange: record.ageRange,
-      personality: record.personality,
-      appearance: record.appearance,
-      usualAttire: record.usualAttire,
-      dailyIdentity: record.dailyIdentity,
-      content: record.content,
-    };
+  toMarkdown(proposal: CharacterProposal): string {
+    return [
+      `**${proposal.name}**（${proposal.gender}·${proposal.ageRange}）`,
+      `#### 性格\n${proposal.personality}`,
+      `#### 外貌\n${proposal.appearance}`,
+      `#### 常穿的打扮\n${proposal.usualAttire}`,
+      `#### 日常的身份\n${proposal.dailyIdentity}`,
+    ].join('\n\n');
   }
 
   protected override validateAgentExecution(agent: Agent): string | undefined {
@@ -384,33 +371,27 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPubli
     return dir;
   }
 
-  async generateProposal(input: CharacterProposalRequest): Promise<CharacterProposal> {
-    const gender = input.gender.trim();
-    const ageRange = input.ageRange.trim();
-    if (!gender) {
-      throw new Error('人物设计缺少性别（gender）');
-    }
-    if (!ageRange) {
-      throw new Error('人物设计缺少大致年龄（ageRange）');
-    }
-
+  async design(
+    args: CharacterDesignArgs,
+    target: DesignTarget,
+    revisions: readonly DesignRevision<CharacterProposal>[],
+  ): Promise<CharacterProposal> {
     const capsDir = this.assertPersonaCapsDirectory();
-    const host = this.runtime();
-    const ws = host.workspace;
-    const cwd = this.resolveCwd({ gameId: input.gameId, reviewId: input.reviewId });
+    const ws = this.runtime().workspace;
+    const cwd = this.resolveCwd(target);
 
-    const observerDocs = ws.readObserverDocs(input.gameId, 'character');
+    const observerDocs = ws.readObserverDocs(target.gameId, 'character');
     const summaryBody = extractObserverBody(observerDocs.summaryMd);
     const hypothesesBody = extractObserverBody(observerDocs.hypothesesMd);
-    const worldSummary = buildMinimalWorldContext(ws.readWorldMd(input.gameId));
+    const worldSummary = buildMinimalWorldContext(ws.readWorldMd(target.gameId));
 
-    const avoidList = buildCharacterAvoidList(ws.listCharacters(input.gameId), {
-      excludeId: input.subjectId,
+    const avoidList = buildCharacterAvoidList(ws.listCharacters(target.gameId), {
+      excludeId: args.subjectId,
     });
 
     let subjectNote = '';
-    if (input.subjectId) {
-      const subj = ws.getSubject(input.gameId, input.subjectId);
+    if (args.subjectId) {
+      const subj = ws.getSubject(target.gameId, args.subjectId);
       const briefFact = compactArchetypeTag(subj.knownFacts, 32);
       subjectNote = [
         '待展开的已有称呼（仅保留既有称呼，不编造绑定当下局势的剧情背景）：',
@@ -419,25 +400,13 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPubli
       ].join('\n');
     }
 
-    const revisionNotes =
-      input.history && input.history.length > 0
-        ? [
-            '此前候选版本与玩家调整意见：',
-            ...input.history.map(
-              (h) =>
-                `- 第 ${h.version} 版（${(h.output as { name: string }).name}）${h.preference ? `｜玩家意见：${h.preference}` : ''}`,
-            ),
-            ...(input.latestPreference ? [`本次最新修改要求：${input.latestPreference}`] : []),
-          ].join('\n')
-        : input.latestPreference
-          ? `玩家修改要求：${input.latestPreference}`
-          : '';
+    const revisionNotes = formatRevisionNotes(revisions, (p) => p.name);
 
     const prompt = [
       `角色原型资料库只读路径：${capsDir}`,
-      `性别：${gender}`,
-      `大致年龄：${ageRange}`,
-      ...(input.constraints?.trim() ? [`已知事实约束（仅限客观事实）：${input.constraints.trim()}`] : []),
+      `性别：${args.gender}`,
+      `大致年龄：${args.ageRange}`,
+      ...(args.constraints ? [`已知事实约束（仅限客观事实）：${args.constraints}`] : []),
       ...(worldSummary
         ? [`世界观摘要（仅用于姓名、衣着与日常身份的等价替换，严禁编造剧情）：\n${worldSummary}`]
         : []),
@@ -456,15 +425,14 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposalPubli
       '请先通过 bash 在角色原型资料库中选取并阅读 1 个具体原型文档（优先 `search/personality/human/` 与 `search/appearance/human/`），仅对该单个原型做「翻译、截取、世界观适应」，严禁原创或拼凑多个原型，再在当前工作目录写入严格包含四个章节的 `PROPOSAL.md`。',
     ].join('\n\n');
 
-    await this.runOneShotSubagent({
-      parentSessionId: input.parentSessionId,
-      namePrefix: 'character',
-      label: `角色设计：${gender}·${ageRange.slice(0, 14)}`,
+    await this.runPreset({
+      parent: target.agent,
+      label: `角色设计：${args.gender}·${args.ageRange.slice(0, 14)}`,
       cwd,
       prompt,
-      signal: input.signal,
+      signal: target.signal,
     });
 
-    return this.parseProposal(input.gameId, input.reviewId);
+    return this.parseProposal(target.gameId, target.reviewId);
   }
 }
