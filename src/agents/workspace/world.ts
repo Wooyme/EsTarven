@@ -56,7 +56,7 @@ export function createGame(paths: WorkspacePaths, options: CreateGameOptions = {
   const setupFiles = Object.entries({
     'WORLD.md': `# ${title}\n`,
     'PROTAGONIST.md': serializeMarkdownDocument({
-      frontmatter: { revision: 1, name: '' },
+      frontmatter: { revision: 1, name: '', gender: '' },
       title: '待确认主角',
     }),
     'DIRECTION.md': '# 本篇故事基调\n',
@@ -64,6 +64,11 @@ export function createGame(paths: WorkspacePaths, options: CreateGameOptions = {
   }).map(([filename, initialContent]) => {
     const sourceFile = sourceWorldDir && path.join(sourceWorldDir, filename);
     const content = sourceFile && fs.existsSync(sourceFile) ? fs.readFileSync(sourceFile) : initialContent;
+    if (filename === 'PROTAGONIST.md' && sourceFile && fs.existsSync(sourceFile)) {
+      const doc = parseMarkdownDocument(content.toString());
+      doc.frontmatter.gender = '';
+      return { filename, content: serializeMarkdownDocument({ ...doc, sections: [...doc.sections] }) };
+    }
     return { filename, content };
   });
 
@@ -153,7 +158,7 @@ export function getGame(paths: WorkspacePaths, gameId: string): GameInfo {
   const title = (worldDoc.title && worldDoc.title !== '未命名篇章' ? worldDoc.title : doc.title) || '未命名篇章';
   const phase: GamePhase = doc.frontmatter.phase === 'playing' ? 'playing' : 'co_creation';
   const coCreationConfirmed = Boolean(doc.frontmatter.coCreationConfirmed) || phase === 'playing';
-  const readyToStart = Boolean(protagonist?.name.trim() && worldBody && openingBody);
+  const readyToStart = Boolean(protagonist?.name.trim() && protagonist.gender && worldBody && openingBody);
   const workspaceId =
     typeof doc.frontmatter.workspaceId === 'string' && doc.frontmatter.workspaceId
       ? doc.frontmatter.workspaceId
@@ -221,7 +226,7 @@ export function confirmCoCreation(
   }
   const protagonist = readPlayerCharacter(paths, gameId);
   if (!current.readyToStart || !protagonist?.name.trim()) {
-    throw new Error('请先在共创中确认世界背景、玩家姓名与角色设定以及开篇情境');
+    throw new Error('请先在共创中确认世界背景、玩家角色姓名、性别与设定以及开篇情境');
   }
 
   upsertSubject(paths, gameId, {
@@ -302,6 +307,7 @@ export function readPlayerCharacter(paths: WorkspacePaths, gameId: string): Play
   }
   return {
     name,
+    ...(doc.frontmatter.gender === '男' || doc.frontmatter.gender === '女' ? { gender: doc.frontmatter.gender } : {}),
     description: parts.join('\n\n').trim(),
     revision,
   };
@@ -322,7 +328,7 @@ export function updatePlayerCharacter(
   writeFileAtomic(
     path.join(paths.worldDir(gameId), 'PROTAGONIST.md'),
     serializeMarkdownDocument({
-      frontmatter: { revision: nextRevision, name },
+      frontmatter: { revision: nextRevision, name, gender: current.gender ?? '' },
       title: name,
       preamble: input.description.trim(),
     }),
@@ -335,7 +341,7 @@ export function updatePlayerCharacter(
       knownFacts: input.description.trim(),
     });
   }
-  return { name, description: input.description.trim(), revision: nextRevision };
+  return { ...current, name, description: input.description.trim(), revision: nextRevision };
 }
 
 // ── Subjects (`world/subjects/*.md`) ─────────────────────────────────────────

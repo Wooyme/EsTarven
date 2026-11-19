@@ -1,8 +1,6 @@
 import { getOptionalService } from '../agents/base.ts';
 import {
   DecisionDriverError,
-  combineAbortSignals,
-  isAbortOrTimeoutError,
   normalizeVerdict,
   type DecisionBatchRequest,
   type DecisionBatchResult,
@@ -13,7 +11,6 @@ import {
 
 export const DEFAULT_OPENROUTER_DECISIONS_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions';
 export const DEFAULT_OPENROUTER_DECISION_MODEL = 'google/gemini-decision-1';
-export const DEFAULT_OPENROUTER_TIMEOUT_MS = 10_000;
 
 export interface CredentialsServiceLike {
   resolve?: (ref: string) => Promise<{ value?: string } | undefined> | { value?: string } | undefined;
@@ -77,8 +74,6 @@ export interface OpenRouterDecisionsDriverOptions extends OpenRouterKeyResolutio
   endpoint?: string;
   /** Decision model ID or dynamic resolver. Defaults to `google/gemini-decision-1`. */
   model?: string | (() => string | undefined);
-  /** Request timeout in milliseconds. Defaults to `10000`. */
-  timeoutMs?: number;
   /** Additional HTTP headers (e.g. `HTTP-Referer`, `X-Title`). */
   headers?: Record<string, string>;
   /** Injectable `fetch` implementation for unit testing. */
@@ -134,7 +129,6 @@ export class OpenRouterDecisionsDriver implements DecisionDriver {
 
   private readonly endpoint: string;
   private readonly modelOption: string | (() => string | undefined);
-  private readonly timeoutMs: number;
   private readonly extraHeaders: Record<string, string>;
   private readonly fetchImpl: typeof fetch;
   private readonly keyOptions: OpenRouterKeyResolutionOptions;
@@ -142,7 +136,6 @@ export class OpenRouterDecisionsDriver implements DecisionDriver {
   constructor(options: OpenRouterDecisionsDriverOptions = {}) {
     this.endpoint = options.endpoint ?? DEFAULT_OPENROUTER_DECISIONS_ENDPOINT;
     this.modelOption = options.model ?? DEFAULT_OPENROUTER_DECISION_MODEL;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_OPENROUTER_TIMEOUT_MS;
     this.extraHeaders = {
       'X-Title': 'Tavern DSH Plugin',
       ...(options.headers ?? {}),
@@ -203,7 +196,6 @@ export class OpenRouterDecisionsDriver implements DecisionDriver {
       questions: serializedQuestions,
     });
 
-    const signal = combineAbortSignals(this.timeoutMs, request.signal);
     let response: Response;
     try {
       response = await this.fetchImpl(this.endpoint, {
@@ -214,20 +206,8 @@ export class OpenRouterDecisionsDriver implements DecisionDriver {
           ...this.extraHeaders,
         },
         body,
-        ...(signal ? { signal } : {}),
       });
     } catch (err) {
-      const abortInfo = isAbortOrTimeoutError(err);
-      if (abortInfo.timeout) {
-        throw new DecisionDriverError(
-          'TIMEOUT',
-          `OpenRouter Decisions request timed out after ${this.timeoutMs}ms`,
-          { cause: err },
-        );
-      }
-      if (abortInfo.aborted || request.signal?.aborted) {
-        throw new DecisionDriverError('ABORTED', 'OpenRouter Decisions request aborted', { cause: err });
-      }
       throw new DecisionDriverError(
         'NETWORK_ERROR',
         `OpenRouter Decisions network error: ${err instanceof Error ? err.message : String(err)}`,

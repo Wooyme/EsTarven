@@ -82,11 +82,13 @@ export function extractChapterTranscript(events: readonly any[]): TranscriptTurn
       .filter((e) => e?.type === 'turn/end' && e?.data?.reason?.kind === 'completed')
       .map((e) => e.data.turn),
   );
-  const finalAssistantEvents = new Set(
-    [...completedTurns]
-      .map((turn) => effective.filter((e) => e.type === 'assistant/message' && e.data?.turn === turn).at(-1))
-      .filter(Boolean),
-  );
+  const lastAssistantByTurn = new Map<number, (typeof effective)[number]>();
+  for (const event of effective) {
+    if (event.type === 'assistant/message' && completedTurns.has(event.data.turn)) {
+      lastAssistantByTurn.set(event.data.turn, event);
+    }
+  }
+  const finalAssistantEvents = new Set(lastAssistantByTurn.values());
 
   return effective
     .filter((e) => e.type === 'user/message' || finalAssistantEvents.has(e))
@@ -107,7 +109,6 @@ export function effectiveAssistantMessageIds(events: readonly any[]): Set<string
   );
 }
 
-const installedContexts = new WeakSet<object>();
 const installedPreStepAgents = new WeakSet<object>();
 
 export class StoryAgent extends TavernAgent {
@@ -280,9 +281,6 @@ export class StoryAgent extends TavernAgent {
    * text snapshots, POP v1 Exposure records, and chapter opening cleanup.
    */
   installSessionListeners(ctx: Context): void {
-    if (installedContexts.has(ctx as object)) return;
-    installedContexts.add(ctx as object);
-
     ctx.on('session/event', (session: any, event: any) => {
       const host = this.runtime();
       if (chapterEventSource(event)?.kind === 'tavern-chapter-opening') {
@@ -397,7 +395,6 @@ export class StoryAgent extends TavernAgent {
     agent: Agent,
     target: AgentRunTarget,
   ): Promise<() => void> {
-    this.installSessionListeners(ctx);
     const unmask = await super.configureTopLevelSession(ctx, agent, target);
 
     if (!installedPreStepAgents.has(agent as object)) {
@@ -483,7 +480,6 @@ export class StoryAgent extends TavernAgent {
    */
   async ensureChapterSession(params: { gameId: string; chapterId: string }): Promise<{ sessionId: string }> {
     const host = this.runtime();
-    this.installSessionListeners(host.ctx);
     const chapter = host.workspace.readChapter(params.gameId, params.chapterId);
     const ctx = host.ctx as any;
 
@@ -532,7 +528,7 @@ export class StoryAgent extends TavernAgent {
 
   private async runInSessionMaintenance<T>(
     sessionId: string,
-    fn: (agent: any, signal: AbortSignal) => Promise<T>,
+    fn: (agent: any) => Promise<T>,
   ): Promise<T> {
     const ctx = this.runtime().ctx as any;
     const agent = ctx.agents?.get?.(sessionId);
@@ -540,9 +536,9 @@ export class StoryAgent extends TavernAgent {
       throw new Error('请先打开对应章节对话会话后再执行该操作');
     }
     if (typeof agent.runMaintenance === 'function') {
-      return agent.runMaintenance((signal: AbortSignal) => fn(agent, signal));
+      return agent.runMaintenance(() => fn(agent));
     }
-    return fn(agent, new AbortController().signal);
+    return fn(agent);
   }
 
   private computeSurfaceRewindPlan(session: any, expectedMessageId?: string) {
@@ -683,7 +679,7 @@ export class StoryAgent extends TavernAgent {
       throw new Error('当前会话不属于该章节');
     }
 
-    return this.runInSessionMaintenance(params.sessionId, async (agent, signal) => {
+    return this.runInSessionMaintenance(params.sessionId, async (agent) => {
       const plan = this.computeSurfaceRewindPlan(agent.session, params.expectedMessageId);
       const assistantMsgId: string | undefined = plan.lastAssistantEvent?.data?.message?.id;
       if (!assistantMsgId) {
@@ -724,7 +720,6 @@ export class StoryAgent extends TavernAgent {
 
       await host.observers.processFeedback(feedback, {
         parentSessionId: params.sessionId,
-        signal,
       });
 
       await this.commitSurfaceRewind(host.ctx, agent.session, plan);

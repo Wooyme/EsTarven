@@ -40,12 +40,9 @@ export interface StageCueState {
 
 export interface DirectionChannelState {
   sessionId?: string;
-  lastWakeSeq: number;
-  lastWakeTurn: number;
-  wakeCount: number;
   activeCue?: StageCueState;
   dialogueSummary?: string;
-  compactContext?: boolean;
+  answerSeq?: number;
 }
 
 export interface ArcLedgerEntry {
@@ -294,6 +291,7 @@ export function resetChapterFlowTimer(
   paths: WorkspacePaths,
   gameId: string,
   chapterId: string,
+  latestSeq?: number,
 ): ChapterFlowState | null {
   const current = readChapterFlow(paths, gameId, chapterId);
   if (!current || current.status !== 'active') {
@@ -302,6 +300,7 @@ export function resetChapterFlowTimer(
   return writeChapterFlow(paths, gameId, chapterId, {
     ...current,
     turnCounter: 0,
+    lastDesignSeq: Math.max(current.lastDesignSeq, latestSeq ?? current.lastDesignSeq),
   });
 }
 
@@ -455,19 +454,6 @@ function normalizeChannelState(raw: unknown): DirectionChannelState {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const sessionId =
     typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim() : undefined;
-  const lastWakeSeq =
-    typeof obj.lastWakeSeq === 'number' && Number.isFinite(obj.lastWakeSeq) && obj.lastWakeSeq >= 0
-      ? Math.floor(obj.lastWakeSeq)
-      : 0;
-  const lastWakeTurn =
-    typeof obj.lastWakeTurn === 'number' && Number.isFinite(obj.lastWakeTurn) && obj.lastWakeTurn >= 0
-      ? Math.floor(obj.lastWakeTurn)
-      : 0;
-  const wakeCount =
-    typeof obj.wakeCount === 'number' && Number.isFinite(obj.wakeCount) && obj.wakeCount >= 0
-      ? Math.floor(obj.wakeCount)
-      : 0;
-
   let activeCue: StageCueState | undefined;
   if (obj.activeCue && typeof obj.activeCue === 'object') {
     const rawCue = obj.activeCue as Record<string, unknown>;
@@ -487,12 +473,9 @@ function normalizeChannelState(raw: unknown): DirectionChannelState {
 
   return {
     ...(sessionId ? { sessionId } : {}),
-    lastWakeSeq,
-    lastWakeTurn,
-    wakeCount,
     ...(activeCue ? { activeCue } : {}),
+    ...(typeof obj.answerSeq === 'number' && Number.isSafeInteger(obj.answerSeq) && obj.answerSeq >= 0 ? { answerSeq: obj.answerSeq } : {}),
     ...(typeof obj.dialogueSummary === 'string' ? { dialogueSummary: obj.dialogueSummary.slice(0, 400) } : {}),
-    ...(obj.compactContext === true ? { compactContext: true } : {}),
   };
 }
 
@@ -503,13 +486,13 @@ export function readDirectionChannelState(
 ): DirectionChannelState {
   const filePath = directionChannelStatePath(paths, gameId, chapterId);
   if (!fs.existsSync(filePath)) {
-    return { lastWakeSeq: 0, lastWakeTurn: 0, wakeCount: 0 };
+    return {};
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     return normalizeChannelState(parsed);
   } catch {
-    return { lastWakeSeq: 0, lastWakeTurn: 0, wakeCount: 0 };
+    return {};
   }
 }
 

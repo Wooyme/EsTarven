@@ -154,8 +154,7 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
 
     this.observers = new ObserverCoordinator(getRuntime);
     this.saveDeletion = new SaveDeletion(ctx, this.workspace, async (gameId) => {
-      await this.disposeGameDirectionSessions(gameId);
-      await (this.observers.cancelGame?.(gameId) ?? this.observers.withStablePlayer(gameId, () => {}));
+      await this.observers.withStablePlayer(gameId, () => {});
     });
 
     // Decision Engine is temporarily disabled.
@@ -168,11 +167,9 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
       ctx,
       openRouter: {
         model: () => this.resolveDecisionOpenRouterModel(),
-        ...(config.decisionTimeoutMs ? { timeoutMs: config.decisionTimeoutMs } : {}),
       },
       llmFallback: {
         route: () => this.resolveDecisionFallbackRoute(),
-        ...(config.decisionTimeoutMs ? { timeoutMs: config.decisionTimeoutMs } : {}),
       },
       logger: (ctx as any).logger,
     });
@@ -196,14 +193,6 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
     const defaultModel = getOptionalService(this.ctx, 'agentDefaultModel');
     const fallback = defaultModel?.currentSelection?.() ?? {};
     return resolveModelRoute(this.config, 'decision', fallback);
-  }
-
-  private async disposeGameDirectionSessions(gameId: string): Promise<void> {
-    if (!this.workspace.hasGame(gameId)) return;
-    const chapters = this.workspace.listChapters(gameId);
-    for (const chapter of chapters) {
-      await this.directionDesigner.disposeChapter(gameId, chapter.id).catch(() => undefined);
-    }
   }
 
   getAgentByRole(role: ModelRole): TavernAgent {
@@ -615,20 +604,6 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
     }));
   }
 
-  async chaptersCancel(
-    input: TavernRpcMap['chaptersCancel']['input'],
-  ): Promise<{ sessionId?: string }> {
-    const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId) {
-      throw new Error('当前会话未绑定章节');
-    }
-    const chapterId = binding.chapterId;
-    return this.saveDeletion.track(binding.gameId, () => this.archiveAgent.cancelArchive({
-      gameId: binding.gameId,
-      chapterId,
-    }));
-  }
-
   async sessionEdit(input: TavernRpcMap['sessionEdit']['input']): Promise<{ draft: string }> {
     const binding = this.resolveSession(input.dshSessionId);
     if (!binding.chapterId || binding.isSummarySession) {
@@ -801,6 +776,7 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
       parentSessionId: params.sessionId,
       packet: params.packet,
       beforeCommit: () => {
+        this.saveDeletion.assertWritable(params.gameId);
         const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
         if (chapter.status !== 'playing' || chapter.summarySessionId || chapter.sessionId !== params.sessionId) {
           throw new Error('本章已开始整理，无法更新剧情节点');
@@ -949,16 +925,11 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
         params.flowTimedOut ? 'flow_timeout' : undefined;
       if (!wakeReason) return;
 
-      const recentTurns: TranscriptTurnInput[] = [];
-      if (params.playerInput) recentTurns.push({ role: 'user', text: params.playerInput });
-      recentTurns.push({ role: 'assistant', text: params.assistantText });
       await this.wakeDirection({
         gameId, chapterId, sessionId,
         packet: {
           wakeReason,
           latestSeq: params.latestSeq,
-          currentTurn: this.workspace.listTurnCheckpoints(gameId, chapterId).length,
-          recentTurns,
         },
       });
     });
@@ -1005,7 +976,6 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
           wakeReason: 'player_wish',
           wish,
           latestSeq,
-          recentTurns: extractChapterTranscript(events),
         },
       });
       const saved = result.flow;

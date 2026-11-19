@@ -12,7 +12,7 @@ export function createCompleteCoCreationTool(runtime: () => TavernHostRuntime): 
   return defineTool({
     name: 'complete_co_creation',
     description:
-      '在玩家已明确确认世界环境（WORLD.md）、玩家角色姓名与设定（PROTAGONIST.md）以及开篇情境（OPENING.md）后调用，归档共创设定并创建第一章。共创会话内不得直接开始演绎第一幕正文。',
+      '在玩家已明确确认世界环境（WORLD.md）、玩家角色姓名、性别与设定（PROTAGONIST.md）以及开篇情境（OPENING.md）后调用，归档共创设定并创建第一章。共创会话内不得直接开始演绎第一幕正文。',
     parameters: {},
     output: {
       schema: { type: 'string' },

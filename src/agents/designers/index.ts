@@ -5,7 +5,6 @@ export { SceneDesignerAgent, type SceneDesignArgs } from './scene.ts';
 export {
   DirectionDesignerAgent,
   DIRECTION_DESIGNER_PRESET_ID,
-  MAX_DIRECTION_WAKES_BEFORE_ROTATION,
   type DirectionWakeParams,
   type DirectionWakeResult,
   type DirectorWakePacket,

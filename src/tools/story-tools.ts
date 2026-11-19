@@ -133,7 +133,6 @@ export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefiniti
         chapterId: chapter.id,
         reviewId: `rev-char-${crypto.randomUUID().slice(0, 8)}`,
         agent,
-        signal: exec.signal,
       };
       return reviewProposal<CharacterProposal, CharacterCard>({
         ...target,
@@ -195,7 +194,6 @@ export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefiniti
         chapterId: chapter.id,
         reviewId: `rev-scene-${crypto.randomUUID().slice(0, 8)}`,
         agent,
-        signal: exec.signal,
       };
       // Each revision is designed against the scene tree as it stands when that revision starts.
       let expectedSceneRevision = host.workspace.sceneRevision(gameId);

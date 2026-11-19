@@ -59,6 +59,7 @@ export interface GameInfo extends GameSummary {
 }
 
 export interface PlayerCharacter {
+  gender?: '男' | '女';
   name: string;
   description: string;
   revision: number;
@@ -331,7 +332,6 @@ export const TAVERN_RPC_METHODS = [
   'chaptersCreate',
   'chaptersEnd',
   'chaptersConfirm',
-  'chaptersCancel',
   'sessionEdit',
   'archivesEdit',
   'archivesSource',
@@ -398,10 +398,6 @@ export interface TavernRpcMap {
   chaptersConfirm: {
     input: { dshSessionId: string; version: number };
     output: ChapterRecord;
-  };
-  chaptersCancel: {
-    input: { dshSessionId: string };
-    output: { sessionId?: string };
   };
   sessionEdit: {
     input: {

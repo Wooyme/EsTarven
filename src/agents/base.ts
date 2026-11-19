@@ -26,9 +26,7 @@ import { STORY_PRESET_IDS, type StoryPresetId } from './story/presets.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
 
 export interface TavernPluginConfig {
-  observerTimeoutMs: number;
   decisionModel?: string;
-  decisionTimeoutMs?: number;
   workspaceDirectory: string;
   personaCapsDirectory: string;
   storyPreset: { get(): StoryPresetId };
@@ -36,16 +34,10 @@ export interface TavernPluginConfig {
 }
 
 export const Config = z.object({
-  observerTimeoutMs: z.number().min(1).default(600000).description('Observer 超时毫秒数'),
   decisionModel: z
     .string()
     .default('google/gemini-decision-1')
     .description('OpenRouter Decisions API 默认决策模型 ID'),
-  decisionTimeoutMs: z
-    .number()
-    .min(500)
-    .default(10000)
-    .description('决策判定模型超时毫秒数'),
   workspaceDirectory: z.string().required(),
   personaCapsDirectory: z.string().required(),
   storyPreset: z
@@ -112,7 +104,6 @@ export interface AgentRunTarget {
 
 export interface ObserverRunContext {
   parentSessionId?: string;
-  signal?: AbortSignal;
 }
 
 export interface CharacterHypothesisItem {
@@ -140,7 +131,6 @@ export interface ObserverCoordinatorPort {
     sessionId?: string,
   ): { accepted: true; feedbackEventId: string };
   withStablePlayer<T>(gameId: string, fn: () => Promise<T> | T): Promise<T>;
-  cancelGame?(gameId: string): Promise<void>;
   buildTrailingPreferenceContext(gameId: string): string;
   getFailures(gameId: string, sessionId?: string): FeedbackFailureNotice[];
   dispose(): Promise<void> | void;
@@ -205,8 +195,6 @@ export interface PresetRun {
   parent?: Agent;
   /** Structured result the run must submit through `structured_output`. */
   outputSchema?: ObjectJsonSchema;
-  signal?: AbortSignal;
-  timeoutMs?: number;
 }
 
 export interface PresetRunResult<S> {
@@ -225,7 +213,6 @@ export abstract class TavernAgent {
   abstract readonly presetId?: string;
   abstract readonly useBuiltinWorkspaceTools: boolean;
   abstract readonly sandboxMode: 'read-only' | 'workspace-write';
-  readonly defaultTimeoutMs: number = 180_000;
   readonly maxValidationRetries: number = 3;
 
   constructor(protected readonly runtime: () => TavernHostRuntime) {}
@@ -265,7 +252,7 @@ export abstract class TavernAgent {
   protected applyToolMask(ctx: Context, agent: Agent, extraToolNames: readonly string[]): () => void {
     const allowed = new Set<string>(extraToolNames);
     if (this.useBuiltinWorkspaceTools) {
-      for (const name of BUILTIN_WORKSPACE_TOOL_NAMES) allowed.add(name);
+      for (const name of this.sandboxMode === 'read-only' ? ['bash', 'read'] : BUILTIN_WORKSPACE_TOOL_NAMES) allowed.add(name);
     }
     const visibleInherited = ctx.tools
       .definitions(agent)
@@ -385,26 +372,15 @@ export abstract class TavernAgent {
     }
     const host = this.runtime();
     const ctx = host.ctx as any;
-    const timeout = new AbortController();
-    const timer = setTimeout(
-      () => timeout.abort(new Error(`${MODEL_ROLES[this.role]} 执行超时`)),
-      run.timeoutMs ?? this.defaultTimeoutMs,
-    );
-    const signal = run.signal ? AbortSignal.any([timeout.signal, run.signal]) : timeout.signal;
     const agentOptions = resolveModelRoute(
       host.config,
       this.role,
       run.parent?.model.current() ?? ctx.agentDefaultModel.currentSelection(),
     );
 
-    try {
-      signal.throwIfAborted();
-      return run.parent
-        ? await this.runAsSubagent<S>(run, run.parent, presetId, agentOptions, signal)
-        : await this.runStandalone<S>(run, presetId, agentOptions, signal);
-    } finally {
-      clearTimeout(timer);
-    }
+    return run.parent
+      ? this.runAsSubagent<S>(run, run.parent, presetId, agentOptions)
+      : this.runStandalone<S>(run, presetId, agentOptions);
   }
 
   private async runAsSubagent<S>(
@@ -412,7 +388,6 @@ export abstract class TavernAgent {
     parent: Agent,
     presetId: string,
     agentOptions: AgentOptions,
-    signal: AbortSignal,
   ): Promise<PresetRunResult<S>> {
     const activation: SubagentActivation = await (this.runtime().ctx as any).subagents.startActivation({
       provider: 'spawn',
@@ -425,16 +400,10 @@ export abstract class TavernAgent {
       prompt: [{ type: 'text', text: run.prompt }],
       ...(run.outputSchema ? { outputSchema: run.outputSchema } : {}),
       delivery: 'caller',
-      signal,
+      signal: AbortSignal.any([]),
     });
-    let disposal: Promise<void> | undefined;
-    const dispose = () => (disposal ??= activation.dispose());
-    const cancel = () => void dispose().catch(() => undefined);
-    signal.addEventListener('abort', cancel, { once: true });
-    if (signal.aborted) cancel();
     try {
       const result = await activation.result;
-      signal.throwIfAborted();
       if (result.stopReason !== 'completed') {
         throw new Error(
           `${MODEL_ROLES[this.role]} 未正常完成${result.diagnostic ? `：${result.diagnostic}` : ''}`,
@@ -448,8 +417,7 @@ export abstract class TavernAgent {
         ...(result.structured !== undefined ? { structured: result.structured as S } : {}),
       };
     } finally {
-      signal.removeEventListener('abort', cancel);
-      await dispose();
+      await activation.dispose();
     }
   }
 
@@ -457,7 +425,6 @@ export abstract class TavernAgent {
     run: PresetRun,
     presetId: string,
     agentOptions: AgentOptions,
-    signal: AbortSignal,
   ): Promise<PresetRunResult<S>> {
     const ctx = this.runtime().ctx as any;
     const childSessionId = crypto.randomUUID();
@@ -466,7 +433,6 @@ export abstract class TavernAgent {
       sessionId: childSessionId,
       meta: { cwd: run.cwd, origin: 'subagent', agentPreset: presetId },
       agentOptions,
-      signal,
       setup: async (agentCtx: Context) => {
         await ctx.agentPresets.mount(agentCtx, presetId);
         if (!run.outputSchema) return;
@@ -492,8 +458,6 @@ export abstract class TavernAgent {
       },
     });
 
-    const onAbort = () => handle.agent.cancel({ kind: 'user' });
-    signal.addEventListener('abort', onAbort, { once: true });
     try {
       handle.agent.followup(
         createUserMessage({
@@ -502,13 +466,11 @@ export abstract class TavernAgent {
         }),
       );
       await handle.agent.whenIdle();
-      signal.throwIfAborted();
       if (run.outputSchema && structured === undefined) {
         throw new Error(`${MODEL_ROLES[this.role]} 未提交有效结构化结果`);
       }
       return { childSessionId, ...(structured !== undefined ? { structured } : {}) };
     } finally {
-      signal.removeEventListener('abort', onAbort);
       await handle.dispose();
     }
   }

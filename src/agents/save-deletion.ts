@@ -229,13 +229,8 @@ export class SaveDeletion {
     };
 
     const initialIds = await collect(roots);
-    const observers = this.drainObservers(gameId);
-    try {
-      await close(initialIds);
-    } finally {
-      await observers;
-    }
     await Promise.allSettled(this.work.get(gameId) ?? []);
+    await this.drainObservers(gameId);
     const ids = await collect(initialIds);
     await close(ids);
 

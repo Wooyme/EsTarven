@@ -246,17 +246,8 @@ export abstract class ObserverAgent extends TavernAgent {
 
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
-  override readonly defaultTimeoutMs: number = 600_000;
 
   abstract buildDomainGuidelines(): string;
-
-  resolveTimeoutMs(): number {
-    try {
-      return this.runtime().config?.observerTimeoutMs ?? this.defaultTimeoutMs;
-    } catch {
-      return this.defaultTimeoutMs;
-    }
-  }
 
   override resolveCwd(target: AgentRunTarget): string {
     return this.runtime().workspace.observerDir(target.gameId, this.domain);
@@ -277,7 +268,7 @@ ${this.buildDomainGuidelines().trim()}
 1. 四维抽象：写入 MEMORY.md、HYPOTHESES.md、SUMMARY.md 的每条偏好必须落在「情绪的 / 美感的 / 文学的 / 逻辑的」四维上，剥离单幕细节，确保能跨场景迁移。
 2. 抽象不等于高雅：直白、狗血、恶趣味、低俗爽点只要可跨场景复用，就是合格的抽象偏好；严禁绑定具体单幕的道具、人物名、地名或琐碎清点动作。
 3. 核对证据：按需调用只读工具（${readToolNames}）查阅原话或档案（story_message 的对象标识即 messageId）；仅据玩家真实反馈归纳，保留已知主体的自然归属，不脑补背景或套用宏大叙事。
-4. 直接维护文件：使用当前目录的 bash 与文件读写编辑工具先读后改 MEMORY.md（长期稳定偏好）、HYPOTHESES.md（待验假设与反例）、SUMMARY.md（供后续创作参考的摘要）；保留与本次反馈不冲突的既有摘要条目，合并同类项，重试时避免重复写入。scope 为 current_game 时勿改 SUMMARY.md。
+4. 直接维护文件：使用当前目录的 bash 与文件读写编辑工具先读后改 MEMORY.md（长期稳定偏好）、HYPOTHESES.md（待验假设与反例）、SUMMARY.md（供后续创作参考的摘要）；保留与本次反馈不冲突的既有摘要条目，合并同类项。scope 为 current_game 时勿改 SUMMARY.md。
 5. 洁净规范：三份文档严禁写入事件编号、假设编号、对象 ID、哈希、数值置信度（如 0.8 或 80%）或内部文件名。
 </rules>
 
@@ -363,8 +354,6 @@ function buildFeedbackTaskPrompt(params: {
  */
 export class ObserverCoordinator implements ObserverCoordinatorPort {
   private readonly queues = new Map<string, Promise<void>>();
-  private readonly gameControllers = new Map<string, AbortController>();
-  private readonly shutdownController = new AbortController();
   private failures: FeedbackFailureNotice[] = [];
   private disposed = false;
 
@@ -417,15 +406,7 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
     }
 
     const gameId = feedback.gameId;
-    const controller = this.gameControllers.get(gameId) ?? new AbortController();
-    this.gameControllers.set(gameId, controller);
-    const combinedSignal = AbortSignal.any([
-      this.shutdownController.signal,
-      controller.signal,
-      ...(context.signal ? [context.signal] : []),
-    ]);
     return this.enqueueDomainTask(gameId, domain, async () => {
-      combinedSignal.throwIfAborted();
       const host = this.runtime();
       const ws = host.workspace;
       ws.ensureObserverDirectories(gameId);
@@ -469,11 +450,8 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
             docs: docsBefore,
           }),
           outputSchema: feedbackOutputSchema(domain),
-          timeoutMs: observerAgent.resolveTimeoutMs(),
-          signal: combinedSignal,
         });
 
-        combinedSignal.throwIfAborted();
         const analysis = parseObserverAnalysis(spawnResult.structured, domain);
 
         if (analysis.actualKeywords.length > 0) {
@@ -587,15 +565,6 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
     }));
   }
 
-  async cancelGame(gameId: string): Promise<void> {
-    const controller = this.gameControllers.get(gameId);
-    controller?.abort(new Error('存档正在删除'));
-    await this.withStablePlayer(gameId, () => {
-      this.gameControllers.delete(gameId);
-      this.failures = this.failures.filter(failure => failure.gameId !== gameId);
-    });
-  }
-
   enqueueFeedback(
     feedback: ObservationEnvelope,
     sessionId = '',
@@ -603,14 +572,12 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
     this.failures = this.failures.filter((f) => f.feedbackEventId !== feedback.eventId);
     void this.processFeedback(feedback, {
       ...(sessionId ? { parentSessionId: sessionId } : {}),
-      signal: this.shutdownController.signal,
     }).catch(() => {
-      if (this.shutdownController.signal.aborted) return;
       this.failures.push({
         feedbackEventId: feedback.eventId,
         gameId: feedback.gameId,
         sessionId,
-        message: '偏好更新未完成，请重新提交',
+        message: '偏好更新未完成',
       });
       if (this.failures.length > 100) {
         this.failures = this.failures.slice(-100);
@@ -680,7 +647,6 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    this.shutdownController.abort(new Error('偏好观察服务已停止'));
     await Promise.allSettled([...this.queues.values()]);
   }
 }

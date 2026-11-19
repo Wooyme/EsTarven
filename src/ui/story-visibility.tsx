@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { type TavernUiController, useTavernStore } from './store.ts';
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type {
   ConversationNodeDefinition,
@@ -9,11 +10,8 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 
 export const TAVERN_SHELL_TARGET = 'tavern-shell-active';
 
-/** Half-open event range hidden only in the native Chat transcript. */
-export interface StoryHiddenRange {
-  readonly from: number;
-  readonly to: number;
-}
+/** A withdrawn event range or a blocked turn with no model steps in the native Chat transcript. */
+export type StoryHiddenRange = { readonly from: number; readonly to: number } | { readonly turn: number };
 
 interface VisibilityNode extends ConversationViewNode {
   readonly data: StoryHiddenRange;
@@ -28,6 +26,7 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
 }
 
 function hiddenRange(event: Parameters<ConversationNodeDefinition['match']>[0]): StoryHiddenRange | undefined {
+  if (event.type === 'turn/end' && event.data.reason.kind === 'blocked') return { turn: event.data.turn };
   if (event.type !== 'user/message') return;
   const source = event.data.source as { kind: string; fromSeq?: unknown };
   if (source.kind === 'tavern-rewind' && event.surfaceOp !== 'append'
@@ -40,7 +39,7 @@ function hiddenRange(event: Parameters<ConversationNodeDefinition['match']>[0]):
   }
 }
 
-/** Replay existing Tavern receipts; ordinary compaction must never hide story history. */
+/** Project Tavern receipts and native blocked turns into Chat visibility rules. */
 export const storyVisibilityDefinition: ConversationNodeDefinition<StoryHiddenRange> = {
   kind: 'tavern-story-visibility',
   target: TAVERN_SHELL_TARGET,
@@ -56,7 +55,7 @@ export const storyVisibilityDefinition: ConversationNodeDefinition<StoryHiddenRa
   } satisfies VisibilityNode,
 };
 
-/** Keeps peer tabs active and publishes rewind ranges through the native Conversation hook. */
+/** Publishes visibility rules through the native Conversation hook. */
 export const storyVisibilityView: ConversationViewDefinition<VisibilityNode, readonly StoryHiddenRange[]> = {
   target: TAVERN_SHELL_TARGET,
   isActive: () => true,
@@ -95,8 +94,14 @@ export function storyVisibilityCss(
   sessionId: string,
   nodes: readonly ChatConversationViewNode[],
   ranges: readonly StoryHiddenRange[],
+  isStory = false,
 ): string {
-  const hidden = nodes.filter(node => ranges.some(range => node.anchorSeq >= range.from && node.anchorSeq < range.to));
+  const hidden = nodes.filter(node => ranges.some(range =>
+    'turn' in range
+      ? isStory && (node.kind === 'turn-process' || node.kind === 'turn-tail')
+        && node.location.kind === 'turn' && node.location.turn.turn === range.turn && !node.location.turn.steps.length
+      : node.anchorSeq >= range.from && node.anchorSeq < range.to,
+  ));
   if (hidden.length === 0) return '';
   const keys = hidden.map(node => `[data-chat-node-key=${cssString(node.key)}]`).join(',');
   const scope = `[data-conversation-session=${cssString(sessionId)}]`;
@@ -110,13 +115,14 @@ export function storyVisibilityCss(
 type VisibilityProps = Pick<PropsRuntime<'conversation.input.dock'>, 'sessionId' | 'useConversation' | 'useChat'>;
 
 /** Slot-owned presentation layer; no DOM mutation, log fetch, or replacement Chat renderer. */
-export function TavernStoryVisibility({ sessionId, useConversation, useChat }: VisibilityProps) {
+export function TavernStoryVisibility({ sessionId, useConversation, useChat, controller }: VisibilityProps & { controller: TavernUiController }) {
+  const isStory = useTavernStore(controller, s => s.dashboards.get(sessionId)?.chapter?.sessionId === sessionId);
   const ranges = useConversation(snapshot => snapshot.views.get(TAVERN_SHELL_TARGET)) ?? EMPTY_RANGES;
   const order = useChat(snapshot => snapshot.order);
   const nodes = useChat(snapshot => snapshot.nodes);
   const css = useMemo(
-    () => storyVisibilityCss(String(sessionId), nodes.values(), ranges),
-    [sessionId, order, nodes, ranges],
+    () => storyVisibilityCss(String(sessionId), nodes.values(), ranges, isStory),
+    [sessionId, order, nodes, ranges, isStory],
   );
   return css ? <style data-tavern-story-visibility="">{css}</style> : null;
 }

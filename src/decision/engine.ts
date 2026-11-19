@@ -281,7 +281,6 @@ export class DecisionEngine {
   private async dispatchDrivers(
     state: Record<string, unknown>,
     questions: Record<string, DecisionQuestion>,
-    signal?: AbortSignal,
   ): Promise<{ result?: DecisionBatchResult; usedFallback: boolean; error?: string }> {
     if (this.drivers.length === 0) {
       return {
@@ -298,7 +297,7 @@ export class DecisionEngine {
 
       if (driver.isAvailable) {
         try {
-          const available = await driver.isAvailable(signal);
+          const available = await driver.isAvailable();
           if (!available) {
             continue;
           }
@@ -309,7 +308,7 @@ export class DecisionEngine {
       }
 
       try {
-        const result = await driver.evaluateBatch({ state, questions, signal });
+        const result = await driver.evaluateBatch({ state, questions });
         return { result, usedFallback };
       } catch (err) {
         lastError = this.recordError('driver', err, { driver: driver.name });
@@ -405,7 +404,7 @@ export class DecisionEngine {
         ctx,
       );
 
-      const dispatch = await this.dispatchDrivers(unionState, questions, ctx.signal);
+      const dispatch = await this.dispatchDrivers(unionState, questions);
       if (!dispatch.result) {
         return {
           hook,

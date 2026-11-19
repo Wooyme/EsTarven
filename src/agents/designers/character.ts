@@ -430,7 +430,6 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
       label: `角色设计：${args.gender}·${args.ageRange.slice(0, 14)}`,
       cwd,
       prompt,
-      signal: target.signal,
     });
 
     return this.parseProposal(target.gameId, target.reviewId);

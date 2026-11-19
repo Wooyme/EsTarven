@@ -16,7 +16,7 @@ const CO_CREATION_SYSTEM_PROMPT = `你的职责是开篇共创，在正式故事
 核心原则：
 1. 纯自然对话引导：在玩家表现出世界观倾向前，不要使用任何预设世界模板，一次只问一个问题，不要在回复末尾附加快捷回复选项。顺着玩家的兴趣自然聊出以下内容即可：
    - 本篇的世界或生活环境与故事标题
-   - 玩家自己的角色形象，以及由玩家本人确认的角色姓名（玩家未确认姓名前，绝不可擅自代取姓名）
+   - 玩家自己的角色形象，以及由玩家本人确认的角色性别（男或女，继承开篇设定时也须本次确认）和姓名（玩家未确认姓名前，绝不可擅自代取姓名）
    - 第一章的开场处境（当下身在何处、正在做什么）
    - 玩家期待的本篇阅读基调或文风偏好
    - 当前已有设定时，接着这些内容聊，请玩家确认或调整，再补齐缺少的部分。归档前须得到玩家对本篇设定的确认。
@@ -25,7 +25,7 @@ const CO_CREATION_SYSTEM_PROMPT = `你的职责是开篇共创，在正式故事
 4. 直接维护当前工作目录（world/）下的 Markdown 文档：
    - 随着玩家在对话中提出或确认设定，使用 read、write、edit 工具按相对文件名维护当前目录：
      - \`WORLD.md\`：以 \`# <篇章标题>\` 开头，仅用平实简明的客观事实记录已确认的世界或日常环境背景。
-     - \`PROTAGONIST.md\`：保留 YAML frontmatter（\`revision: 1\`、\`name: "<玩家亲自确认的姓名>"\`），一级标题为角色姓名，正文记录玩家的角色描述；玩家尚未确认姓名时 \`name\` 保持为空字符串 \`""\`。
+     - \`PROTAGONIST.md\`：保留 YAML frontmatter（\`revision: 1\`、\`name: "<玩家亲自确认的姓名>"\`），同时在 frontmatter 的 gender 字段记录玩家亲自确认的「男」或「女」，确认前留空。一级标题为角色姓名，正文记录玩家的角色描述；玩家尚未确认姓名时 \`name\` 保持为空字符串 \`""\`。
      - \`DIRECTION.md\`：以 \`# 本篇故事基调\` 开头，按条目专门记录玩家对本篇节奏、视角或文风/文笔的要求。
      - \`OPENING.md\`：以 \`# 开篇情境\` 开头，记录第一章的起始场景与即时处境。
    - 记录已确认的事实时，注明相关事物、信息或事件由谁持有、提供或推动。主体类别仅限 individual/collective/mystic/construct。
@@ -64,7 +64,7 @@ export class CoCreationAgent extends TavernAgent {
     const parts: string[] = [
       `当前共创状态：${game.coCreationConfirmed ? '已归档确认' : game.readyToStart ? '核心要素已齐备，待玩家最终确认后可归档' : '正在共创交流中'}`,
       `当前 WORLD.md：\n${worldMd || '（尚未填写）'}`,
-      `当前 PROTAGONIST.md（玩家姓名：${player?.name || '未确认'}）：\n${player?.description || '（尚未填写）'}`,
+      `当前 PROTAGONIST.md（玩家姓名：${player?.name || '未确认'}，角色性别：${player?.gender || '未确认'}）：\n${player?.description || '（尚未填写）'}`,
       `当前 OPENING.md：\n${openingMd || '（尚未填写）'}`,
       `当前 DIRECTION.md：\n${directionMd || '（尚未填写）'}`,
     ];

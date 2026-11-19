@@ -212,7 +212,7 @@ function mountTavernUi(uiCtx: any): void {
     uiCtx,
     'conversation.input.dock',
     { id: 'tavern-story-visibility', order: 16 },
-    TavernStoryVisibility,
+    (props: any) => <TavernStoryVisibility {...props} controller={controller} />,
   );
 
   registerInSlot(

@@ -148,7 +148,6 @@ export class SceneDesignerAgent extends DesignerAgent<SceneProposal> {
       label: `场景构思：${args.name.slice(0, 18)}`,
       cwd,
       prompt,
-      signal: target.signal,
     });
 
     return this.parseProposal(target.gameId, target.reviewId);

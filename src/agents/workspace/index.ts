@@ -589,8 +589,8 @@ export class GameWorkspace extends WorkspacePaths {
     return decrementChapterFlowTurn(this, gameId, chapterId);
   }
 
-  resetChapterFlowTimer(gameId: string, chapterId: string): ChapterFlowState | null {
-    return resetChapterFlowTimer(this, gameId, chapterId);
+  resetChapterFlowTimer(gameId: string, chapterId: string, latestSeq?: number): ChapterFlowState | null {
+    return resetChapterFlowTimer(this, gameId, chapterId, latestSeq);
   }
 
   // ── Tier-1 Chapter Direction Channel (`chapters/<chapterId>/direction/`) & Arc Ledger ──

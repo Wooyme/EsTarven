@@ -9,7 +9,6 @@ export {
 
 export {
   DEFAULT_LLM_DECISION_MAX_TOKENS,
-  DEFAULT_LLM_DECISION_TIMEOUT_MS,
   LlmJsonDecisionDriver,
   parseLlmJsonVerdicts,
   type AgentDefaultModelLike,
@@ -20,7 +19,6 @@ export {
 export {
   DEFAULT_OPENROUTER_DECISIONS_ENDPOINT,
   DEFAULT_OPENROUTER_DECISION_MODEL,
-  DEFAULT_OPENROUTER_TIMEOUT_MS,
   OpenRouterDecisionsDriver,
   resolveOpenRouterApiKey,
   type CredentialsServiceLike,
@@ -48,8 +46,6 @@ export {
   DecisionDriverError,
   STANDARD_DECISION_STATE_FIELDS,
   clampUnit,
-  combineAbortSignals,
-  isAbortOrTimeoutError,
   normalizeVerdict,
   type ChoiceQuestion,
   type ChoiceVerdict,

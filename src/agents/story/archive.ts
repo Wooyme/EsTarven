@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import { resolveStoryParent, boundChapterChild } from '../chapter-subagent.ts';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   SUBJECT_KINDS,
@@ -131,10 +132,6 @@ export class ArchiveAgent extends TavernAgent {
 
   private readonly draftLocks = new Map<string, Promise<void>>();
 
-  constructor(runtime: () => TavernHostRuntime) {
-    super(runtime);
-  }
-
   resolveCwd(target: AgentRunTarget): string {
     if (!target.chapterId) {
       throw new Error('ArchiveAgent 需要提供 chapterId');
@@ -197,6 +194,15 @@ export class ArchiveAgent extends TavernAgent {
     }
     const source = host.workspace.readChapterSource(binding.gameId, chapter.id);
     return { host, gameId: binding.gameId, chapter, source };
+  }
+
+  private withActiveDraft<T>(
+    agent: Agent,
+    edit: (active: ReturnType<ArchiveAgent['resolveActiveArchiveSession']>) => T,
+  ): Promise<T> {
+    const { gameId, chapterId } = this.runtime().resolveSession(agent.id);
+    if (!chapterId) throw new Error('当前会话未绑定章节');
+    return this.withDraftLock(gameId, chapterId, () => edit(this.resolveActiveArchiveSession({ agent })));
   }
 
   private loadOrInitDraft(
@@ -477,8 +483,7 @@ export class ArchiveAgent extends TavernAgent {
         render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
       },
       async execute(args, exec: any) {
-        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
-        return self.withDraftLock(gameId, chapter.id, () => {
+        return self.withActiveDraft(exec.agent, ({ host, gameId, chapter, source }) => {
           if (
             args.title === undefined &&
             args.continuation === undefined &&
@@ -771,8 +776,7 @@ export class ArchiveAgent extends TavernAgent {
         render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
       },
       async execute(args, exec: any) {
-        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
-        return self.withDraftLock(gameId, chapter.id, () => {
+        return self.withActiveDraft(exec.agent, ({ host, gameId, chapter, source }) => {
           const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
 
           // Optional inline simple-subject registration for mainline convenience
@@ -929,8 +933,7 @@ export class ArchiveAgent extends TavernAgent {
         render: (_args: unknown, value: string) => [{ type: 'text', text: value }],
       },
       async execute(args: { eventId: string }, exec: any) {
-        const { host, gameId, chapter, source } = self.resolveActiveArchiveSession(exec);
-        return self.withDraftLock(gameId, chapter.id, () => {
+        return self.withActiveDraft(exec.agent, ({ host, gameId, chapter, source }) => {
           const draft = self.loadOrInitDraft(host, gameId, chapter.id, source.id);
           const targetId = String(args.eventId ?? '').trim();
           const idx = draft.events.findIndex((e) => e.id === targetId);
@@ -1020,77 +1023,30 @@ export class ArchiveAgent extends TavernAgent {
     }
   }
 
-  private async readSessionEvents(sessionId: string): Promise<any[]> {
-    const ctx = this.runtime().ctx as any;
-    const live = ctx.agents?.get?.(sessionId)?.session ?? ctx.sessions?.get?.(sessionId);
-    if (live?.snapshotEvents) {
-      return live.snapshotEvents();
-    }
-    if (ctx.sessionPersistence?.open) {
-      const handle = await ctx.sessionPersistence.open(sessionId, 'read');
-      try {
-        return (await handle.read()).events;
-      } finally {
-        await handle.close();
-      }
-    }
-    return [];
-  }
-
-  /**
-   * Snapshot the chapter's effective dialogue and open (or resume) its continuable `ArchiveAgent` session.
-   */
   async openOrResumeArchiveSession(params: {
     gameId: string;
     chapterId: string;
     parentSessionId?: string;
   }): Promise<{ summarySessionId: string; draft: SummaryDraftView | null }> {
-    const host = this.runtime();
-    const chapter = host.workspace.readChapter(params.gameId, params.chapterId);
-    if (chapter.status === 'archived') {
-      throw new Error('该章节已归档');
-    }
-    if (chapter.summarySessionId) {
-      return {
-        summarySessionId: chapter.summarySessionId,
-        draft: this.getDraftView(params.gameId, params.chapterId),
-      };
-    }
-
-    const sourceSessionId = params.parentSessionId ?? chapter.sessionId;
-    if (!sourceSessionId) {
-      throw new Error('当前章节尚未绑定对话会话');
-    }
-
-    const ctx = host.ctx as any;
-    const parentAgent = ctx.agents?.get?.(sourceSessionId);
-
-    const startArchive = async (signal?: AbortSignal) => {
-      const latest = host.workspace.readChapter(params.gameId, params.chapterId);
-      if (latest.summarySessionId) {
-        return {
-          summarySessionId: latest.summarySessionId,
-          draft: this.getDraftView(params.gameId, params.chapterId),
-        };
+    const { gameId, chapterId } = params;
+    const { workspace, ctx, config } = this.runtime();
+    return this.withDraftLock(gameId, chapterId, async () => {
+      const latest = workspace.readChapter(gameId, chapterId);
+      if (latest.status === 'archived') throw new Error('该章节已归档');
+      const parent = await resolveStoryParent(ctx, latest.sessionId ?? params.parentSessionId);
+      const cwd = this.resolveCwd(params);
+      const existingId = boundChapterChild(ctx, parent, latest.summarySessionId);
+      if (existingId) {
+        return { summarySessionId: existingId, draft: this.getDraftView(gameId, chapterId) };
       }
-      if (latest.status === 'archived') {
-        throw new Error('该章节已归档');
-      }
+      const snapshot = workspace.snapshotChapterTranscript(gameId, chapterId, extractChapterTranscript(parent.session.snapshotEvents()));
+      if (!snapshot.lineCount) throw new Error('本章尚无可归档的有效对话正文');
 
-      const log = await this.readSessionEvents(sourceSessionId);
-      const turns = extractChapterTranscript(log);
-      const snapshot = host.workspace.snapshotChapterTranscript(params.gameId, params.chapterId, turns);
-      if (snapshot.lineCount === 0) {
-        throw new Error('本章尚无可归档的有效对话正文');
-      }
-
-      const summarySessionId = crypto.randomUUID();
-      const draftDir = this.resolveCwd({ gameId: params.gameId, chapterId: params.chapterId });
-      fs.mkdirSync(draftDir, { recursive: true });
-
-      host.workspace.updateChapter(params.gameId, params.chapterId, (c) => {
-        c.sourceId = snapshot.id;
-        c.summarySessionId = summarySessionId;
+      const summarySessionId = SessionId(crypto.randomUUID());
+      fs.mkdirSync(cwd, { recursive: true });
+      workspace.updateChapter(gameId, chapterId, chapter => {
+        chapter.sourceId = snapshot.id;
+        chapter.summarySessionId = summarySessionId;
       });
 
       const initialPrompt =
@@ -1099,117 +1055,22 @@ export class ArchiveAgent extends TavernAgent {
           : '请完整阅读本章有效对话原文，逐条登记极简索引式的章节事件记录（已通过行号关联原文，事件摘要只需一句话概括核心事实或状态变化，严禁包含环境与氛围描写，字数不超过所引原文的 1/5）并填写本章收尾时的接续状态，整理完成后向玩家清晰展示摘要，等待玩家确认归档或提出调整意见。';
 
       try {
-        if (parentAgent && ctx.subagents?.startActivation) {
-          const fallbackModel =
-            parentAgent.model?.current?.() ?? ctx.agentDefaultModel?.currentSelection?.() ?? {};
-          const activation = await ctx.subagents.startActivation({
-            provider: 'spawn',
-            parent: parentAgent,
-            childId: summarySessionId,
-            name: `archive-${crypto.randomUUID().slice(0, 8)}`,
-            label: `整理章节：${latest.title}`,
-            cwd: draftDir,
-            agentPreset: this.presetId,
-            agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
-            delivery: 'caller',
-            ...(signal ? { signal } : {}),
-            prompt: [{ type: 'text', text: initialPrompt }],
-          });
-          void activation.result.catch(() => undefined);
-        } else if (ctx.agents?.create) {
-          const fallbackModel = ctx.agentDefaultModel?.currentSelection?.() ?? {};
-          const handle = await ctx.agents.create({
-            sessionId: summarySessionId,
-            meta: {
-              cwd: draftDir,
-              origin: 'subagent',
-              agentPreset: this.presetId,
-              parentSession: sourceSessionId,
-            },
-            agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
-            ...(signal ? { signal } : {}),
-            setup: async (agentCtx: Context) => {
-              if (ctx.agentPresets?.mount) {
-                await ctx.agentPresets.mount(agentCtx, this.presetId);
-              } else {
-                await this.installPreset(agentCtx);
-              }
-            },
-          });
-          handle.agent.followup(
-            createUserMessage({
-              content: [{ type: 'text', text: initialPrompt }],
-              source: { kind: 'user' } as any,
-            }),
-          );
-        }
+        const started = await ctx.subagents.startActivation({
+          signal: AbortSignal.any([]), provider: 'spawn', parent, childId: summarySessionId, cwd, agentPreset: this.presetId,
+          label: `整理章节：${latest.title}`, delivery: 'caller',
+          agentOptions: resolveModelRoute(config, this.role, parent.model.current()),
+          prompt: [{ type: 'text', text: initialPrompt }],
+        });
+        void started.result.catch(error => ctx.logger.warn('章节整理失败', error));
       } catch (error) {
-        host.workspace.updateChapter(params.gameId, params.chapterId, (c) => {
-          delete c.summarySessionId;
+        workspace.updateChapter(gameId, chapterId, chapter => {
+          delete chapter.summarySessionId;
+          chapter.sourceId = latest.sourceId;
         });
         throw error;
       }
-
-      return {
-        summarySessionId,
-        draft: this.getDraftView(params.gameId, params.chapterId),
-      };
-    };
-
-    if (parentAgent && typeof parentAgent.runMaintenance === 'function' && parentAgent.status === 'idle') {
-      return parentAgent.runMaintenance((signal: AbortSignal) => startArchive(signal));
-    }
-    return startArchive();
-  }
-
-  /**
-   * Cancel an in-progress chapter archive session and return the chapter to active `playing` state.
-   */
-  async cancelArchive(params: { gameId: string; chapterId: string }): Promise<{ sessionId?: string }> {
-    const host = this.runtime();
-    const chapter = host.workspace.readChapter(params.gameId, params.chapterId);
-    if (chapter.status === 'archived') {
-      throw new Error('章节已归档，无法取消整理');
-    }
-    const ctx = host.ctx as any;
-    if (chapter.summarySessionId) {
-      ctx.subagents?.interrupt?.(chapter.summarySessionId, { kind: 'user' });
-      ctx.agents?.get?.(chapter.summarySessionId)?.cancel?.({ kind: 'user' });
-      this.purgeParentSettlementNotices(ctx, chapter.sessionId, chapter.summarySessionId);
-    }
-    const updated = host.workspace.updateChapter(params.gameId, params.chapterId, (c) => {
-      delete c.summarySessionId;
-      c.status = 'playing';
+      return { summarySessionId, draft: this.getDraftView(gameId, chapterId) };
     });
-    return { ...(updated.sessionId ? { sessionId: updated.sessionId } : {}) };
-  }
-
-  private purgeParentSettlementNotices(
-    ctx: any,
-    parentSessionId: string | undefined,
-    childSessionId: string,
-  ): void {
-    if (!parentSessionId) return;
-    const parentInbox = ctx.agents?.get?.(parentSessionId)?.inbox;
-    if (!parentInbox || typeof parentInbox.remove !== 'function') return;
-    for (const list of [parentInbox.nextTurn, parentInbox.nextStep]) {
-      if (!Array.isArray(list)) continue;
-      for (const msg of [...list]) {
-        const src = msg?.source;
-        if (
-          src &&
-          (src.kind === 'subagent-settled' || src.kind === 'agent-message') &&
-          (!src.senderSessionId || src.senderSessionId === childSessionId) &&
-          msg?.id
-        ) {
-          try {
-            parentInbox.remove(msg.id);
-          } catch {
-            // Ignore already-claimed inbox entries
-          }
-        }
-      }
-    }
   }
 
   /**
@@ -1220,58 +1081,57 @@ export class ArchiveAgent extends TavernAgent {
     chapterId: string;
     version?: number;
   }): Promise<ChapterRecord> {
-    const host = this.runtime();
-    const chapter = host.workspace.readChapter(params.gameId, params.chapterId);
-    if (chapter.status === 'archived') {
-      return chapter;
-    }
-    if (!chapter.summarySessionId) {
-      throw new Error('当前章节尚未开启整理会话');
-    }
-    const view = this.getDraftView(params.gameId, params.chapterId);
-    if (!view || !view.ready) {
-      throw new Error('章节归档草稿尚未准备就绪或正在更新中，请稍候阅读最新内容后再确认');
-    }
-    if (params.version !== undefined && view.version !== params.version) {
-      throw new Error('章节归档草稿已发生变化，请阅读最新内容后重新确认');
-    }
+    return this.withDraftLock(params.gameId, params.chapterId, async () => {
+      const host = this.runtime();
+      const chapter = host.workspace.readChapter(params.gameId, params.chapterId);
+      if (chapter.status === 'archived') {
+        return chapter;
+      }
+      if (!chapter.summarySessionId) {
+        throw new Error('当前章节尚未开启整理会话');
+      }
+      const view = this.getDraftView(params.gameId, params.chapterId);
+      if (!view || !view.ready) {
+        throw new Error('章节归档草稿尚未准备就绪或正在更新中，请稍候阅读最新内容后再确认');
+      }
+      if (params.version !== undefined && view.version !== params.version) {
+        throw new Error('章节归档草稿已发生变化，请阅读最新内容后重新确认');
+      }
 
-    const summarySessionId = chapter.summarySessionId;
-    const published = host.workspace.publishChapterArchive(
-      params.gameId,
-      params.chapterId,
-      chapter.revision,
-    );
+      const summarySessionId = chapter.summarySessionId;
+      const published = host.workspace.publishChapterArchive(
+        params.gameId,
+        params.chapterId,
+        chapter.revision,
+      );
 
-    const flowSummaryRaw = host.workspace.readChapterFlowSummary(params.gameId, params.chapterId);
-    const cleanFlowSummary = extractCleanFlowSummaryBody(flowSummaryRaw);
-    if (cleanFlowSummary) {
-      const flow = host.workspace.readChapterFlow(params.gameId, params.chapterId);
-      const flowFeedbackText = [
-        flow?.wish
-          ? `本章玩家心愿：${flow.wish}（章节收尾状态：${(flow.wishStatus ?? flow.status) === 'completed' ? '已达成' : '未完全达成'}）`
-          : '',
-        `本章节点推进与玩家互动观察总结：\n${cleanFlowSummary}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-      const fb = host.workspace.recordFeedback({
-        gameId: params.gameId,
-        chapterId: params.chapterId,
-        uiEntry: 'flow_archive',
-        target: { type: 'game', id: params.gameId },
-        domain: 'plot',
-        polarity: 'undetermined',
-        freeText: flowFeedbackText,
-        scope: 'long_term',
-      });
-      host.observers.enqueueFeedback(fb, chapter.sessionId ?? summarySessionId);
-    }
+      const flowSummaryRaw = host.workspace.readChapterFlowSummary(params.gameId, params.chapterId);
+      const cleanFlowSummary = extractCleanFlowSummaryBody(flowSummaryRaw);
+      if (cleanFlowSummary) {
+        const flow = host.workspace.readChapterFlow(params.gameId, params.chapterId);
+        const flowFeedbackText = [
+          flow?.wish
+            ? `本章玩家心愿：${flow.wish}（章节收尾状态：${(flow.wishStatus ?? flow.status) === 'completed' ? '已达成' : '未完全达成'}）`
+            : '',
+          `本章节点推进与玩家互动观察总结：\n${cleanFlowSummary}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        const fb = host.workspace.recordFeedback({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          uiEntry: 'flow_archive',
+          target: { type: 'game', id: params.gameId },
+          domain: 'plot',
+          polarity: 'undetermined',
+          freeText: flowFeedbackText,
+          scope: 'long_term',
+        });
+        host.observers.enqueueFeedback(fb, chapter.sessionId ?? summarySessionId);
+      }
 
-    const ctx = host.ctx as any;
-    ctx.subagents?.interrupt?.(summarySessionId, { kind: 'user' });
-    this.purgeParentSettlementNotices(ctx, chapter.sessionId, summarySessionId);
-    await host.onChapterArchived?.(params.gameId, params.chapterId, published.continuation);
-    return published;
+      await host.onChapterArchived?.(params.gameId, params.chapterId, published.continuation);
+      return published;
+    });
   }
 }

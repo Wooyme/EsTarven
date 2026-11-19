@@ -36,4 +36,4 @@
 - Observer 的 cwd 为 `games/<gameId>/player/observers/<domain>/`，通过 DSH 原生 shell 和文件工具直接维护 MEMORY.md、HYPOTHESES.md、SUMMARY.md；prompt 由代码提供，不使用 AGENT.md。
 - 宿主负责调度、事件日志和画像汇总，不通过结构化输出生成或重写偏好文档。Markdown 不包含事件编号、假设编号或机器引用。
 - 新篇可选择复制来源游戏的 PROFILE.md 和五个领域的三份偏好文件，其他状态初始化为空。每局固定一个 player，不使用 playerId。
-- 默认 Observer 超时为 10 分钟，可通过 observerTimeoutMs 配置；失败保留已完成的文件修改，重试从当前状态继续。
+- Observer 按领域顺序完成任务。删除存档或关闭插件时等待已接收的任务结束。

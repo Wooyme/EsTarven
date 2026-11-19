@@ -121,23 +121,6 @@ export function TavernQuietDockBar({ sessionId, controller }: DockBarProps) {
           <span>《{chapter.title}》 · 章节整理确认</span>
           <div className="tv-chip-row">
             <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void runAction(async () => {
-                  const res = await controller.call('chaptersCancel', { dshSessionId: sessionId });
-                  const targetSessionId = res.sessionId ?? chapter.sessionId;
-                  if (targetSessionId) {
-                    controller.openSessionInMain(targetSessionId);
-                    await controller.refreshSessionState(targetSessionId);
-                  }
-                })
-              }
-            >
-              返回正文
-            </Button>
-            <Button
               variant="primary"
               size="sm"
               disabled={busy || !dashboard?.summary?.ready}
@@ -181,15 +164,11 @@ export function TavernQuietDockBar({ sessionId, controller }: DockBarProps) {
               disabled={busy}
               onClick={() =>
                 void runAction(async () => {
-                  if (chapter.summarySessionId) {
-                    controller.openSessionInMain(chapter.summarySessionId);
-                    return;
-                  }
                   const ended = await controller.call('chaptersEnd', {
                     dshSessionId: sessionId,
                     chapterId: chapter.id,
                   });
-                  controller.openSessionInMain(ended.childSessionId);
+                  controller.openSessionInMain(ended.childSessionId, ended.parentSessionId);
                   await controller.refreshSessionState(ended.childSessionId);
                 })
               }

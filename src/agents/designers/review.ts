@@ -17,7 +17,6 @@ export interface DesignTarget {
   reviewId: string;
   /** The live StoryAgent that made the call; the Designer runs as its subagent. */
   agent: Agent;
-  signal: AbortSignal;
 }
 
 /** A player-reviewed Designer proposal for one tool call. */
@@ -45,7 +44,7 @@ export type ReviewOutcome<P, R> = DesignToolMeta<P> & { saved?: R };
 export async function reviewProposal<P, R extends { id: string }>(
   review: ProposalReview<P, R>,
 ): Promise<ReviewOutcome<P, R>> {
-  const { host, agent, signal } = review;
+  const { host, agent } = review;
   const sessionId = agent.session.id;
   const stagingDir = host.workspace.stagingDir(review.gameId, review.reviewId);
   const revisions: DesignRevision<P>[] = [];
@@ -57,13 +56,11 @@ export async function reviewProposal<P, R extends { id: string }>(
       try {
         proposal = await review.design(revisions);
       } catch (error) {
-        signal.throwIfAborted();
         failure = (error as Error).message;
       }
 
       const answer = await host.ctx.userQuestions.ask({
         agent,
-        signal,
         questions: [
           proposal !== undefined
             ? {
@@ -103,7 +100,7 @@ export async function reviewProposal<P, R extends { id: string }>(
         if (feedback) {
           await host.observers.processFeedback(
             recordFeedback(review, 'undetermined', review.reviewId, feedback),
-            { parentSessionId: sessionId, signal },
+            { parentSessionId: sessionId },
           );
         }
         continue;

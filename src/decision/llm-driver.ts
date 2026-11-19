@@ -9,8 +9,6 @@ import { getOptionalService } from '../agents/base.ts';
 import type { ModelRoute } from '../ui/remote.ts';
 import {
   DecisionDriverError,
-  combineAbortSignals,
-  isAbortOrTimeoutError,
   normalizeVerdict,
   type DecisionBatchRequest,
   type DecisionBatchResult,
@@ -19,7 +17,6 @@ import {
   type DecisionVerdict,
 } from './types.ts';
 
-export const DEFAULT_LLM_DECISION_TIMEOUT_MS = 15_000;
 export const DEFAULT_LLM_DECISION_MAX_TOKENS = 512;
 
 export interface LlmRuntimeLike {
@@ -37,8 +34,6 @@ export interface LlmJsonDecisionDriverOptions {
   llm?: LlmRuntimeLike;
   /** Static or dynamic `{ provider, model }` route. Falls back to `agentDefaultModel.currentSelection()`. */
   route?: ModelRoute | (() => ModelRoute | undefined);
-  /** Timeout in milliseconds. Defaults to `15000`. */
-  timeoutMs?: number;
   /** Sampling temperature. Defaults to `0`. */
   temperature?: number;
   /** Maximum output tokens. Defaults to `512`. */
@@ -176,7 +171,6 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
   private readonly ctx?: unknown;
   private readonly explicitLlm?: LlmRuntimeLike;
   private readonly routeOption?: ModelRoute | (() => ModelRoute | undefined);
-  private readonly timeoutMs: number;
   private readonly temperature: number;
   private readonly maxTokens: number;
 
@@ -184,7 +178,6 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
     this.ctx = options.ctx;
     this.explicitLlm = options.llm;
     this.routeOption = options.route;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_LLM_DECISION_TIMEOUT_MS;
     this.temperature = options.temperature ?? 0;
     this.maxTokens = options.maxTokens ?? DEFAULT_LLM_DECISION_MAX_TOKENS;
   }
@@ -243,7 +236,6 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
       ],
     };
 
-    const signal = combineAbortSignals(this.timeoutMs, request.signal);
     const generateOptions: GenerateOptions = {
       provider: target.provider,
       model: target.model,
@@ -251,7 +243,6 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
       messages: [userMessage],
       temperature: this.temperature,
       maxTokens: this.maxTokens,
-      ...(signal ? { signal } : {}),
     };
 
     const assembler = new BlockAssembler();
@@ -260,17 +251,6 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
         assembler.push(chunk);
       }
     } catch (err) {
-      const abortInfo = isAbortOrTimeoutError(err);
-      if (abortInfo.timeout) {
-        throw new DecisionDriverError(
-          'TIMEOUT',
-          `LLM JSON decision call timed out after ${this.timeoutMs}ms`,
-          { cause: err },
-        );
-      }
-      if (abortInfo.aborted || request.signal?.aborted) {
-        throw new DecisionDriverError('ABORTED', 'LLM JSON decision call aborted', { cause: err });
-      }
       throw new DecisionDriverError(
         'LLM_ERROR',
         `LLM JSON decision stream failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -286,13 +266,7 @@ export class LlmJsonDecisionDriver implements DecisionDriver {
       );
     }
     if (finish.kind === 'aborted') {
-      const isTimeout = Boolean(signal?.aborted && !request.signal?.aborted);
-      throw new DecisionDriverError(
-        isTimeout ? 'TIMEOUT' : 'ABORTED',
-        isTimeout
-          ? `LLM JSON decision call timed out after ${this.timeoutMs}ms`
-          : 'LLM JSON decision stream aborted',
-      );
+      throw new DecisionDriverError('LLM_ERROR', 'LLM decision stream ended before completion');
     }
 
     const blocks = assembler.blocks();

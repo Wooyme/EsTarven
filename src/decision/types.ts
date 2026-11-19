@@ -142,8 +142,6 @@ export interface DecisionContext {
   writingPrefs?: string;
   /** Arbitrary custom state fields referenced by extension rules. */
   extraState?: Record<string, unknown>;
-  /** Optional caller abort signal. */
-  signal?: AbortSignal;
 }
 
 export interface DecisionThreshold {
@@ -191,7 +189,6 @@ export interface DecisionSpec<TKind extends DecisionQuestionKind = DecisionQuest
 export interface DecisionBatchRequest {
   state: Record<string, unknown>;
   questions: Record<string, DecisionQuestion>;
-  signal?: AbortSignal;
 }
 
 export interface DecisionBatchResult {
@@ -203,7 +200,7 @@ export interface DecisionBatchResult {
 
 export interface DecisionDriver {
   readonly name: string;
-  isAvailable?(signal?: AbortSignal): Promise<boolean> | boolean;
+  isAvailable?(): Promise<boolean> | boolean;
   evaluateBatch(request: DecisionBatchRequest): Promise<DecisionBatchResult>;
 }
 
@@ -256,8 +253,6 @@ export type DecisionDriverErrorCode =
   | 'MISSING_API_KEY'
   | 'UNAVAILABLE'
   | 'HTTP_ERROR'
-  | 'TIMEOUT'
-  | 'ABORTED'
   | 'NETWORK_ERROR'
   | 'LLM_ERROR'
   | 'INVALID_RESPONSE';
@@ -283,28 +278,6 @@ export function clampUnit(value: number): number {
   if (value < 0) return 0;
   if (value > 1) return 1;
   return value;
-}
-
-export function combineAbortSignals(
-  timeoutMs: number | undefined,
-  externalSignal?: AbortSignal,
-): AbortSignal | undefined {
-  const signals: AbortSignal[] = [];
-  if (externalSignal) signals.push(externalSignal);
-  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-    signals.push(AbortSignal.timeout(timeoutMs));
-  }
-  if (signals.length === 0) return undefined;
-  if (signals.length === 1) return signals[0];
-  return AbortSignal.any(signals);
-}
-
-export function isAbortOrTimeoutError(err: unknown): { aborted: boolean; timeout: boolean } {
-  if (!err || typeof err !== 'object') return { aborted: false, timeout: false };
-  const name = (err as { name?: unknown }).name;
-  if (name === 'TimeoutError') return { aborted: true, timeout: true };
-  if (name === 'AbortError') return { aborted: true, timeout: false };
-  return { aborted: false, timeout: false };
 }
 
 /**
