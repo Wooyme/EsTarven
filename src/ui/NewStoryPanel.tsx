@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, IconSparkleRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
-export function TarvenNewStorySidebarIcon() {
+export function TavernNewStorySidebarIcon() {
   return <IconSparkleRegular size={16} />;
 }
 
 export interface NewStoryPanelProps {
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
 function formatShortDate(iso: string): string {
@@ -17,13 +17,13 @@ function formatShortDate(iso: string): string {
 }
 
 /**
- * Mounted in `main` (`tarven-new-story`) when the user clicks `开启新篇` in the left sidebar.
+ * Mounted in `main` (`tavern-new-story`) when the user clicks `开启新篇` in the left sidebar.
  * Per `AGENTS.md` #2:
  * - No existing games -> immediately creates co-creation session with ZERO Modal.
  * - Existing games -> shows a Modal for choosing the source and what to inherit.
  */
-export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) {
-  const modalState = useTarvenStore(controller, (s) => s.newStoryModal);
+export function TavernNewStoryLauncherPanel({ controller }: NewStoryPanelProps) {
+  const modalState = useTavernStore(controller, (s) => s.newStoryModal);
   const [sourceGameId, setSourceGameId] = useState('');
   const [inheritPreferences, setInheritPreferences] = useState(true);
   const [inheritSetup, setInheritSetup] = useState(false);
@@ -42,7 +42,7 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
   }, [controller]);
 
   return (
-    <div className="tv-peer-tab-view" data-testid="tarven-new-story-panel">
+    <div className="tv-peer-tab-view" data-testid="tavern-new-story-panel">
       <div className="tv-detail-pane">
         {modalState.busy && !modalState.open ? '正在准备新篇章…' : '选择新篇的继承内容。'}
       </div>
@@ -84,7 +84,7 @@ export function TarvenNewStoryLauncherPanel({ controller }: NewStoryPanelProps) 
             继承来源
             <select
               className="tv-select"
-              data-testid="tarven-inherit-select"
+              data-testid="tavern-inherit-select"
               disabled={modalState.busy}
               value={sourceGameId}
               onChange={(e) => setSourceGameId(e.target.value)}

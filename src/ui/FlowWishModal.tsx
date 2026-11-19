@@ -1,17 +1,17 @@
 import { useState } from 'react';
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
 import { cleanNarrativeMarkdown } from './markdown.tsx';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface FlowWishModalProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
   source: 'toolbar' | 'dock';
 }
 
-export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishModalProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
-  const modalState = useTarvenStore(controller, (s) => s.flowWishModal);
+export function TavernFlowWishModal({ sessionId, controller, source }: FlowWishModalProps) {
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
+  const modalState = useTavernStore(controller, (s) => s.flowWishModal);
   const [wishText, setWishText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +63,7 @@ export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishM
           <Button
             variant="primary"
             size="sm"
-            data-testid="tarven-flow-wish-submit"
+            data-testid="tavern-flow-wish-submit"
             disabled={busy || !wishText.trim()}
             onClick={() => void handleSubmit()}
           >
@@ -82,7 +82,7 @@ export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishM
               borderRadius: 6,
               background: 'var(--dsw-alias-bg-surface-secondary, rgba(128, 128, 128, 0.08))',
             }}
-            data-testid="tarven-flow-current-wish"
+            data-testid="tavern-flow-current-wish"
           >
             <div>
               <strong>本章当前心愿：</strong>
@@ -97,7 +97,7 @@ export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishM
         )}
 
         {error && (
-          <div className="tv-dock-banner-error" role="alert" data-testid="tarven-flow-wish-error">
+          <div className="tv-dock-banner-error" role="alert" data-testid="tavern-flow-wish-error">
             <span>{error}</span>
           </div>
         )}
@@ -108,7 +108,7 @@ export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishM
           </label>
           <textarea
             className="tv-textarea"
-            data-testid="tarven-flow-wish-input"
+            data-testid="tavern-flow-wish-input"
             disabled={busy}
             placeholder="例如：希望能遇到一位懂修理古董八音盒的旅人，或让接下来的气氛慢慢转向温馨和解…"
             value={wishText}
@@ -122,11 +122,11 @@ export function TarvenFlowWishModal({ sessionId, controller, source }: FlowWishM
 
 export interface FlowToolbarButtonProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
-export function TarvenFlowToolbarButton({ sessionId, controller }: FlowToolbarButtonProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
+export function TavernFlowToolbarButton({ sessionId, controller }: FlowToolbarButtonProps) {
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
   const game = dashboard?.game;
   const chapter = dashboard?.chapter;
 
@@ -150,12 +150,12 @@ export function TarvenFlowToolbarButton({ sessionId, controller }: FlowToolbarBu
       <Button
         variant="toolbar"
         size="sm"
-        data-testid="tarven-flow-toolbar-btn"
+        data-testid="tavern-flow-toolbar-btn"
         onClick={() => controller.openFlowWishModal(sessionId, 'toolbar')}
       >
         {hasActiveWish ? '修改剧情心愿' : '许下心愿'}
       </Button>
-      <TarvenFlowWishModal sessionId={sessionId} controller={controller} source="toolbar" />
+      <TavernFlowWishModal sessionId={sessionId} controller={controller} source="toolbar" />
     </>
   );
 }

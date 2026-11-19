@@ -1,14 +1,14 @@
 import { useRef, useState } from 'react';
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
-import { type DeleteSaveTarget, type TarvenUiController, useTarvenStore } from './store.ts';
+import { type DeleteSaveTarget, type TavernUiController, useTavernStore } from './store.ts';
 
-export function TarvenDeleteSaveModal({ controller }: { controller: TarvenUiController }) {
-  const target = useTarvenStore(controller, snapshot => snapshot.deleteSaveTarget);
+export function TavernDeleteSaveModal({ controller }: { controller: TavernUiController }) {
+  const target = useTavernStore(controller, snapshot => snapshot.deleteSaveTarget);
   return target && <DeleteSaveConfirmation key={target.workspaceId} controller={controller} target={target} />;
 }
 
 function DeleteSaveConfirmation({ controller, target }: {
-  controller: TarvenUiController;
+  controller: TavernUiController;
   target: DeleteSaveTarget;
 }) {
   const pending = useRef(false);

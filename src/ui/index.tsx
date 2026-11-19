@@ -1,20 +1,20 @@
-import { TarvenChapterSetupView } from './ChapterSetupView.tsx';
-import { TarvenCodexTabView } from './CodexView.tsx';
+import { TavernChapterSetupView } from './ChapterSetupView.tsx';
+import { TavernCodexTabView } from './CodexView.tsx';
 import { ConsultationCard } from './ConsultationUi.tsx';
-import { TarvenDeleteSaveModal } from './DeleteSaveModal.tsx';
-import { TarvenQuietDockBar } from './DockBar.tsx';
-import { TarvenFlowToolbarButton } from './FlowWishModal.tsx';
-import { TarvenAssistantMessageActions } from './MessageActions.tsx';
+import { TavernDeleteSaveModal } from './DeleteSaveModal.tsx';
+import { TavernQuietDockBar } from './DockBar.tsx';
+import { TavernFlowToolbarButton } from './FlowWishModal.tsx';
+import { TavernAssistantMessageActions } from './MessageActions.tsx';
 import { ModelSettings } from './ModelSettings.tsx';
-import { TarvenNewStoryLauncherPanel, TarvenNewStorySidebarIcon } from './NewStoryPanel.tsx';
-import { TarvenPreferencesTabView } from './PreferencesView.tsx';
-import remote, { type TarvenRemoteClient } from './remote.ts';
-import { TarvenUiController } from './store.ts';
+import { TavernNewStoryLauncherPanel, TavernNewStorySidebarIcon } from './NewStoryPanel.tsx';
+import { TavernPreferencesTabView } from './PreferencesView.tsx';
+import remote, { type TavernRemoteClient } from './remote.ts';
+import { TavernUiController } from './store.ts';
 import { ensureStylesInjected } from './styles.ts';
-import { TarvenTimelineTabView } from './TimelineView.tsx';
-import { storyVisibilityDefinition, storyVisibilityView, TarvenStoryVisibility } from './story-visibility.tsx';
+import { TavernTimelineTabView } from './TimelineView.tsx';
+import { storyVisibilityDefinition, storyVisibilityView, TavernStoryVisibility } from './story-visibility.tsx';
 
-export const name = 'dsh-tarven-plugin';
+export const name = 'dsh-tavern-plugin';
 
 export const inject = [
   'remote',
@@ -47,14 +47,14 @@ function dismissDefaultOnboarding(): void {
   }
 }
 
-function mountTarvenUi(uiCtx: any): void {
+function mountTavernUi(uiCtx: any): void {
   const optionalConversation =
     uiCtx && typeof uiCtx === 'object' && Object.hasOwn(uiCtx, 'conversation')
       ? uiCtx.conversation
       : uiCtx.get?.('conversation');
 
-  const controller = new TarvenUiController({
-    remoteTarven: uiCtx.remote.tarven as TarvenRemoteClient,
+  const controller = new TavernUiController({
+    remoteTavern: uiCtx.remote.tavern as TavernRemoteClient,
     sessions: uiCtx.sessions,
     workspaces: uiCtx.workspaces,
     uiWorkspace: uiCtx.uiWorkspace,
@@ -86,9 +86,9 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'conversation.view',
-    { id: 'tarven-codex', order: 20, label: () => '设定集' },
+    { id: 'tavern-codex', order: 20, label: () => '设定集' },
     (props: any) => (
-      <TarvenCodexTabView
+      <TavernCodexTabView
         sessionId={String(props.sessionId ?? '')}
         controller={controller}
         viewRequest={props.viewRequest}
@@ -100,9 +100,9 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'conversation.view',
-    { id: 'tarven-timeline', order: 30, label: () => '故事脉络' },
+    { id: 'tavern-timeline', order: 30, label: () => '故事脉络' },
     (props: any) => (
-      <TarvenTimelineTabView
+      <TavernTimelineTabView
         sessionId={String(props.sessionId ?? '')}
         controller={controller}
         openView={props.openView}
@@ -113,9 +113,9 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'conversation.view',
-    { id: 'tarven-preferences', order: 40, label: () => '阅读偏好' },
+    { id: 'tavern-preferences', order: 40, label: () => '阅读偏好' },
     (props: any) => (
-      <TarvenPreferencesTabView
+      <TavernPreferencesTabView
         sessionId={String(props.sessionId ?? '')}
         controller={controller}
       />
@@ -126,36 +126,36 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'sidebar.panellist',
-    { id: 'tarven-new-story', order: -10, label: () => '开启新篇' },
-    TarvenNewStorySidebarIcon,
+    { id: 'tavern-new-story', order: -10, label: () => '开启新篇' },
+    TavernNewStorySidebarIcon,
   );
 
   registerInSlot(
     uiCtx,
     'main',
-    { key: 'tarven-new-story' },
-    () => <TarvenNewStoryLauncherPanel controller={controller} />,
+    { key: 'tavern-new-story' },
+    () => <TavernNewStoryLauncherPanel controller={controller} />,
   );
 
-  // 3. Episode (`单元剧`) full-page chapter setup (`main` key `'tarven-chapter-setup'`)
+  // 3. Episode (`单元剧`) full-page chapter setup (`main` key `'tavern-chapter-setup'`)
   registerInSlot(
     uiCtx,
     'main',
-    { key: 'tarven-chapter-setup' },
-    () => <TarvenChapterSetupView controller={controller} />,
+    { key: 'tavern-chapter-setup' },
+    () => <TavernChapterSetupView controller={controller} />,
   );
 
   registerInSlot(
     uiCtx,
     'shell.overlay',
-    { id: 'tarven-delete-save' },
-    () => <TarvenDeleteSaveModal controller={controller} />,
+    { id: 'tavern-delete-save' },
+    () => <TavernDeleteSaveModal controller={controller} />,
   );
 
   // 4. Workspace right-click actions
   if (uiCtx.contextMenus?.register) {
     const disposeMenu = uiCtx.contextMenus.register({
-      id: 'tarven.chapters',
+      id: 'tavern.chapters',
       target: 'workspace',
       order: 50,
       observe: () => [controller],
@@ -164,7 +164,7 @@ function mountTarvenUi(uiCtx: any): void {
         const gameId = snapshot.workspaceGames.get(workspaceId);
         if (!gameId) return [];
         const deleteSave = {
-          id: 'tarven.delete-save',
+          id: 'tavern.delete-save',
           label: '删除存档',
           icon: { key: 'workspace.delete' },
           danger: true,
@@ -172,7 +172,7 @@ function mountTarvenUi(uiCtx: any): void {
         };
         return snapshot.deletingWorkspaces.has(workspaceId) ? [deleteSave] : [
           {
-            id: 'tarven.new-mainline',
+            id: 'tavern.new-mainline',
             label: '开启新主线章节',
             failureLabel: '未能开启主线章节，请重试。',
             run: () => {
@@ -184,7 +184,7 @@ function mountTarvenUi(uiCtx: any): void {
             },
           },
           {
-            id: 'tarven.new-episode',
+            id: 'tavern.new-episode',
             label: '开启新单元剧',
             failureLabel: '未能开启单元剧，请重试。',
             run: () => {
@@ -202,25 +202,25 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'conversation.input.dock',
-    { id: 'tarven-dock', order: 15 },
+    { id: 'tavern-dock', order: 15 },
     (props: any) => (
-      <TarvenQuietDockBar sessionId={String(props.sessionId ?? '')} controller={controller} />
+      <TavernQuietDockBar sessionId={String(props.sessionId ?? '')} controller={controller} />
     ),
   );
 
   registerInSlot(
     uiCtx,
     'conversation.input.dock',
-    { id: 'tarven-story-visibility', order: 16 },
-    TarvenStoryVisibility,
+    { id: 'tavern-story-visibility', order: 16 },
+    TavernStoryVisibility,
   );
 
   registerInSlot(
     uiCtx,
     'conversation.input.left',
-    { id: 'tarven-flow-wish', order: 20 },
+    { id: 'tavern-flow-wish', order: 20 },
     (props: any) => (
-      <TarvenFlowToolbarButton sessionId={String(props.sessionId ?? '')} controller={controller} />
+      <TavernFlowToolbarButton sessionId={String(props.sessionId ?? '')} controller={controller} />
     ),
   );
 
@@ -228,9 +228,9 @@ function mountTarvenUi(uiCtx: any): void {
   registerInSlot(
     uiCtx,
     'conversation.chat.assistant-actions',
-    { id: 'tarven-assistant-actions', order: 35 },
+    { id: 'tavern-assistant-actions', order: 35 },
     (props: any) => (
-      <TarvenAssistantMessageActions
+      <TavernAssistantMessageActions
         sessionId={String(props.sessionId ?? '')}
         messageId={String(props.messageId ?? '')}
         inputActions={props.inputActions}
@@ -262,20 +262,20 @@ function mountModelSettings(settingsCtx: any): void {
     <ModelSettings
       view={props.view ?? 'page'}
       form={props.form}
-      fallbackForm={settingsCtx.configForms?.get?.('dsh-tarven-plugin')}
+      fallbackForm={settingsCtx.configForms?.get?.('dsh-tavern-plugin')}
       fetchModelCatalog={fetchCatalog}
     />
   );
   registerInSlot(
     settingsCtx,
     'plugins.bundle.config',
-    { key: 'dsh-tarven-plugin' },
+    { key: 'dsh-tavern-plugin' },
     renderSettings,
   );
   registerInSlot(
     settingsCtx,
     'plugins.row.config',
-    { key: 'dsh-tarven-plugin#dsh-tarven-plugin' },
+    { key: 'dsh-tavern-plugin#dsh-tavern-plugin' },
     renderSettings,
   );
 }
@@ -287,17 +287,17 @@ export async function apply(ctx: any): Promise<void> {
 
   await ctx.remote.$mount(remote);
 
-  // `remote.tarven` is provided as a separate Cordis service by `$mount(remote)`;
-  // reading `ctx.remote.tarven` directly on the outer `ctx` without `ctx.inject(['remote.tarven'], ...)`
-  // throws `Error: cannot get property "remote.tarven" without inject` in Cordis.
+  // `remote.tavern` is provided as a separate Cordis service by `$mount(remote)`;
+  // reading `ctx.remote.tavern` directly on the outer `ctx` without `ctx.inject(['remote.tavern'], ...)`
+  // throws `Error: cannot get property "remote.tavern" without inject` in Cordis.
   if (typeof ctx.inject === 'function') {
-    await ctx.inject(['remote.tarven'], (uiCtx: any) => {
-      mountTarvenUi(uiCtx);
+    await ctx.inject(['remote.tavern'], (uiCtx: any) => {
+      mountTavernUi(uiCtx);
     });
     ctx.inject(['configForms', 'remote.session'], (settingsCtx: any) => {
       mountModelSettings(settingsCtx);
     });
   } else {
-    mountTarvenUi(ctx);
+    mountTavernUi(ctx);
   }
 }

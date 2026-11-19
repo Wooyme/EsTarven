@@ -30,8 +30,8 @@ const child = spawn(
     env: {
       ...process.env,
       DSH_HOME: profile.homeDir,
-      TARVEN_WORKSPACE_DIR: profile.workspaceDir,
-      TARVEN_PERSONA_CAPS_DIR: profile.personaCapsDirectory,
+      TAVERN_WORKSPACE_DIR: profile.workspaceDir,
+      TAVERN_PERSONA_CAPS_DIR: profile.personaCapsDirectory,
     },
     stdio: 'inherit',
   },

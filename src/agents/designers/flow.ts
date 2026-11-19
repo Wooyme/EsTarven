@@ -104,7 +104,7 @@ function resolveFlowGoalSummary(input: FlowGenerationInput): string {
 }
 
 /**
- * Tier-2 Middle Flow Designer SubAgent (`tarven-flow`).
+ * Tier-2 Middle Flow Designer SubAgent (`tavern-flow`).
  *
  * Translates Tier-1 `ChapterDirection` (`chapterLead` + `directionBrief`) and/or a manual player `wish`
  * against the current dialogue along two axes — 剧情情绪比较 & 剧情逻辑比较 — into 1–4 progressive,
@@ -112,7 +112,7 @@ function resolveFlowGoalSummary(input: FlowGenerationInput): string {
  */
 export class FlowDesignerAgent extends DesignerAgent<FlowProposalRecord> {
   readonly role = 'flow' as const;
-  readonly presetId = 'tarven-flow';
+  readonly presetId = 'tavern-flow';
 
   override extraTools(_ctx: Context): ToolDefinition[] {
     return [createSceneContextTool(this.runtime)];

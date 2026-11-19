@@ -1,4 +1,4 @@
-import type { TarvenHostRuntime } from '../base.ts';
+import type { TavernHostRuntime } from '../base.ts';
 import { ObserverAgent } from './base.ts';
 
 /**
@@ -7,11 +7,11 @@ import { ObserverAgent } from './base.ts';
  */
 export class PlotObserverAgent extends ObserverAgent {
   readonly role = 'plotObserver' as const;
-  readonly presetId = 'tarven-plot-observer' as const;
+  readonly presetId = 'tavern-plot-observer' as const;
   readonly domain = 'plot' as const;
   readonly domainTitle = '情节与节奏';
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TavernHostRuntime) {
     super(runtime);
   }
 

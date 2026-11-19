@@ -1,16 +1,16 @@
 # OpenRouter 中文“去 AI 味”与 Agent 工具调用模型选型及 DSH 接入调研报告
 
 > **文档定位与选型边界声明**：
-> 本文档面向 `dsh-tarven-plugin` 互动叙事系统的模型选型与架构路由决策，系统评估 **2025–2026 年 OpenRouter 生态下主流中文及多语种大模型**在两大刚需维度上的真实表现：
+> 本文档面向 `dsh-tavern-plugin` 互动叙事系统的模型选型与架构路由决策，系统评估 **2025–2026 年 OpenRouter 生态下主流中文及多语种大模型**在两大刚需维度上的真实表现：
 > 1. **中文互动语感与“去 AI 味 / 活人感”**：基于 SillyTavern（酒馆）、TRPG（CoC / D&D 跑团）、网文共创与年轻向互动社区的一手实测反馈，拆解各模型家族的语感长板、代际差异与典型“中文 AI 味病理”。
-> 2. **Agent 工具调用与极简 Tone 指令遵循**：结合本插件十类 `ModelRole`（`coCreation`、`story`、`archive`、`character`、`scene` 及五类 `*Observer`）的文件读写、结构化 Schema 提交、沙箱边界与 **20～45 字一句话 Tone 预设（`src/tones.ts`）**，给出精确到 OpenRouter 模型 Slug ID 的分角色梯队推荐与 `EsTarven` Profile 接入配置指南。
+> 2. **Agent 工具调用与极简 Tone 指令遵循**：结合本插件十类 `ModelRole`（`coCreation`、`story`、`archive`、`character`、`scene` 及五类 `*Observer`）的文件读写、结构化 Schema 提交、沙箱边界与 **20～45 字一句话 Tone 预设（`src/tones.ts`）**，给出精确到 OpenRouter 模型 Slug ID 的分角色梯队推荐与 `EsTavern` Profile 接入配置指南。
 > - **范围约束**：按项目明确选型要求，**本报告全篇调研、梯队推荐与路由配置均排除 Anthropic 系列模型**，聚焦深挖 DeepSeek、MiniMax、Moonshot Kimi、Google Gemini、Z.ai GLM、Alibaba Qwen、xAI Grok 等非 Anthropic 阵营及社区垂类微调模型的实战表现。
 
 ---
 
 ## 一、项目 Agent 架构对模型的四重硬约束
 
-与传统酒馆（SillyTavern）纯文本续写不同，`dsh-tarven-plugin` 建立在 DeepSeek Harness（DSH）原生的多 Agent 循环与工具调用机制之上，且严守“纯 Prompt 驱动 + 零预设模板 + 显式主体归属（Root / Owner）”原则。候选模型不能只看“单段文笔好不好”，必须同时跨过以下**四道工程门槛**：
+与传统酒馆（SillyTavern）纯文本续写不同，`dsh-tavern-plugin` 建立在 DeepSeek Harness（DSH）原生的多 Agent 循环与工具调用机制之上，且严守“纯 Prompt 驱动 + 零预设模板 + 显式主体归属（Root / Owner）”原则。候选模型不能只看“单段文笔好不好”，必须同时跨过以下**四道工程门槛**：
 
 | 工程门槛 | 具体场景与源码级约束 | 模型常见翻车形态 |
 | :--- | :--- | :--- |
@@ -19,7 +19,7 @@
 | **③ 一句话极简 Tone 的高信噪比服从** | 本项目拒绝冗长角色卡注入，采用 **20～45 字纯语用特征描述**（如*“语气干脆利落、自带冷面幽默与精准吐槽……”*），且严禁虚构不存在的“酒保/执事”实体或篡改场内物品归属。 | 指令理解弱的模型要么对 30 字短指令“无感”（继续端着标准客服微笑），要么用力过猛产生**身份道具幻觉**（在现代校园局里凭空擦酒杯）。 |
 | **④ 后台子任务的强 Schema 与格式守门** | `ArchiveAgent` 需分页读原文并逐条调用 `record_archive_event`（受 10～30 字、不超原文 1/5 且零环境描写的硬校验约束）；`DesignerAgent` 需写出通过 `parseProposal` 校验的 `PROPOSAL.md`；五类 `ObserverAgent` 需用原生文件工具改写三份偏好文档并调用 `structured_output` 提交严格嵌套 JSON。 | JSON 参数反转义错误、行号越界、漏填必填枚举字段，频繁触发 `validateTurnStop` 重试甚至直抛 `MALFORMED_RESPONSE`。 |
 
-> **核心选型定律**：在 `dsh-tarven-plugin` 中，**纯社区角色扮演微调模型（Community RP Fine-tunes）无法直接担任主会话 Agent**——它们在针对英文小说与 `*动作*` 格式做重度微调时，普遍损伤了 Function Calling 的 JSON Schema 稳定性与多步工具自纠错能力。主力角色必须从**原生具备一线 Agent 工具能力、同时中文母语语感或长线叙事控制极佳的基座模型**中遴选。
+> **核心选型定律**：在 `dsh-tavern-plugin` 中，**纯社区角色扮演微调模型（Community RP Fine-tunes）无法直接担任主会话 Agent**——它们在针对英文小说与 `*动作*` 格式做重度微调时，普遍损伤了 Function Calling 的 JSON Schema 稳定性与多步工具自纠错能力。主力角色必须从**原生具备一线 Agent 工具能力、同时中文母语语感或长线叙事控制极佳的基座模型**中遴选。
 
 ---
 
@@ -256,18 +256,18 @@ OpenRouter 托管了多款欧美与开源社区高热度角色扮演微调卡，
 
 ---
 
-## 五、DSH（`EsTarven` Profile）接入 OpenRouter 与分角色路由指南
+## 五、DSH（`EsTavern` Profile）接入 OpenRouter 与分角色路由指南
 
 ### 5.1 DSH 底层适配器与 Profile 拓扑说明
 
-结合 `../deepseek-harness/packages/llm/llm-pi-ai` 与本插件 `src/agents/profile.ts`、`src/ui/ModelSettings.tsx` 的源码实现，本地开发环境（`EsTarven`）的模型路由链路如下：
+结合 `../deepseek-harness/packages/llm/llm-pi-ai` 与本插件 `src/agents/profile.ts`、`src/ui/ModelSettings.tsx` 的源码实现，本地开发环境（`EsTavern`）的模型路由链路如下：
 
-1. **Profile 目录结构**：运行 `pnpm dev`（`scripts/start-dsh.ts`）时，系统自动在 `$DSH_HOME/profiles/EsTarven/` 下初始化 Profile，加载 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 与 `dsh-tarven-plugin`。
+1. **Profile 目录结构**：运行 `pnpm dev`（`scripts/start-dsh.ts`）时，系统自动在 `$DSH_HOME/profiles/EsTavern/` 下初始化 Profile，加载 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 与 `dsh-tavern-plugin`。
 2. **原生内置 `llm-pi-ai` 与 `openrouter` 目录**：`@deepseek-ai/dsh-base` 默认已挂载 `@deepseek-ai/dsh-llm-pi-ai`（插件实例 ID 为 `llm-pi-ai`）。其内置目录原生包含 `openrouter` 路由定义：
    - 默认端点：`https://openrouter.ai/api/v1`
    - 默认认证环境变量引用：`OPENROUTER_API_KEY`（同时支持 OpenRouter OAuth 登录）
    - 自动目录挂载：激活后无需手工逐条录入模型，内置目录中近 400 个模型自动就绪，且可与 DSH 原生 `deepseek-official` 直连提供方同时工作、互不冲突。
-3. **持久化配置文件位置**：WebUI 修改的提供方与 Tarven 角色路由配置均保存在 **`$DSH_HOME/profiles/EsTarven/cordis.patch.yml`**（默认通常为 `~/.dsh/profiles/EsTarven/cordis.patch.yml`）。`src/agents/profile.ts` 已专门将 `dsh-tarven-plugin` 移出 `--patch` 命令行覆盖层，确保 WebUI 保存畅通无阻。
+3. **持久化配置文件位置**：WebUI 修改的提供方与 Tavern 角色路由配置均保存在 **`$DSH_HOME/profiles/EsTavern/cordis.patch.yml`**（默认通常为 `~/.dsh/profiles/EsTavern/cordis.patch.yml`）。`src/agents/profile.ts` 已专门将 `dsh-tavern-plugin` 移出 `--patch` 命令行覆盖层，确保 WebUI 保存畅通无阻。
 
 ---
 
@@ -291,15 +291,15 @@ DSH 凭据平面强制将“配置引用”与“密钥明文”隔离，`cordis
 #### 路径 A：通过 DSH WebUI 可视化界面配置（零手写 YAML，推荐）
 
 1. **激活 OpenRouter 提供方**：打开 DSH WebUI 左下角 **「设置 -> 模型」**，在可配置提供方列表中找到 **`OpenRouter`** 并启用（`apiKeyEnv` 填 `OPENROUTER_API_KEY` 或留空走原生环境发现），点击保存。
-2. **按角色绑定模型与语气**：切换到设置面板中的 **Tarven 插件设置页**（对应 `src/ui/ModelSettings.tsx`）：
+2. **按角色绑定模型与语气**：切换到设置面板中的 **Tavern 插件设置页**（对应 `src/ui/ModelSettings.tsx`）：
    - 在 10 个 Agent 角色下拉框中，分别选择 `OpenRouter / <目标模型>`（未单独指定的角色保持「沿用默认」即可继承会话默认模型）。
    - 在下方语气设置中，可分别为「开篇共创 Agent (`coCreation`)」与「故事正文 Agent (`story`)」选用 24 种极简预设（如 `chill-city-buddy`、`teahouse-storyteller`）或输入自定义一句话语气，点击「保存设置」立即在下一轮请求生效，无需重启。
 
-#### 路径 B：直接声明 `$DSH_HOME/profiles/EsTarven/cordis.patch.yml`（以上文“套餐二：黄金均衡本土双星套装”为例）
+#### 路径 B：直接声明 `$DSH_HOME/profiles/EsTavern/cordis.patch.yml`（以上文“套餐二：黄金均衡本土双星套装”为例）
 
-若希望一键批量声明完整 10 角色路由，可直接编辑 `$DSH_HOME/profiles/EsTarven/cordis.patch.yml`。
+若希望一键批量声明完整 10 角色路由，可直接编辑 `$DSH_HOME/profiles/EsTavern/cordis.patch.yml`。
 
-> **重要避坑（浅层替换机制说明）**：DSH 启动引导层（`app-boot` 的 `applyPatches`）在合并 `cordis.patch.yml` 时对插件顶层 `config` 执行**浅层整块替换（`target.config = value`）**而非深度合并。WebUI 的 `SettingsForm`（路径 A）在按路径修改 `models` / `tones` 时会自动保留当前生效的其余字段；但若**手动编辑 YAML** 声明 `- id: dsh-tarven-plugin`，**必须同时保留 `workspaceDirectory` 与 `personaCapsDirectory` 两个必填项**（直接复用本仓库 `cordis.patch.yml` 第 87–88 行的默认 `!!js` 表达式即可），否则覆盖丢失后会触发 Schemastery 必填项校验报错导致启动失败。
+> **重要避坑（浅层替换机制说明）**：DSH 启动引导层（`app-boot` 的 `applyPatches`）在合并 `cordis.patch.yml` 时对插件顶层 `config` 执行**浅层整块替换（`target.config = value`）**而非深度合并。WebUI 的 `SettingsForm`（路径 A）在按路径修改 `models` / `tones` 时会自动保留当前生效的其余字段；但若**手动编辑 YAML** 声明 `- id: dsh-tavern-plugin`，**必须同时保留 `workspaceDirectory` 与 `personaCapsDirectory` 两个必填项**（直接复用本仓库 `cordis.patch.yml` 第 87–88 行的默认 `!!js` 表达式即可），否则覆盖丢失后会触发 Schemastery 必填项校验报错导致启动失败。
 
 ```yaml
 - id: llm-pi-ai
@@ -312,10 +312,10 @@ DSH 凭据平面强制将“配置引用”与“密钥明文”隔离，`cordis
           mode: normal
           maxRetries: 3
 
-- id: dsh-tarven-plugin
+- id: dsh-tavern-plugin
   config:
-    workspaceDirectory: !!js "process.env.TARVEN_WORKSPACE_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/workspace` : process.cwd())"
-    personaCapsDirectory: !!js "process.env.TARVEN_PERSONA_CAPS_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/node_modules/dsh-tarven-plugin/../AniGamePersonaCaps` : '../AniGamePersonaCaps')"
+    workspaceDirectory: !!js "process.env.TAVERN_WORKSPACE_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/workspace` : process.cwd())"
+    personaCapsDirectory: !!js "process.env.TAVERN_PERSONA_CAPS_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/node_modules/dsh-tavern-plugin/../AniGamePersonaCaps` : '../AniGamePersonaCaps')"
     models:
       coCreation:
         provider: openrouter

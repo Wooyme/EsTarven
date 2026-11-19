@@ -17,10 +17,10 @@ import {
   type SummaryDraftView,
 } from '../../ui/remote.ts';
 import {
-  TarvenAgent,
+  TavernAgent,
   resolveModelRoute,
   type AgentRunTarget,
-  type TarvenHostRuntime,
+  type TavernHostRuntime,
 } from '../base.ts';
 import {
   MIN_EVENT_LOG_CHARS,
@@ -123,15 +123,15 @@ function nextAutoEventId(existingEvents: readonly EventLogRecord[]): string {
   return `evt-${candidateNum}`;
 }
 
-export class ArchiveAgent extends TarvenAgent {
+export class ArchiveAgent extends TavernAgent {
   readonly role = 'archive' as const;
-  readonly presetId = 'tarven-archive' as const;
+  readonly presetId = 'tavern-archive' as const;
   readonly useBuiltinWorkspaceTools = false;
   readonly sandboxMode = 'read-only' as const;
 
   private readonly draftLocks = new Map<string, Promise<void>>();
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TavernHostRuntime) {
     super(runtime);
   }
 
@@ -177,10 +177,10 @@ export class ArchiveAgent extends TarvenAgent {
   }
 
   private resolveActiveArchiveSession(exec: any): {
-    host: TarvenHostRuntime;
+    host: TavernHostRuntime;
     gameId: string;
     chapter: ChapterRecord;
-    source: ReturnType<TarvenHostRuntime['workspace']['readChapterSource']>;
+    source: ReturnType<TavernHostRuntime['workspace']['readChapterSource']>;
   } {
     const host = this.runtime();
     const sessionId: string | undefined = exec?.agent?.session?.id ?? exec?.agent?.id;
@@ -200,7 +200,7 @@ export class ArchiveAgent extends TarvenAgent {
   }
 
   private loadOrInitDraft(
-    host: TarvenHostRuntime,
+    host: TavernHostRuntime,
     gameId: string,
     chapterId: string,
     sourceId: string,
@@ -267,7 +267,7 @@ export class ArchiveAgent extends TarvenAgent {
   }
 
   private buildEffectiveSubjectCatalog(
-    host: TarvenHostRuntime,
+    host: TavernHostRuntime,
     gameId: string,
     draft: ArchiveDraftState,
   ): {

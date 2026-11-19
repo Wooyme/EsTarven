@@ -46,14 +46,14 @@ export function assertConciseSceneProposal(proposal: SceneProposal): void {
 }
 
 /**
- * Scene Designer SubAgent (`tarven-scene`).
+ * Scene Designer SubAgent (`tavern-scene`).
  * Produces concise, style-free, structured spatial specifications (`PROPOSAL.md`: vocabulary first,
  * short phrases second, strictly no long prose sentences or literary rendering) and explicit Subject
  * ownership (`ownerId` XOR `newSubject`) in its staging `cwd`, without accessing `writing` preferences.
  */
 export class SceneDesignerAgent extends DesignerAgent<SceneProposal> {
   readonly role = 'scene' as const;
-  readonly presetId = 'tarven-scene';
+  readonly presetId = 'tavern-scene';
 
   override extraTools(_ctx: Context): ToolDefinition[] {
     return [createSceneContextTool(this.runtime)];

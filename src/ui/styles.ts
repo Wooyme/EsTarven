@@ -1,6 +1,6 @@
-export const STYLE_ID = 'dsh-tarven-native-styles';
+export const STYLE_ID = 'dsh-tavern-native-styles';
 
-export const TARVEN_STYLES_CSS = `
+export const TAVERN_STYLES_CSS = `
 /* Only finalized story replies containing our Slot contribution are customized. */
 [data-clock="end"]:has(> .tv-message-actions) {
   height: auto;
@@ -57,7 +57,7 @@ export const TARVEN_STYLES_CSS = `
   }
 }
 
-/* Hide chat composer when a Tarven full-workspace peer tab view is active */
+/* Hide chat composer when a Tavern full-workspace peer tab view is active */
 :has(.tv-peer-tab-view) [data-composer-seat],
 .tv-peer-tab-view ~ [data-composer-seat] {
   display: none !important;
@@ -223,7 +223,7 @@ export const TARVEN_STYLES_CSS = `
   resize: vertical;
 }
 
-.tarven-dock-container {
+.tavern-dock-container {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -233,7 +233,7 @@ export const TARVEN_STYLES_CSS = `
   padding: 0 var(--dsh-composer-side-clearance, 16px);
 }
 
-.tarven-dock,
+.tavern-dock,
 .tv-dock-bar {
   box-sizing: border-box;
   display: flex;
@@ -268,7 +268,7 @@ export const TARVEN_STYLES_CSS = `
   font-size: 12px;
 }
 
-.tarven-dock-container > .tv-dock-banner-error {
+.tavern-dock-container > .tv-dock-banner-error {
   width: 100%;
   max-width: var(--dsh-composer-card-max-width, 952px);
   margin: 0 auto;
@@ -411,7 +411,7 @@ export function ensureStylesInjected(doc: Document | undefined = typeof document
   if (existing) return () => {};
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = TARVEN_STYLES_CSS;
+  style.textContent = TAVERN_STYLES_CSS;
   doc.head.appendChild(style);
   return () => {
     style.remove();

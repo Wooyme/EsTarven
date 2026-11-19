@@ -17,19 +17,19 @@ export interface DshProfilePaths {
 }
 
 /**
- * Resolve DSH profile paths for Tarven (defaults to `EsTarven` under `$DSH_HOME/profiles/`).
+ * Resolve DSH profile paths for Tavern (defaults to `EsTavern` under `$DSH_HOME/profiles/`).
  */
 export function resolveDshProfile(projectRoot: string, env: NodeJS.ProcessEnv = process.env): DshProfilePaths {
   const rootDir = path.resolve(projectRoot);
-  const rawProfileName = env.TARVEN_PROFILE || 'EsTarven';
+  const rawProfileName = env.TAVERN_PROFILE || 'EsTavern';
   const profileName = assertSafeIdentifier(rawProfileName, {
-    label: 'TARVEN_PROFILE',
+    label: 'TAVERN_PROFILE',
     mode: 'path_segment',
-    message: 'TARVEN_PROFILE must be a profile name, not a path',
+    message: 'TAVERN_PROFILE must be a profile name, not a path',
   });
   const homeDir = resolveDshHome(undefined, env);
   const profileDir = path.join(homeDir, 'profiles', profileName);
-  const rawCaps = (env.TARVEN_PERSONA_CAPS_DIR?.trim() || '../AniGamePersonaCaps').replace(
+  const rawCaps = (env.TAVERN_PERSONA_CAPS_DIR?.trim() || '../AniGamePersonaCaps').replace(
     /^~(?=\/|$)/,
     os.homedir(),
   );
@@ -42,7 +42,7 @@ export function resolveDshProfile(projectRoot: string, env: NodeJS.ProcessEnv = 
     workspaceDir: path.join(profileDir, 'workspace'),
     sessionsDir: path.join(profileDir, 'sessions'),
     storagesDir: path.join(profileDir, 'storages'),
-    runtimePatchPath: path.join(profileDir, 'tarven-runtime.patch.yml'),
+    runtimePatchPath: path.join(profileDir, 'tavern-runtime.patch.yml'),
   };
 }
 
@@ -54,7 +54,7 @@ function writeJsonIfChanged(filename: string, value: unknown): void {
 }
 
 /**
- * Materialize the `EsTarven` profile directory, linking `dsh-tarven-plugin` directly to repo root.
+ * Materialize the `EsTavern` profile directory, linking `dsh-tavern-plugin` directly to repo root.
  */
 export function setupDshProfile(paths: DshProfilePaths): void {
   const { rootDir, profileName, profileDir, workspaceDir, sessionsDir, storagesDir } = paths;
@@ -74,13 +74,13 @@ export function setupDshProfile(paths: DshProfilePaths): void {
         packageManager: 'pnpm@12.16.1',
         dsh: {
           profile: {
-            bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-tarven-plugin'],
+            bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-tavern-plugin'],
           },
         },
       };
   manifest.dependencies = {
     ...((manifest.dependencies as Record<string, string> | undefined) ?? {}),
-    'dsh-tarven-plugin': `link:${pluginRelativePath}`,
+    'dsh-tavern-plugin': `link:${pluginRelativePath}`,
   };
   writeJsonIfChanged(manifestPath, manifest);
 
@@ -91,7 +91,7 @@ export function setupDshProfile(paths: DshProfilePaths): void {
 
   const modulesDir = path.join(profileDir, 'node_modules');
   fs.mkdirSync(modulesDir, { recursive: true });
-  const pluginLink = path.join(modulesDir, 'dsh-tarven-plugin');
+  const pluginLink = path.join(modulesDir, 'dsh-tavern-plugin');
   const relativeTarget = path.relative(modulesDir, rootDir);
   const existing = fs.lstatSync(pluginLink, { throwIfNoEntry: false });
   if (existing?.isSymbolicLink()) {
@@ -105,12 +105,12 @@ export function setupDshProfile(paths: DshProfilePaths): void {
     fs.symlinkSync(relativeTarget, pluginLink, 'dir');
   }
 
-  // Keep `dsh-tarven-plugin` out of the `--patch` CLI overlay: DSH's `ConfigEditor.edit`
+  // Keep `dsh-tavern-plugin` out of the `--patch` CLI overlay: DSH's `ConfigEditor.edit`
   // (`@deepseek-ai/dsh-config-editor`) applies `--patch` overlays AFTER `cordis.patch.yml`
   // via shallow entry `config` replacement (`target.config = value`), which would shadow and
-  // reject every WebUI `SettingsForm` (`models`) save on `dsh-tarven-plugin`.
-  // `workspaceDirectory` and `personaCapsDirectory` come from `dsh-tarven-plugin`'s bundle
-  // `cordis.patch.yml` (`!!js` expressions backed by `TARVEN_*` env / `profileContext`).
+  // reject every WebUI `SettingsForm` (`models`) save on `dsh-tavern-plugin`.
+  // `workspaceDirectory` and `personaCapsDirectory` come from `dsh-tavern-plugin`'s bundle
+  // `cordis.patch.yml` (`!!js` expressions backed by `TAVERN_*` env / `profileContext`).
   writeJsonIfChanged(paths.runtimePatchPath, [
     { id: 'storage-json', config: { root: storagesDir } },
     { id: 'session-persistence-jsonl', config: { root: sessionsDir } },

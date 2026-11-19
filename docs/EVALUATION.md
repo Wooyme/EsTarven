@@ -2,7 +2,7 @@
 
 最新 Story 会话的初始 `request/header` 未包含工具，第二轮才补入 9 个正文工具。原因是插件在 `agent/pre-step` 中解除初始空工具限制，而 DSH 在此之前已经完成工具解析与提示词组装。
 
-改为创建 Agent 时设置稳定的 Tarven 工具范围，并通过工具注册的 `when` 条件，在原生工具解析阶段读取会话绑定、区分共创与正文；未绑定会话和子 Agent 不启用这些全局工具。新增测试使用真实 DSH Agent Loop 和离线模型适配器，旧代码可复现首轮空工具列表，修复后验证首轮工具齐全、第二轮无工具补入、创建后绑定有效及归档后的共创会话仍保持隔离。`pnpm test` 共 **148 项通过、0 项失败**；类型检查、构建和差异格式检查通过。
+改为创建 Agent 时设置稳定的 Tavern 工具范围，并通过工具注册的 `when` 条件，在原生工具解析阶段读取会话绑定、区分共创与正文；未绑定会话和子 Agent 不启用这些全局工具。新增测试使用真实 DSH Agent Loop 和离线模型适配器，旧代码可复现首轮空工具列表，修复后验证首轮工具齐全、第二轮无工具补入、创建后绑定有效及归档后的共创会话仍保持隔离。`pnpm test` 共 **148 项通过、0 项失败**；类型检查、构建和差异格式检查通过。
 
 # 移除世界构思工具验证（2026-11-16）
 
@@ -22,7 +22,7 @@
 | `pnpm lint` | 通过 |
 | `pnpm build` | 通过 |
 | `git diff --check` | 通过 |
-| EsTarven 重启检查 | 认证页面 HTTP 200；游戏、构思审核和游戏工作区记录已清空 |
+| EsTavern 重启检查 | 认证页面 HTTP 200；游戏、构思审核和游戏工作区记录已清空 |
 
 回归测试覆盖简单主体与人物档案衔接、多个 owner 共享事件、身份归并、固定行号原文快照、内容完整性、草稿隔离、版本冲突、场景与主体原子发布，以及原生工具 schema 和设定集事迹渲染。没有加入主体增长控制。
 
@@ -50,13 +50,13 @@
 
 > 本页记录历史评估；全局 players、AGENT.md 与宿主记忆压缩已经移除。当前行为由按游戏持久化与原生文件编辑测试覆盖，旧指标不代表本次实现。
 
-# Tarven DSH Plugin v3 — 长程记忆与偏好学习评估报告 (Stage F Evaluation)
+# Tavern DSH Plugin v3 — 长程记忆与偏好学习评估报告 (Stage F Evaluation)
 
 > 历史评估记录：以下数字保留原评估结果，不代表当前版本重新测量的数据。
 
 > 当前 Story Agent 的系统规则以代码中的 `STORY_AGENT_SYSTEM_PROMPT` 为准，不再创建或读取 `story-agent/AGENT.md`；下表中的文件注入方式属于历史实现。
 
-本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tarven.test.ts`) 的真实运行数据生成，评估 Tarven DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨局开局共创下的表现。
+本报告基于 `pnpm run evaluate` 与 `pnpm test` (`tests/tavern.test.ts`) 的真实运行数据生成，评估 Tavern DSH Plugin（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）在长程多回合、跨局开局共创下的表现。
 
 ---
 

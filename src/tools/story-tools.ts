@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
-import type { TarvenHostRuntime } from '../agents/base.ts';
+import type { TavernHostRuntime } from '../agents/base.ts';
 import type { CharacterDesignArgs, CharacterDesignerAgent } from '../agents/designers/character.ts';
 import { reviewProposal, type DesignTarget } from '../agents/designers/review.ts';
 import type { SceneDesignArgs, SceneDesignerAgent } from '../agents/designers/scene.ts';
@@ -21,7 +21,7 @@ function numParam(description: string) {
   };
 }
 
-function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: ToolRunContext) {
+function resolvePlayingChapterContext(host: TavernHostRuntime, exec: ToolRunContext) {
   const agent = exec.agent;
   if (!agent) {
     throw new Error('该工具仅适用于进行中的故事章节会话');
@@ -82,7 +82,7 @@ function nonEmpty(value: string | undefined): string | undefined {
  * Intentionally contains ZERO shell/file-mutation capabilities and ZERO Root/Owner or
  * macro-narrative ontology in descriptions or returned payloads.
  */
-export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefinition[] {
+export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefinition[] {
   const renderText = {
     schema: { type: 'string' as const },
     render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }],

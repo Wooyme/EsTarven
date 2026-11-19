@@ -5,7 +5,7 @@ import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { OBSERVER_DOMAINS, type ObserverDomain } from '../../ui/remote.ts';
 import {
-  TarvenAgent,
+  TavernAgent,
   resolveModelRoute,
   type AgentRunTarget,
 } from '../base.ts';
@@ -61,7 +61,7 @@ export function extractTextContent(content: unknown): string {
  */
 export function effectiveDialogueEvents(events: readonly any[]): any[] {
   const removals = events
-    .filter((e) => chapterEventSource(e)?.kind === 'tarven-rewind')
+    .filter((e) => chapterEventSource(e)?.kind === 'tavern-rewind')
     .map((e) => ({ from: Number(chapterEventSource(e)!.fromSeq), to: Number(e.seq) }));
 
   return events.filter(
@@ -110,7 +110,7 @@ export function effectiveAssistantMessageIds(events: readonly any[]): Set<string
 const installedContexts = new WeakSet<object>();
 const installedPreStepAgents = new WeakSet<object>();
 
-export class StoryAgent extends TarvenAgent {
+export class StoryAgent extends TavernAgent {
   readonly role = 'story' as const;
   readonly presetId = undefined;
   readonly useBuiltinWorkspaceTools = false;
@@ -272,7 +272,7 @@ export class StoryAgent extends TarvenAgent {
     }
     const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
     if (!chapter.opening) return undefined;
-    if (events.some((e) => chapterEventSource(e)?.kind === 'tarven-chapter-opening')) {
+    if (events.some((e) => chapterEventSource(e)?.kind === 'tavern-chapter-opening')) {
       host.workspace.updateChapter(binding.gameId, chapter.id, (c) => {
         delete c.opening;
       });
@@ -280,7 +280,7 @@ export class StoryAgent extends TarvenAgent {
     }
     return createUserMessage({
       content: [{ type: 'text', text: `本章开篇情境：${chapter.opening}` }],
-      source: { kind: 'tarven-chapter-opening', opening: chapter.opening } as any,
+      source: { kind: 'tavern-chapter-opening', opening: chapter.opening } as any,
     });
   }
 
@@ -294,7 +294,7 @@ export class StoryAgent extends TarvenAgent {
 
     ctx.on('session/event', (session: any, event: any) => {
       const host = this.runtime();
-      if (chapterEventSource(event)?.kind === 'tarven-chapter-opening') {
+      if (chapterEventSource(event)?.kind === 'tavern-chapter-opening') {
         const binding = host.tryResolveSession(session.id);
         if (binding?.chapterId) {
           host.workspace.updateChapter(binding.gameId, binding.chapterId, (c) => {
@@ -637,7 +637,7 @@ export class StoryAgent extends TarvenAgent {
             : '上一轮操作已撤回。',
         },
       ],
-      source: { kind: 'tarven-rewind', fromSeq: plan.userSeq } as any,
+      source: { kind: 'tavern-rewind', fromSeq: plan.userSeq } as any,
     });
     session.append('user/message', rewindMessage, {
       surfaceOp: { op: 'replace', startSeq: plan.suffix[0], endSeq: plan.suffix.at(-1)! },
@@ -719,7 +719,7 @@ export class StoryAgent extends TarvenAgent {
       const existingEvents: any[] = agent.session.snapshotEvents?.() ?? [];
       let feedback = existingEvents
         .map((e) => chapterEventSource(e))
-        .find((s) => s?.kind === `tarven-feedback-${dedupKey}`)?.feedback;
+        .find((s) => s?.kind === `tavern-feedback-${dedupKey}`)?.feedback;
 
       if (!feedback) {
         feedback = host.workspace.recordFeedback({
@@ -736,7 +736,7 @@ export class StoryAgent extends TarvenAgent {
           'user/message',
           createUserMessage({
             content: [{ type: 'text', text: '已记录本轮重新生成反馈。' }],
-            source: { kind: `tarven-feedback-${dedupKey}`, feedback } as any,
+            source: { kind: `tavern-feedback-${dedupKey}`, feedback } as any,
           }),
           { surfaceOp: 'append' },
         );
@@ -759,7 +759,7 @@ export class StoryAgent extends TarvenAgent {
             text: `本次重新生成要求：${reason || '请结合最新偏好调整本轮回应'}\n对应领域当前偏好摘要：\n${summaryMd}`,
           },
         ],
-        source: { kind: 'tarven-regenerate' } as any,
+        source: { kind: 'tavern-regenerate' } as any,
       });
       agent.session.append('user/message', correction, { surfaceOp: 'append' });
 

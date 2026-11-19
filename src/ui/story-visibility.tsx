@@ -7,7 +7,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client';
 
-export const TARVEN_SHELL_TARGET = 'tarven-shell-active';
+export const TAVERN_SHELL_TARGET = 'tavern-shell-active';
 
 /** Half-open event range hidden only in the native Chat transcript. */
 export interface StoryHiddenRange {
@@ -23,42 +23,42 @@ const EMPTY_RANGES: readonly StoryHiddenRange[] = [];
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface ConversationViewSnapshotMap {
-    'tarven-shell-active': readonly StoryHiddenRange[];
+    'tavern-shell-active': readonly StoryHiddenRange[];
   }
 }
 
 function hiddenRange(event: Parameters<ConversationNodeDefinition['match']>[0]): StoryHiddenRange | undefined {
   if (event.type !== 'user/message') return;
   const source = event.data.source as { kind: string; fromSeq?: unknown };
-  if (source.kind === 'tarven-rewind' && event.surfaceOp !== 'append'
+  if (source.kind === 'tavern-rewind' && event.surfaceOp !== 'append'
     && typeof source.fromSeq === 'number' && Number.isSafeInteger(source.fromSeq)
     && source.fromSeq >= 0 && source.fromSeq < event.seq) {
     return { from: source.fromSeq, to: event.seq + 1 };
   }
-  if (source.kind === 'tarven-regenerate' || source.kind.startsWith('tarven-feedback-')) {
+  if (source.kind === 'tavern-regenerate' || source.kind.startsWith('tavern-feedback-')) {
     return { from: event.seq, to: event.seq + 1 };
   }
 }
 
-/** Replay existing Tarven receipts; ordinary compaction must never hide story history. */
+/** Replay existing Tavern receipts; ordinary compaction must never hide story history. */
 export const storyVisibilityDefinition: ConversationNodeDefinition<StoryHiddenRange> = {
-  kind: 'tarven-story-visibility',
-  target: TARVEN_SHELL_TARGET,
+  kind: 'tavern-story-visibility',
+  target: TAVERN_SHELL_TARGET,
   match: event => hiddenRange(event) ? { id: String(event.seq), role: 'start' } : null,
   start: (_context, match) => hiddenRange(match.event)!,
   update: context => context.state,
   buildViewNode: context => context.state === undefined ? null : {
     key: context.key,
     id: context.id,
-    kind: 'tarven-story-visibility',
-    target: TARVEN_SHELL_TARGET,
+    kind: 'tavern-story-visibility',
+    target: TAVERN_SHELL_TARGET,
     data: context.state,
   } satisfies VisibilityNode,
 };
 
 /** Keeps peer tabs active and publishes rewind ranges through the native Conversation hook. */
 export const storyVisibilityView: ConversationViewDefinition<VisibilityNode, readonly StoryHiddenRange[]> = {
-  target: TARVEN_SHELL_TARGET,
+  target: TAVERN_SHELL_TARGET,
   isActive: () => true,
   create: () => {
     const ranges = new Map<string, StoryHiddenRange>();
@@ -110,13 +110,13 @@ export function storyVisibilityCss(
 type VisibilityProps = Pick<PropsRuntime<'conversation.input.dock'>, 'sessionId' | 'useConversation' | 'useChat'>;
 
 /** Slot-owned presentation layer; no DOM mutation, log fetch, or replacement Chat renderer. */
-export function TarvenStoryVisibility({ sessionId, useConversation, useChat }: VisibilityProps) {
-  const ranges = useConversation(snapshot => snapshot.views.get(TARVEN_SHELL_TARGET)) ?? EMPTY_RANGES;
+export function TavernStoryVisibility({ sessionId, useConversation, useChat }: VisibilityProps) {
+  const ranges = useConversation(snapshot => snapshot.views.get(TAVERN_SHELL_TARGET)) ?? EMPTY_RANGES;
   const order = useChat(snapshot => snapshot.order);
   const nodes = useChat(snapshot => snapshot.nodes);
   const css = useMemo(
     () => storyVisibilityCss(String(sessionId), nodes.values(), ranges),
     [sessionId, order, nodes, ranges],
   );
-  return css ? <style data-tarven-story-visibility="">{css}</style> : null;
+  return css ? <style data-tavern-story-visibility="">{css}</style> : null;
 }

@@ -4,9 +4,9 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
-  TarvenAgent,
+  TavernAgent,
   type AgentRunTarget,
-  type TarvenHostRuntime,
+  type TavernHostRuntime,
 } from '../base.ts';
 import type { FlowDesignerAgent } from '../designers/flow.ts';
 import {
@@ -22,7 +22,7 @@ import {
 } from '../../validators/metadata-leak.ts';
 
 export function resolveFlowObserverContext(
-  host: TarvenHostRuntime,
+  host: TavernHostRuntime,
   agent: Agent,
 ): { gameId: string; chapterId: string; cwd: string } {
   const cwd = path.resolve((host.ctx as any).workingDirectory.get(agent.session));
@@ -100,7 +100,7 @@ interface ActiveRunContext {
 }
 
 /**
- * Flow Observer SubAgent (`tarven-flow-observer`).
+ * Flow Observer SubAgent (`tavern-flow-observer`).
  *
  * Awakened when the player turn counter (`turnCounter`) reaches the current node's `maxTurns`
  * without `StoryAgent` advancing the node.
@@ -111,9 +111,9 @@ interface ActiveRunContext {
  * 1. Keeping the current node and resetting the timer (`keep_current_node`), or
  * 2. Calling `redesign_flow` to invoke `FlowDesignerAgent` and replace the node sequence (`redesign_flow`).
  */
-export class FlowObserverAgent extends TarvenAgent {
+export class FlowObserverAgent extends TavernAgent {
   readonly role = 'flowObserver' as const;
-  readonly presetId = 'tarven-flow-observer' as const;
+  readonly presetId = 'tavern-flow-observer' as const;
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
   override readonly defaultTimeoutMs: number = 600_000;
@@ -122,7 +122,7 @@ export class FlowObserverAgent extends TarvenAgent {
   private readonly activeRuns = new Map<string, ActiveRunContext>();
 
   constructor(
-    runtime: () => TarvenHostRuntime,
+    runtime: () => TavernHostRuntime,
     private readonly flowDesigner: () => FlowDesignerAgent,
   ) {
     super(runtime);

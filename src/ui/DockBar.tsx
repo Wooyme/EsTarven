@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { TarvenFlowWishModal } from './FlowWishModal.tsx';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { TavernFlowWishModal } from './FlowWishModal.tsx';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface DockBarProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
-export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
-  const dismissedFailures = useTarvenStore(controller, (s) => s.dismissedFailures);
-  const toastError = useTarvenStore(controller, (s) => s.toastError);
+export function TavernQuietDockBar({ sessionId, controller }: DockBarProps) {
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
+  const dismissedFailures = useTavernStore(controller, (s) => s.dismissedFailures);
+  const toastError = useTavernStore(controller, (s) => s.toastError);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -67,7 +67,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
   };
 
   return (
-    <div className="tarven-dock-container">
+    <div className="tavern-dock-container">
       {toastError && (
         <div className="tv-dock-banner-error" role="alert">
           <span>{toastError}</span>
@@ -91,7 +91,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
       ))}
 
       {isCoCreationSession && (
-        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
+        <div className="tavern-dock tv-dock-bar" data-testid="tavern-quiet-dock">
           <span>
             《{game.title}》 · 共创引导会话
           </span>
@@ -117,7 +117,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
       )}
 
       {showSummaryDock && chapter && (
-        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
+        <div className="tavern-dock tv-dock-bar" data-testid="tavern-quiet-dock">
           <span>《{chapter.title}》 · 章节整理确认</span>
           <div className="tv-chip-row">
             <Button
@@ -161,7 +161,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
       )}
 
       {showPlayingDock && chapter && (
-        <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
+        <div className="tavern-dock tv-dock-bar" data-testid="tavern-quiet-dock">
           <span>
             《{chapter.title}》 · 第 {Math.max(1, (dashboard?.checkpoints ?? []).length)} 幕
           </span>
@@ -170,7 +170,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
               variant="ghost"
               size="sm"
               disabled={busy}
-              data-testid="tarven-dock-wish-btn"
+              data-testid="tavern-dock-wish-btn"
               onClick={() => controller.openFlowWishModal(sessionId, 'dock')}
             >
               {chapter.activeWish?.status === 'active' ? '修改剧情心愿' : '许下心愿'}
@@ -197,7 +197,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
               {chapter.summarySessionId ? '继续整理章节' : '结束章节'}
             </Button>
           </div>
-          <TarvenFlowWishModal sessionId={sessionId} controller={controller} source="dock" />
+          <TavernFlowWishModal sessionId={sessionId} controller={controller} source="dock" />
         </div>
       )}
 
@@ -206,7 +206,7 @@ export function TarvenQuietDockBar({ sessionId, controller }: DockBarProps) {
           (c) => c.kind === 'mainline' && c.number > chapter.number,
         );
         return (
-          <div className="tarven-dock tv-dock-bar" data-testid="tarven-quiet-dock">
+          <div className="tavern-dock tv-dock-bar" data-testid="tavern-quiet-dock">
             <span>《{chapter.title}》 · 已归档</span>
             <Button
               variant="primary"

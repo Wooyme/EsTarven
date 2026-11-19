@@ -8,13 +8,13 @@ import {
   type FeedbackPolarity,
   type ObserverDomain,
 } from './remote.ts';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface MessageActionsProps {
   sessionId: string;
   messageId: string;
   inputActions?: { setDraft?: (text: string) => void };
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
 const REGENERATE_DOMAINS: { value: ObserverDomain; label: string }[] = [
@@ -50,13 +50,13 @@ function UndoIcon() {
   );
 }
 
-export function TarvenAssistantMessageActions({
+export function TavernAssistantMessageActions({
   sessionId,
   messageId,
   inputActions,
   controller,
 }: MessageActionsProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
   const [turnFeedbackDomain, setTurnFeedbackDomain] = useState<'plot' | 'writing' | null>(null);
   const [polarity, setPolarity] = useState<FeedbackPolarity | null>(null);
   const [optionalText, setOptionalText] = useState('');
@@ -232,8 +232,8 @@ export function TarvenAssistantMessageActions({
             className="tv-textarea"
             data-testid={
               turnFeedbackDomain === 'plot'
-                ? 'tarven-plot-optional-input'
-                : 'tarven-writing-optional-input'
+                ? 'tavern-plot-optional-input'
+                : 'tavern-writing-optional-input'
             }
             placeholder="补充你的具体感受或改进建议（可选）"
             value={optionalText}
@@ -280,7 +280,7 @@ export function TarvenAssistantMessageActions({
             <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>改进要求（可选）</label>
             <textarea
               className="tv-textarea"
-              data-testid="tarven-regenerate-optional-input"
+              data-testid="tavern-regenerate-optional-input"
               placeholder="希望调整的具体方向（可选）"
               value={regenReason}
               onChange={(e) => setRegenReason(e.target.value)}

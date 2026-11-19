@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { CharacterCard, DashboardState, SceneCard } from './remote.ts';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface ChapterSetupViewProps {
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
 /**
- * Full-page view (`main` key `'tarven-chapter-setup'`) for launching either a next `mainline`
+ * Full-page view (`main` key `'tavern-chapter-setup'`) for launching either a next `mainline`
  * (`主线章节`) or an `episode` (`单元剧`) chapter.
  * Per `AGENTS.md` #2 & Decision A4: uses full workspace area (never Modal).
  * - `mainline`: lets player select which existing full characters (`world/characters/*.md`, excluding
@@ -16,8 +16,8 @@ export interface ChapterSetupViewProps {
  *   chapter's archive recommendation (`nextCharacterIds`). Supports 0 characters (solo protagonist).
  * - `episode`: fixes >=1 existing characters and 1 existing location.
  */
-export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
-  const target = useTarvenStore(controller, (s) => s.chapterSetupTarget);
+export function TavernChapterSetupView({ controller }: ChapterSetupViewProps) {
+  const target = useTavernStore(controller, (s) => s.chapterSetupTarget);
   const [state, setState] = useState<DashboardState | null>(null);
   const [selectedCharacters, setSelectedCharacters] = useState<string[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState<string>('');
@@ -131,7 +131,7 @@ export function TarvenChapterSetupView({ controller }: ChapterSetupViewProps) {
   };
 
   return (
-    <div className="tv-peer-tab-view" data-testid="tarven-chapter-setup-view">
+    <div className="tv-peer-tab-view" data-testid="tavern-chapter-setup-view">
       <div className="tv-detail-pane">
         <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
           <h2 style={{ margin: 0 }}>

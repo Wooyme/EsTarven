@@ -1,16 +1,16 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { Config, type TarvenPluginConfig } from './agents/base.ts';
-import { TarvenService } from './agents/registry.ts';
+import { Config, type TavernPluginConfig } from './agents/base.ts';
+import { TavernService } from './agents/registry.ts';
 import remote from './ui/remote.ts';
 
 export { Config };
-export { TarvenService } from './agents/registry.ts';
+export { TavernService } from './agents/registry.ts';
 export { GameWorkspace } from './agents/workspace.ts';
-export { TarvenAgent } from './agents/base.ts';
+export { TavernAgent } from './agents/base.ts';
 export { DirectionDesignerAgent } from './agents/designers/index.ts';
 export * from './decision/index.ts';
 
-export const name = 'dsh-tarven-plugin';
+export const name = 'dsh-tavern-plugin';
 
 export const inject = [
   'tools',
@@ -28,18 +28,18 @@ export const inject = [
   'agentDefaultModel',
 ];
 
-export async function apply(ctx: Context, config: TarvenPluginConfig): Promise<void> {
+export async function apply(ctx: Context, config: TavernPluginConfig): Promise<void> {
   const hostCtx = ctx as any;
   if (hostCtx.workspaceRegistry?.initializeDefault) {
     await hostCtx.workspaceRegistry.initializeDefault(async () => config.workspaceDirectory);
   }
 
-  const service = new TarvenService(ctx, config);
+  const service = new TavernService(ctx, config);
   service.installHostHooks();
 
   if (hostCtx.typert?.register) {
     hostCtx.typert.register({
-      package: 'dsh-tarven-plugin',
+      package: 'dsh-tavern-plugin',
       face: 'host',
       schemas: [],
       model: { services: [], events: [], objects: [] },

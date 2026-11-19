@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { SafeMarkdown } from './markdown.tsx';
 import type { EventLogRecord, SourceRange } from './remote.ts';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface TimelineViewProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
   openView?: (view: string, focus: string) => void;
 }
 
-export function TarvenTimelineTabView({ sessionId, controller, openView }: TimelineViewProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
+export function TavernTimelineTabView({ sessionId, controller, openView }: TimelineViewProps) {
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
   const [selectedChapterId, setSelectedChapterId] = useState<string>('');
   const [editing, setEditing] = useState(false);
   const [eventsDraft, setEventsDraft] = useState<EventLogRecord[]>([]);
@@ -62,7 +62,7 @@ export function TarvenTimelineTabView({ sessionId, controller, openView }: Timel
 
   if (archivedChapters.length === 0 || !activeChapter) {
     return (
-      <div className="tv-peer-tab-view" data-testid="tarven-timeline-view">
+      <div className="tv-peer-tab-view" data-testid="tavern-timeline-view">
         <div className="tv-detail-pane">
           尚无已确认归档的章节。在对话中点击「结束章节」并确认归档后，章节脉络与原文引用将展示于此。
         </div>
@@ -136,7 +136,7 @@ export function TarvenTimelineTabView({ sessionId, controller, openView }: Timel
   };
 
   return (
-    <div className="tv-peer-tab-view" data-testid="tarven-timeline-view">
+    <div className="tv-peer-tab-view" data-testid="tavern-timeline-view">
       <div className="tv-split-layout">
         <div className="tv-list-pane">
           {archivedChapters.map((ch) => (
@@ -229,7 +229,7 @@ export function TarvenTimelineTabView({ sessionId, controller, openView }: Timel
                       收起原文
                     </Button>
                   </div>
-                  <div className="tv-source-viewer" data-testid="tarven-source-viewer">
+                  <div className="tv-source-viewer" data-testid="tavern-source-viewer">
                     {sourceView.lines.map((lineText, idx) => {
                       const lineNo = idx + 1;
                       const highlighted = isLineHighlighted(lineNo);

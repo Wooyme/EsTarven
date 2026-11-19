@@ -53,7 +53,7 @@ export async function buildPlugin(
       'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
     },
     banner: {
-      js: 'window.__ModuleLoader__.load({ id: "dsh-tarven-plugin", factory: (require) => { var module = { exports: {} }; var exports = module.exports;',
+      js: 'window.__ModuleLoader__.load({ id: "dsh-tavern-plugin", factory: (require) => { var module = { exports: {} }; var exports = module.exports;',
     },
     footer: {
       js: 'return module.exports; } });',

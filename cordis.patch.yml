@@ -1,121 +1,121 @@
 - insert:
-    - id: tarven-direction-designer-preset
+    - id: tavern-direction-designer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-direction-designer
+        id: tavern-direction-designer
         name: 剧情走向设计师
         description: 在后台持续把握本章核心人物与剧情走向，协调中层流向节点与微调提示
         plugins:
-          - id: tarven-direction-designer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-direction-designer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: direction
-    - id: tarven-archive-preset
+    - id: tavern-archive-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-archive
+        id: tavern-archive
         name: 整理章节
         plugins:
-          - id: tarven-archive-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-archive-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: archive
-    - id: tarven-character-preset
+    - id: tavern-character-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-character
+        id: tavern-character
         name: 角色设计
         description: 根据故事情境与阅读偏好检索灵感并设计原创人物
         plugins:
-          - id: tarven-character-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-character-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: character
-    - id: tarven-scene-preset
+    - id: tavern-scene-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-scene
+        id: tavern-scene
         name: 场景构思
         description: 依据空间状态与场景偏好构思空间结构、氛围与归属
         plugins:
-          - id: tarven-scene-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-scene-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: scene
-    - id: tarven-flow-preset
+    - id: tavern-flow-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-flow
+        id: tavern-flow
         name: 剧情流向设计
         description: 依据近期对话与玩家心愿从情绪和逻辑两个方向构思过渡节点序列
         plugins:
-          - id: tarven-flow-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-flow-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: flow
-    - id: tarven-flow-observer-preset
+    - id: tavern-flow-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-flow-observer
+        id: tavern-flow-observer
         name: 剧情流向观察
         description: 观察心愿节点推进状况并落盘章节隔离的流向总结
         plugins:
-          - id: tarven-flow-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-flow-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: flowObserver
-    - id: tarven-character-observer-preset
+    - id: tavern-character-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-character-observer
+        id: tavern-character-observer
         name: 阅读偏好分析
         plugins:
-          - id: tarven-character-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-character-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: characterObserver
-    - id: tarven-plot-observer-preset
+    - id: tavern-plot-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-plot-observer
+        id: tavern-plot-observer
         name: 阅读偏好分析
         plugins:
-          - id: tarven-plot-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-plot-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: plotObserver
-    - id: tarven-world-observer-preset
+    - id: tavern-world-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-world-observer
+        id: tavern-world-observer
         name: 阅读偏好分析
         plugins:
-          - id: tarven-world-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-world-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: worldObserver
-    - id: tarven-scene-observer-preset
+    - id: tavern-scene-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-scene-observer
+        id: tavern-scene-observer
         name: 阅读偏好分析
         plugins:
-          - id: tarven-scene-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-scene-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: sceneObserver
-    - id: tarven-writing-observer-preset
+    - id: tavern-writing-observer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-writing-observer
+        id: tavern-writing-observer
         name: 阅读偏好分析
         plugins:
-          - id: tarven-writing-observer-agent
-            name: dsh-tarven-plugin/preset
+          - id: tavern-writing-observer-agent
+            name: dsh-tavern-plugin/preset
             config:
               role: writingObserver
-    - id: dsh-tarven-plugin
-      name: dsh-tarven-plugin
+    - id: dsh-tavern-plugin
+      name: dsh-tavern-plugin
       config:
-        workspaceDirectory: !!js "process.env.TARVEN_WORKSPACE_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/workspace` : process.cwd())"
-        personaCapsDirectory: !!js "process.env.TARVEN_PERSONA_CAPS_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/node_modules/dsh-tarven-plugin/../AniGamePersonaCaps` : '../AniGamePersonaCaps')"
+        workspaceDirectory: !!js "process.env.TAVERN_WORKSPACE_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/workspace` : process.cwd())"
+        personaCapsDirectory: !!js "process.env.TAVERN_PERSONA_CAPS_DIR || (ctx.get('profileContext') ? `${ctx.get('profileContext').dir}/node_modules/dsh-tavern-plugin/../AniGamePersonaCaps` : '../AniGamePersonaCaps')"

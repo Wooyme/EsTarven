@@ -283,7 +283,7 @@ export interface CharacterDesignArgs {
 }
 
 /**
- * Character Designer SubAgent (`tarven-character`).
+ * Character Designer SubAgent (`tavern-character`).
  * Selects ONE concrete prototype from `personaCapsDirectory` via `bash` matching
  * `{ gender, ageRange, constraints }` (and avoiding `avoidList`), then strictly performs
  * translation, 4-field extraction, and minimal world-setting adaptation into `PROPOSAL.md`
@@ -291,7 +291,7 @@ export interface CharacterDesignArgs {
  */
 export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
   readonly role = 'character' as const;
-  readonly presetId = 'tarven-character';
+  readonly presetId = 'tavern-character';
 
   buildSystemPrompt(): string {
     return [

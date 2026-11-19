@@ -1,4 +1,4 @@
-import type { TarvenHostRuntime } from '../base.ts';
+import type { TavernHostRuntime } from '../base.ts';
 import { ObserverAgent } from './base.ts';
 
 /**
@@ -7,11 +7,11 @@ import { ObserverAgent } from './base.ts';
  */
 export class WorldObserverAgent extends ObserverAgent {
   readonly role = 'worldObserver' as const;
-  readonly presetId = 'tarven-world-observer' as const;
+  readonly presetId = 'tavern-world-observer' as const;
   readonly domain = 'world' as const;
   readonly domainTitle = '世界观与规则';
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TavernHostRuntime) {
     super(runtime);
   }
 

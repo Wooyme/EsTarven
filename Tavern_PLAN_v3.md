@@ -1,12 +1,12 @@
 > 历史设计文档。章节改造后，逐轮 STORY.md、世界文件回退已移除；以 README 和 IMPLEMENTATION_NOTES 的当前章节模型为准。世界共享已落盘档案，章节事件只通过玩家确认的章末存档共享。
 
-# Tarven — 实施计划（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）
+# Tavern — 实施计划（v3：UI 显式反馈 + Observer 工具化 + 末尾偏好上下文）
 
 > 本文取代 v2 中的“非 LLM 语义事件路由”设计，保留五个独立 Observer、统一偏好观测协议、文件记忆、Git 回退和跨游戏多轮共创。先安装 DeepSeek Harness（DSH）；不要把本文的概念性接口误当成实际存在的 DSH API。
 
 ## 项目目标
 
-Tarven 是一个DSH的长期互动叙事系统Plugin，通过实现一系列的系统与工具组合，并通过DSH原生的webui扩展支持实现必要的WebUI扩展 的，不追求 SillyTavern 的角色卡、世界书及插件兼容生态。
+Tavern 是一个DSH的长期互动叙事系统Plugin，通过实现一系列的系统与工具组合，并通过DSH原生的webui扩展支持实现必要的WebUI扩展 的，不追求 SillyTavern 的角色卡、世界书及插件兼容生态。
 
 - **单局世界持续演化**：Story Agent 通过 Shell 自主建立、检索、修改文件，演绎角色并推进剧情。
 - **玩家画像跨游戏持久化**：新游戏前，Story Agent 根据旧画像与玩家进行多轮共创；玩家可决定这次换一种口味，不必修改长期偏好。

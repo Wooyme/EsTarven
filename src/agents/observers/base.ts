@@ -11,13 +11,13 @@ import {
   type ObserverDomain,
 } from '../../ui/remote.ts';
 import {
-  TarvenAgent,
+  TavernAgent,
   type AgentRunTarget,
   type CharacterHypothesisItem,
   type ObserverAnalysisResult,
   type ObserverCoordinatorPort,
   type ObserverRunContext,
-  type TarvenHostRuntime,
+  type TavernHostRuntime,
 } from '../base.ts';
 import { parseMarkdownDocument, writeFileAtomic, type ObservationEnvelope } from '../workspace.ts';
 import { OBSERVER_DOMAIN_READ_TOOLS, createObserverReadTools } from '../../tools/observer-tools.ts';
@@ -240,7 +240,7 @@ export function validateObserverDirectory(cwd: string): string | undefined {
 /**
  * Polymorphic base class for the 5 domain ObserverAgents (`character`, `plot`, `world`, `scene`, `writing`).
  */
-export abstract class ObserverAgent extends TarvenAgent {
+export abstract class ObserverAgent extends TavernAgent {
   abstract readonly domain: ObserverDomain;
   abstract readonly domainTitle: string;
 
@@ -369,7 +369,7 @@ export class ObserverCoordinator implements ObserverCoordinatorPort {
   private disposed = false;
 
   constructor(
-    private readonly runtime: () => TarvenHostRuntime,
+    private readonly runtime: () => TavernHostRuntime,
     private readonly agentOverrides?: Partial<Record<ObserverDomain, ObserverAgent>>,
   ) {}
 

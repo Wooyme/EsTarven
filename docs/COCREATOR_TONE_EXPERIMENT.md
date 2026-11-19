@@ -8,7 +8,7 @@
 
 ## 一、根因诊断：DSH 底层消息流解剖与真实会话取证
 
-结合 `src/agents/story/co-creation.ts`、`src/agents/registry.ts`、`../deepseek-harness/packages/core/system-prompt`、`../deepseek-harness/packages/core/agent-loop/src/runtime-context.ts` 源码审计，以及本机 `EsTarven` Profile 下真实持久化的历史共创会话日志（`session.v4.jsonl.zstd`）取证，定位出导致当前 Tone 失效与客服腔泛滥的 **六大真实根因**：
+结合 `src/agents/story/co-creation.ts`、`src/agents/registry.ts`、`../deepseek-harness/packages/core/system-prompt`、`../deepseek-harness/packages/core/agent-loop/src/runtime-context.ts` 源码审计，以及本机旧 Profile 下真实持久化的历史共创会话日志（`session.v4.jsonl.zstd`）取证，定位出导致当前 Tone 失效与客服腔泛滥的 **六大真实根因**：
 
 ### 1.1 DSH 底层实际发给 LLM 的消息序列结构
 
@@ -17,7 +17,7 @@
 **但模型实际收到的完整上下文并非只有 System Prompt**——DSH `AgentLoop`（`ReactLoopAgent.step` + `RuntimeContextProjection.project`）在每一步（`step`）请求前，会将所有标记为 `required: true` 的 `systemPrompt.context` 组装进 `<system-reminder>` 作为紧贴对话末尾的 `user/message` 注入：
 
 ```text
-[system/message]        <-- tarven-persona (complete: true): CO_CREATION_SYSTEM_PROMPT + 底部两行 Tone
+[system/message]        <-- tavern-persona (complete: true): CO_CREATION_SYSTEM_PROMPT + 底部两行 Tone
 [user/message]          <-- working-directory 事件: The working directory changed from ".../game-xxx" to ".../game-xxx/world".
 [user/message]          <-- 玩家输入（如："刚开新坑，大概想弄个南方老县城里修旧钟表的小铺子。"）
 [user/message]          <-- runtime-context (<system-reminder>，位于 @D0 最高近端权重位！):
@@ -38,7 +38,7 @@
 | **根因 1** | **公文说明书语体传染<br>（Clinical Tone Bleed）** | 现行 `CO_CREATION_SYSTEM_PROMPT` 含 Tone 共 **1,374 字符**，其中 85% 以上采用行政规范与法条语体（`核心原则：1... 2... 3... 严禁... 必须且只能... 只有当...`），而 `tonePrompt` 仅在末尾占 35～42 字，且紧跟 115 字免责声明（**公文 : 人设字数比 ≈ 30 : 1**）。模型发生语域镜像（Register Mirroring），将对话当作工单采集。 |
 | **根因 2** | **粉红大象效应与缺正向动作** | 连用“不要使用预设模板、不要罗列检查表、不要附加快捷选项”等负向禁令，却未规定首句如何接话、句末如何停笔。实测基线频繁输出 `先聊三样：**这个县城什么样？** **铺子是谁的？** **你自己呢？**` 以及句末 `想写得**潮一点**，还是**利一点**？`。 |
 | **根因 3** | **`@D0` 空白表单催填 +<br>工具后人格坍缩** | `buildRuntimeContext` 直接裸露 `当前 WORLD.md：\n（尚未填写）` 等四张空表，加上多步 `write` 后的连续 `<system-reminder>` 刷新且无近端语态锁，导致模型刚写完文件立刻切换为档案管理员汇报进度：`“记下了：停云钟表铺……都进档案了。姓名栏目前是空的……四份底稿已经落盘”`。 |
-| **根因 4** | **首轮冗余 `bash` 探查激活<br>DevOps 终端人格** | 因继承 `BUILTIN_WORKSPACE_TOOL_NAMES` 暴露了 `bash` 且未告知底稿已在上下文同步，历史 `EsTarven` 日志与基线复现中模型高频在首轮执行 `bash("ls -la && ls subjects")`，甚至对玩家脱口而出：`“新篇，白纸一张，我这边文件夹干净得能照出人影。”` |
+| **根因 4** | **首轮冗余 `bash` 探查激活<br>DevOps 终端人格** | 因继承 `BUILTIN_WORKSPACE_TOOL_NAMES` 暴露了 `bash` 且未告知底稿已在上下文同步，旧 Profile 的历史日志与基线复现中模型高频在首轮执行 `bash("ls -la && ls subjects")`，甚至对玩家脱口而出：`“新篇，白纸一张，我这边文件夹干净得能照出人影。”` |
 | **根因 5** | **“写景旁白误导”与<br>`DIRECTION.md` 文风反向倒灌**<br>*（多变体实测捕获的深层根因）* | 若仅去掉客服腔并要求“顺着具体风物搭话”，却未强调**“面对面纯口语聊天而非小说写景”**，且未隔离玩家提出的**后续正文文风要求（`DIRECTION.md`，如“简练白描、多写潮湿器物”）**，引导者自身的说话口吻会被玩家的白描文风反向吞噬——导致「松弛都市搭子」「冷面吐槽损友」「微醺老板娘」全部退化成同一种第三人称文艺写景旁白！ |
 | **根因 6** | **两处工具参数边界陷阱**<br>*（真机跑测捕获）* | ① `workspace.readPlayerCharacter()` 仅豁免标题 `待确认主角` / `我的角色`；现行基线在玩家未起名时 6/6 次将 `PROTAGONIST.md` 一级标题写成 `# （姓名待定）` 或 `# 主角`，导致后台误判玩家已起名为 `"（姓名待定）"`！<br>② 提示词写“当前工作目录（`world/`）下的文档”易诱发模型传入 `world/PROTAGONIST.md` 造成 `world/world/` 双重路径并触发返工重试。 |
 
@@ -46,7 +46,7 @@
 
 ## 二、真实 Agent 模式评测基准（`scripts/eval-cocreator-tone.ts`）
 
-为杜绝 Mock 测试无法反映真实工具调用与多轮语境衰减的问题，我们基于真实 DSH 核心插件栈（`LlmRuntime`、`llm-deepseek-api-key`、`SessionStore`、`WorkingDirectory`、`SandboxPolicy`、`FsSandbox`、`BashTool`、`FileTools`、`SystemPrompt`、`ToolRuntime`、`AgentLoop` 与 `TarvenService`）构建了无 Mock 端到端评测脚本 `scripts/eval-cocreator-tone.ts`。
+为杜绝 Mock 测试无法反映真实工具调用与多轮语境衰减的问题，我们基于真实 DSH 核心插件栈（`LlmRuntime`、`llm-deepseek-api-key`、`SessionStore`、`WorkingDirectory`、`SandboxPolicy`、`FsSandbox`、`BashTool`、`FileTools`、`SystemPrompt`、`ToolRuntime`、`AgentLoop` 与 `TavernService`）构建了无 Mock 端到端评测脚本 `scripts/eval-cocreator-tone.ts`。
 
 ### 2.1 测试矩阵设计
 

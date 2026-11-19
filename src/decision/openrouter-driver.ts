@@ -144,7 +144,7 @@ export class OpenRouterDecisionsDriver implements DecisionDriver {
     this.modelOption = options.model ?? DEFAULT_OPENROUTER_DECISION_MODEL;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_OPENROUTER_TIMEOUT_MS;
     this.extraHeaders = {
-      'X-Title': 'Tarven DSH Plugin',
+      'X-Title': 'Tavern DSH Plugin',
       ...(options.headers ?? {}),
     };
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;

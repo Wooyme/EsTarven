@@ -8,11 +8,11 @@ import type {
   SubjectRecord,
   WorldSettingCard,
 } from './remote.ts';
-import { type CodexSubTab, type TarvenUiController, useTarvenStore } from './store.ts';
+import { type CodexSubTab, type TavernUiController, useTavernStore } from './store.ts';
 
 export interface CodexViewProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
   viewRequest?: { readonly view: string; readonly focus: string } | null;
   completeViewRequest?: () => void;
 }
@@ -131,7 +131,7 @@ function CodexPreferenceBox({ label, mode, onSubmit }: CodexPrefFormProps) {
 
       <textarea
         className="tv-textarea"
-        data-testid="tarven-codex-optional-input"
+        data-testid="tavern-codex-optional-input"
         placeholder="补充你的具体感受或偏好说明（可选）"
         value={freeText}
         onChange={(e) => setFreeText(e.target.value)}
@@ -147,14 +147,14 @@ function CodexPreferenceBox({ label, mode, onSubmit }: CodexPrefFormProps) {
   );
 }
 
-export function TarvenCodexTabView({
+export function TavernCodexTabView({
   sessionId,
   controller,
   viewRequest,
   completeViewRequest,
 }: CodexViewProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
-  const codexFocus = useTarvenStore(controller, (s) => s.codexFocus);
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
+  const codexFocus = useTavernStore(controller, (s) => s.codexFocus);
   const [subTab, setSubTab] = useState<CodexSubTab>('character');
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
@@ -172,7 +172,7 @@ export function TarvenCodexTabView({
   }, [controller, sessionId]);
 
   useEffect(() => {
-    const focus = codexFocus ?? (viewRequest?.view === 'tarven-codex' && viewRequest.focus
+    const focus = codexFocus ?? (viewRequest?.view === 'tavern-codex' && viewRequest.focus
       ? (() => {
           const [rawTab, rawId] = viewRequest.focus.split(':');
           if (rawTab === 'player' || rawTab === 'character' || rawTab === 'location' || rawTab === 'world') {
@@ -324,7 +324,7 @@ export function TarvenCodexTabView({
   const playerChar = dashboard?.playerCharacter ?? null;
 
   return (
-    <div className="tv-peer-tab-view" data-testid="tarven-codex-view">
+    <div className="tv-peer-tab-view" data-testid="tavern-codex-view">
       <div className="tv-subtab-bar" role="tablist" aria-label="设定集分类">
         {(
           [

@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-user-questions';
 import type { DesignRevision, DesignToolMeta, FeedbackPolarity } from '../../ui/remote.ts';
-import type { TarvenHostRuntime } from '../base.ts';
+import type { TavernHostRuntime } from '../base.ts';
 
 const ACCEPT = '接受';
 const RETRY = '重试';
@@ -22,7 +22,7 @@ export interface DesignTarget {
 
 /** A player-reviewed Designer proposal for one tool call. */
 export interface ProposalReview<P, R extends { id: string }> extends DesignTarget {
-  host: TarvenHostRuntime;
+  host: TavernHostRuntime;
   /** Card heading, e.g. `新登场人物`. */
   title: string;
   feedback: { domain: 'character' | 'scene'; targetType: 'character' | 'location' };

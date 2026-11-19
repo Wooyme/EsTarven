@@ -25,7 +25,7 @@ import {
 import { STORY_PRESET_IDS, type StoryPresetId } from './story/presets.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
 
-export interface TarvenPluginConfig {
+export interface TavernPluginConfig {
   observerTimeoutMs: number;
   decisionModel?: string;
   decisionTimeoutMs?: number;
@@ -81,7 +81,7 @@ export const Config = z.object({
  * Resolve model selection for a specific role at the call boundary without mutating persisted settings.
  */
 export function resolveModelRoute(
-  config: Partial<TarvenPluginConfig> | undefined,
+  config: Partial<TavernPluginConfig> | undefined,
   role: ModelRole,
   fallback: ModelRoute = {},
 ): AgentOptions {
@@ -146,14 +146,14 @@ export interface ObserverCoordinatorPort {
   dispose(): Promise<void> | void;
 }
 
-export interface TarvenHostRuntime {
+export interface TavernHostRuntime {
   readonly ctx: Context;
-  readonly config: TarvenPluginConfig;
+  readonly config: TavernPluginConfig;
   readonly workspace: GameWorkspace;
   readonly observers: ObserverCoordinatorPort;
   resolveSession(sessionId: string): SessionBinding;
   tryResolveSession(sessionId: string): SessionBinding | undefined;
-  getAgentByRole(role: ModelRole): TarvenAgent;
+  getAgentByRole(role: ModelRole): TavernAgent;
   onPlayerInput?(params: {
     gameId: string;
     chapterId: string;
@@ -181,7 +181,7 @@ export interface TarvenHostRuntime {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    tarven: TarvenHostRuntime;
+    tavern: TavernHostRuntime;
   }
 }
 
@@ -227,7 +227,7 @@ export interface PresetRunResult<S> {
  * Subclasses declare their model role, sandbox/workspace policy, dedicated `cwd`,
  * prompt/context builders, cross-agent `extraTools`, and optional turn-stop validation.
  */
-export abstract class TarvenAgent {
+export abstract class TavernAgent {
   abstract readonly role: ModelRole;
   abstract readonly presetId?: string;
   abstract readonly useBuiltinWorkspaceTools: boolean;
@@ -235,7 +235,7 @@ export abstract class TarvenAgent {
   readonly defaultTimeoutMs: number = 180_000;
   readonly maxValidationRetries: number = 3;
 
-  constructor(protected readonly runtime: () => TarvenHostRuntime) {}
+  constructor(protected readonly runtime: () => TavernHostRuntime) {}
 
   abstract resolveCwd(target: AgentRunTarget): string;
   abstract buildSystemPrompt(target?: AgentRunTarget): string;
@@ -316,7 +316,7 @@ export abstract class TarvenAgent {
       agent.steer(
         createUserMessage({
           content: [{ type: 'text', text: `校验未通过，请先修正后再结束本轮：\n${problem}` }],
-          source: { kind: 'tarven-validation' } as any,
+          source: { kind: 'tavern-validation' } as any,
         }),
       );
     });
@@ -354,7 +354,7 @@ export abstract class TarvenAgent {
 
     presetCtx.systemPrompt.suppressRuntimeContext();
     presetCtx.systemPrompt.section({
-      name: `tarven-preset-${this.role}`,
+      name: `tavern-preset-${this.role}`,
       order: 0,
       complete: true,
       interpolate: false,
@@ -424,7 +424,7 @@ export abstract class TarvenAgent {
     const activation: SubagentActivation = await (this.runtime().ctx as any).subagents.startActivation({
       provider: 'spawn',
       parent,
-      name: `${presetId.replace(/^tarven-/, '')}-${crypto.randomUUID().slice(0, 8)}`,
+      name: `${presetId.replace(/^tavern-/, '')}-${crypto.randomUUID().slice(0, 8)}`,
       label: run.label,
       cwd: run.cwd,
       agentPreset: presetId,

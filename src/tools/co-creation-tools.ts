@@ -1,5 +1,5 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import type { TarvenHostRuntime } from '../agents/base.ts';
+import type { TavernHostRuntime } from '../agents/base.ts';
 
 /**
  * Create the single workflow tool exposed to `CoCreationAgent`.
@@ -8,7 +8,7 @@ import type { TarvenHostRuntime } from '../agents/base.ts';
  * `DIRECTION.md`, `OPENING.md`, and initial `subjects/*.md` in its `cwd` (`games/<gameId>/world/`)
  * using DSH built-in file tools, and invokes `complete_co_creation` only after the player confirms.
  */
-export function createCompleteCoCreationTool(runtime: () => TarvenHostRuntime): ToolDefinition {
+export function createCompleteCoCreationTool(runtime: () => TavernHostRuntime): ToolDefinition {
   return defineTool({
     name: 'complete_co_creation',
     description:
@@ -42,6 +42,6 @@ export function createCompleteCoCreationTool(runtime: () => TarvenHostRuntime): 
   });
 }
 
-export function createCoCreationTools(runtime: () => TarvenHostRuntime): ToolDefinition[] {
+export function createCoCreationTools(runtime: () => TavernHostRuntime): ToolDefinition[] {
   return [createCompleteCoCreationTool(runtime)];
 }

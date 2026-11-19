@@ -115,11 +115,11 @@ EventLog 初次实现完成时，`pnpm test` 共 **145 项通过、0 项失败**
 
 简单主体语义修订后，测试增至 **148 项通过、0 项失败**，类型检查、构建与差异格式检查通过；新增覆盖跨章节保持简单描述、忽略旧身份状态且保留数据，以及 prompt 和工具 schema 的语义边界。
 
-EsTarven 重启后确认认证页面 HTTP 200。UI 回归使用组件测试；本次尚未完成真实模型长剧情验收，不将这些结果视为长期叙事一致性或浏览器视觉验收结论。
+旧 Profile 重启后确认认证页面 HTTP 200。UI 回归使用组件测试；本次尚未完成真实模型长剧情验收，不将这些结果视为长期叙事一致性或浏览器视觉验收结论。
 
 ### 本次旧档清理
 
-按用户授权，本次未把旧总结转换为 EventLog。停止 EsTarven 后，在本机 `~/.dsh/profiles/EsTarven/` 清理了 **2 个旧游戏、28 个关联会话和 2 个游戏工作区记录**，同时清理游戏内偏好、构思审核记录及对应会话投影缓存；保留 **2 个未判定为关联数据的会话**。
+按用户授权，本次未把旧总结转换为 EventLog。停止旧 Profile 后，在该 Profile 目录下清理了 **2 个旧游戏、28 个关联会话和 2 个游戏工作区记录**，同时清理游戏内偏好、构思审核记录及对应会话投影缓存；保留 **2 个未判定为关联数据的会话**。
 
 profile 配置、模型配置、凭据和角色资料库保留。重启检查确认游戏目录为空、构思审核记录为 0、游戏工作区记录为 0。此清理是本次实施操作，不是插件启动时自动执行的删除逻辑。
 
@@ -127,15 +127,15 @@ profile 配置、模型配置、凭据和角色资料库保留。重启检查确
 
 > 当前架构：独立服务器与模型代理已删除。Host、Client、Remote 构建入口为 `scripts/build-plugin.ts`；原生启动入口为 `scripts/start-dsh.ts`。本文旧阶段评估数据保留供参考。
 
-# Tarven — DSH 仓库勘察与实施笔记 (`IMPLEMENTATION_NOTES.md`)
+# Tavern — DSH 仓库勘察与实施笔记 (`IMPLEMENTATION_NOTES.md`)
 
 ## 1. 仓库现状与 DSH 安装版本核对
 
 - **包管理与本地宿主**：默认使用 `pnpm@12.16.1`，插件纳入 `pnpm-workspace.yaml`，只维护 `pnpm-lock.yaml`。`@deepseek-ai/dsh` 链接到 `../deepseek-harness/apps/cli`，插件的工具 API 链接到同一宿主源码包，避免重复安装 DSH 引发服务身份冲突。安装、构建与启动命令以 [README](../README.md#2-快速运行与验证命令) 为准。
-- **Profile 目录隔离**：`scripts/start-dsh.ts` 以脚本位置解析项目根目录，`src/tarven/dsh-profile.ts` 直接调用 DSH 的 `resolveDshHome()`，沿用全局 home（默认 `~/.dsh`，可由 `DSH_HOME` 覆盖）。为当前 `TARVEN_PROFILE`（默认 `EsTarven`）生成运行时 overlay，将 JSON 存储、会话持久化与默认 cwd 定位到 profile 内。插件通过 `workspaceRegistry.initializeDefault()` 登记同一个 `workspace/`，不依赖系统 Documents 路径或 `xdg-user-dir` shim。旧的工作区登记和 Session header 会保留历史绝对 cwd，单改启动 cwd 无法修复；本次不提供兼容或自动迁移，旧文件由用户自行拷贝。
-- **开发 profile**：启动服务自动创建全局 DSH home 下的 `profiles/EsTarven/`，加载 Base、Web App 与 Tarven bundle；重启保留已有用户配置，更新插件链接和运行时目录 overlay。模型密钥通过环境或 `.env` 配置。
+- **Profile 目录隔离**：`scripts/start-dsh.ts` 以脚本位置解析项目根目录，`src/agents/profile.ts` 直接调用 DSH 的 `resolveDshHome()`，沿用全局 home（默认 `~/.dsh`，可由 `DSH_HOME` 覆盖）。为当前 `TAVERN_PROFILE`（默认 `EsTavern`）生成运行时 overlay，将 JSON 存储、会话持久化与默认 cwd 定位到 profile 内。插件通过 `workspaceRegistry.initializeDefault()` 登记同一个 `workspace/`，不依赖系统 Documents 路径或 `xdg-user-dir` shim。旧的工作区登记和 Session header 会保留历史绝对 cwd，单改启动 cwd 无法修复；本次不提供兼容或自动迁移，旧文件由用户自行拷贝。
+- **开发 profile**：启动服务自动创建全局 DSH home 下的 `profiles/EsTavern/`，加载 Base、Web App 与 Tavern bundle；重启保留已有用户配置，更新插件链接和运行时目录 overlay。模型密钥通过环境或 `.env` 配置。
 - **启动兼容修正**：Host 插件通过 Cordis 的服务名称数组声明 `tools`、`systemPrompt`、`agents`、`workspaceRegistry`、`typert`、`subagents` 依赖；旧 `{ optional: [...] }` 写法会被解释成等待名为 `optional` 的服务。服务接收 SIGINT/SIGTERM 后终止 DSH 子进程并退出，以便重启释放端口。
-- **原生 Character 子会话**：`design_character` 将当前执行 Agent 传给 `ctx.subagents.startActivation()`，使用 `spawn`、独立 `tarven-character` preset 与 `delivery: 'caller'`。原生管理器记录父会话 catalog、子会话 lineage 和 preset，提供 `structured_output` 捕获及生命周期清理；超时或父调用取消时释放 activation。Character preset 在创建/恢复时安装只读 shell、检索先决条件与结构化结果校验。Tarven 的共创绑定、Story prompt、归档及输入栏排除原生子会话。可从 DSH 页头子 Agent 菜单进入子会话再查看「轨迹」，无需另建日志 UI。
+- **原生 Character 子会话**：`design_character` 将当前执行 Agent 传给 `ctx.subagents.startActivation()`，使用 `spawn`、独立 `tavern-character` preset 与 `delivery: 'caller'`。原生管理器记录父会话 catalog、子会话 lineage 和 preset，提供 `structured_output` 捕获及生命周期清理；超时或父调用取消时释放 activation。Character preset 在创建/恢复时安装只读 shell、检索先决条件与结构化结果校验。Tavern 的共创绑定、Story prompt、归档及输入栏排除原生子会话。可从 DSH 页头子 Agent 菜单进入子会话再查看「轨迹」，无需另建日志 UI。
 - **会话导航回归修复**：删除依赖 `game.phase` 从共创变为正文的前端自动跳转 effect；初次加载的空状态和已完成篇章之间的切换不能视为“刚完成共创”。移除 Host 的未绑定会话自动建篇与默认共创 prompt，状态刷新不再调用 `/bind`；绑定只发生在用户明确创建会话后、打开和发送首条消息之前。完成共创保留原会话，按钮明确进入正文并优先复用章节已有的原生会话。
 - **场景原生子会话**：`consult_scene` 通过 `ConsultationRunners` 接入原生 `spawn`，与角色设计共用 `managed-task.ts` 的父会话校验、超时、取消及释放流程。场景顾问接收空间请求、实时空间状态、已确认归属资料及场景偏好；独立 preset 仅提供 `read_scene_context` 和 activation 内的 `structured_output`。世界设定由共创对话直接确认与保存，不创建世界顾问。原生调用失败不降级到 HTTP driver。UI 反馈分析没有改成 Story 工具子会话。
 
@@ -152,12 +152,12 @@ profile 配置、模型配置、凭据和角色资料库保留。重启检查确
 ## 2. 真实 DSH API 勘察细节
 
 ### 2.1 插件与 Profile 组装 (`@deepseek-ai/dsh-app-boot` & `@deepseek-ai/dsh-client-modules`)
-- DSH Profile 通过 `package.json` 中的 `dsh.profile.bundles`（如 `["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tarven-plugin"]`）按顺序叠加 `cordis.patch.yml`。
-- 插件包 `dsh-tarven-plugin` 在 `package.json` 中声明：
+- DSH Profile 通过 `package.json` 中的 `dsh.profile.bundles`（如 `["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tavern-plugin"]`）按顺序叠加 `cordis.patch.yml`。
+- 插件包 `dsh-tavern-plugin` 在 `package.json` 中声明：
   - `"exports": { ".": "./lib/index.js", "./client": "./lib/client.js", "./package.json": "./package.json" }`
   - `"dsh": { "bundle": { "patch": "./cordis.patch.yml" }, "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-ui-session"] } }`
 - **Host 侧**：Cordis 加载 `./lib/index.js` 的 `apply(ctx)`，注入 `llm`、`tools`、`systemPrompt`、`session`、`agent`、`webServer`、`agentDefaultModel`。
-- **Client 侧**：`@deepseek-ai/dsh-client-modules` 自动扫描激活的 Loader 条目，把 `./lib/client.js` 注入 `window.__DSH_BOOT__` 并在浏览器端通过 `window.__ModuleLoader__.load({ id: 'dsh-tarven-plugin', factory(require) { ... } })` 挂载到 DSH 原生 WebUI 的 Cordis 客户端实例。
+- **Client 侧**：`@deepseek-ai/dsh-client-modules` 自动扫描激活的 Loader 条目，把 `./lib/client.js` 注入 `window.__DSH_BOOT__` 并在浏览器端通过 `window.__ModuleLoader__.load({ id: 'dsh-tavern-plugin', factory(require) { ... } })` 挂载到 DSH 原生 WebUI 的 Cordis 客户端实例。
 
 ### 2.2 工具注册与权限守卫 (`@deepseek-ai/dsh-tools`)
 - **真实 API**：`ctx.tools.register(defineTool({ name, description, parameters, output: { schema, render }, execute(args, exec) }))`。
@@ -183,16 +183,16 @@ profile 配置、模型配置、凭据和角色资料库保留。重启检查确
 - 在 DSH 原生 WebUI 的基础上通过 `ctx.slots.inject(key, () => ctx.slots.register(options, Component))` 扩展：
   1. `conversation.chat.assistant-actions`（`scope: 'session'`, `ownerProps: { messageId }`）：在每条 Story Agent 回复下方挂载显式 **「剧情评价」**（直连 `PlotObserver`）、**「文风评价」**（直连 `WritingObserver`）与 **「回退/重生成」**（无理由直接生效，或可选勾选领域原因）按钮。
   4. `conversation.view`（`scope: 'session'`）：在 DSH 会话视图标签栏（紧邻原生 `Chat` 与 `Trajectory`）注册四个原生扩展视图：
-     - `tarven:preferences`（**偏好摘要与画像纠正**）：查看五领域 `SUMMARY.md`、跨局 `PROFILE.md`、本局 `DIRECTION.md`，并提交明确区分「仅影响本局」或「影响长期画像」的偏好纠正。
-     - `tarven:debug`（**调试观测器**）：按需开启，查看 `design_character` / `consult_scene` 工具调用、`Hypothesis` / `Exposure`（区分 `planned` 与 `actual` 关键词）/ `Feedback` / `Inference` 事件流、Observer Session 轮换记录与 `PromptContext` 缓存命中统计。
+     - `tavern:preferences`（**偏好摘要与画像纠正**）：查看五领域 `SUMMARY.md`、跨局 `PROFILE.md`、本局 `DIRECTION.md`，并提交明确区分「仅影响本局」或「影响长期画像」的偏好纠正。
+     - `tavern:debug`（**调试观测器**）：按需开启，查看 `design_character` / `consult_scene` 工具调用、`Hypothesis` / `Exposure`（区分 `planned` 与 `actual` 关键词）/ `Feedback` / `Inference` 事件流、Observer Session 轮换记录与 `PromptContext` 缓存命中统计。
 
 ---
 
 ## 3. 功能 → 已有实现/API → 需要补充的最小适配 → 验证方式
 
-| 功能模块 | DSH 已有实现 / 本机能力 | 需要补充的最小适配 (`dsh-tarven-plugin`) | 验证方式 |
+| 功能模块 | DSH 已有实现 / 本机能力 | 需要补充的最小适配 (`dsh-tavern-plugin`) | 验证方式 |
 |---|---|---|---|
-| **DSH 宿主与 WebUI 启动** | `@deepseek-ai/dsh` (`dsh --profile EsTarven`), `@deepseek-ai/dsh-host-webserver`, `@deepseek-ai/dsh-client-connection` | 编写 `dsh-tarven-plugin` 包与 `cordis.patch.yml`；启动准备脚本直接启动 DSH，浏览器使用原生启动链接与 Cookie 认证；插件通过 Typert Remote 提供业务服务 | 浏览器打开 `http://localhost:3000` 验证渲染原生 DSH WebUI 及 Tarven Slot 扩展 |
+| **DSH 宿主与 WebUI 启动** | `@deepseek-ai/dsh` (`dsh --profile EsTavern`), `@deepseek-ai/dsh-host-webserver`, `@deepseek-ai/dsh-client-connection` | 编写 `dsh-tavern-plugin` 包与 `cordis.patch.yml`；启动准备脚本直接启动 DSH，浏览器使用原生启动链接与 Cookie 认证；插件通过 Typert Remote 提供业务服务 | 浏览器打开 `http://localhost:3000` 验证渲染原生 DSH WebUI 及 Tavern Slot 扩展 |
 | **五个独立 Observer 与 Session 轮换** | `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-agent` | 为 `character`、`plot`、`world`、`scene`、`writing` 建立独立目录（`AGENT.md`, `MEMORY.md`, `HYPOTHESES.md`, `SUMMARY.md`, `observations/`）、串行同域任务队列、可配置上下文预算与 Session 轮换器 | 单元测试验证五领域并发隔离、无语义路由器、超过阈值自动整理记忆并轮换新 Session |
 | **Observer 创作工具化** | `@deepseek-ai/dsh-tools` (`defineTool`, `ctx.tools.register`) | 注册 `design_character`（创建正式角色前必调）、`consult_scene`；返回结构化模板 + 候选关键词 + 探索假设引用，并记录 `planned` Exposure | 单元测试与 E2E 验证 `design_character` 返回模板、Story Agent 自主取舍、事后反馈归纳 `actual` 关键词 |
 | **末尾偏好动态上下文** | `@deepseek-ai/dsh-system-prompt` (`ctx.systemPrompt.context`) | 将已发布 `plot/SUMMARY.md`、`writing/SUMMARY.md`、`scene/SUMMARY.md` 与本局 `DIRECTION.md` 组装为带版本号的短快照追加到会话末尾，保持 Node 0 System Prompt 不变 | 单元测试与评估脚本验证 `PromptContext` 版本更新与 `prompt_cache_hit_tokens` 命中率 |
@@ -208,4 +208,4 @@ profile 配置、模型配置、凭据和角色资料库保留。重启检查确
 
 `world/scenes.json` 保存单父级空间树和各章位置。接受构思同时保存空间并进入，重复接受幂等，过期位置拒绝提交；`enter_scene` 读取已有空间并移动。新主线继承上一主线位置，单元剧限定所选地点。撤回恢复该轮之前的位置，已接受档案保留。章节归档对空间只更新结构与氛围。设定集用层级目录与路径导航展示空间，浏览不移动角色。
 
-故事格式为 2，无旧故事迁移。EsTarven 旧故事与可确定关联的会话已清理；跨故事偏好与模型设置保留。
+故事格式为 2，无旧故事迁移。旧 Profile 的故事与可确定关联的会话已清理；跨故事偏好与模型设置保留。

@@ -306,8 +306,8 @@ export function ModelSettings({
       onSave={() => void handleSave()}
       onDiscard={handleDiscard}
     >
-      <div className="tv-model-settings-grid" data-testid="tarven-model-settings">
-        <div className="tv-model-settings-row" data-testid="tarven-story-preset">
+      <div className="tv-model-settings-grid" data-testid="tavern-model-settings">
+        <div className="tv-model-settings-row" data-testid="tavern-story-preset">
           <span>
             <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' }}>
               叙述预设

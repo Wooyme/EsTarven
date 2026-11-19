@@ -57,7 +57,7 @@ function canonicalIfPresent(directory: string): string {
   }
 }
 
-/** Coordinates permanent deletion of one Tarven-owned game and its DSH sessions. */
+/** Coordinates permanent deletion of one Tavern-owned game and its DSH sessions. */
 export class SaveDeletion {
   private readonly records = new Map<string, DeletionRecord>();
   private readonly deleting = new Map<string, Promise<SessionId[]>>();

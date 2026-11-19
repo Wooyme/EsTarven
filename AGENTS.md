@@ -1,7 +1,7 @@
-# AGENTS.md — Tarven DSH Plugin 架构与交互规范
+# AGENTS.md — Tavern DSH Plugin 架构与交互规范
 
-本文档定义了 Tarven 互动叙事插件（`dsh-tarven-plugin`）在 DeepSeek Harness（DSH）之上的开发、UI 布局与 Agent 协作准则。
-项目默认使用 pnpm，依赖锁文件为 `pnpm-lock.yaml`。本地开发使用 `../deepseek-harness` 作为 DSH 本体，并创建 `EsTarven` 作为 profile。
+本文档定义了 Tavern 互动叙事插件（`dsh-tavern-plugin`）在 DeepSeek Harness（DSH）之上的开发、UI 布局与 Agent 协作准则。
+项目默认使用 pnpm，依赖锁文件为 `pnpm-lock.yaml`。本地开发使用 `../deepseek-harness` 作为 DSH 本体，并创建 `EsTavern` 作为 profile。
 
 ## 0. 设计原语
 
@@ -22,8 +22,8 @@
   - **允许使用 Modal 的场景**：仅限单步或两步的轻量级简单交互，例如单幕消息下方的「情节感受」「文笔感受」快速反馈弹窗。
   - **禁止使用 Modal 的场景**：凡涉及长文本阅读、复杂目录浏览、多层级设定管理或章节回顾的功能，一律不得放进 Modal。
 - **同级 Tab 与左侧菜单栏布局**：
-  - **同级视图 Tab（`conversation.view`）**：「设定集 (`tarven-codex`)」「故事脉络 (`tarven-timeline`)」「阅读偏好 (`tarven-preferences`)」必须注册在与「对话 (`chat`)」「轨迹 (`trajectory`)」同级的顶部视图 Tab 中，使用完整会话工作区宽度展示长文本与详情。
-  - **左侧菜单栏（`sidebar.panellist`）**：「开启新篇 (`tarven-new-story`)」放置在 DSH 左侧菜单栏中，有旧游戏时点击后通过简单选择弹窗选择是否继承阅读偏好，无旧游戏时直接开启新的共创会话。
+  - **同级视图 Tab（`conversation.view`）**：「设定集 (`tavern-codex`)」「故事脉络 (`tavern-timeline`)」「阅读偏好 (`tavern-preferences`)」必须注册在与「对话 (`chat`)」「轨迹 (`trajectory`)」同级的顶部视图 Tab 中，使用完整会话工作区宽度展示长文本与详情。
+  - **左侧菜单栏（`sidebar.panellist`）**：「开启新篇 (`tavern-new-story`)」放置在 DSH 左侧菜单栏中，有旧游戏时点击后通过简单选择弹窗选择是否继承阅读偏好，无旧游戏时直接开启新的共创会话。
 
 ## 3. 感受与偏好反馈的可选输入框规范
 - 在「情节感受」「文笔感受」以及「设定集的偏好」（人物偏好、场景偏好、世界设定偏好）中，除了提供轻量的态度/登场频率选项外，**必须包含一个清晰可用的可选输入框（Optional Input）**，以便用户在必要时明确提出自己的具体感受或改进要求。

@@ -62,7 +62,7 @@ function ProposalSummary({ proposal }: { proposal: Proposal }) {
 
   return (
     <div
-      data-testid={isCharacterProposal(proposal) ? 'tarven-character-proposal' : 'tarven-scene-proposal'}
+      data-testid={isCharacterProposal(proposal) ? 'tavern-character-proposal' : 'tavern-scene-proposal'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -126,7 +126,7 @@ export function ConsultationCard({ toolName, phase, block }: ConsultationCardPro
   const history = meta ? meta.revisions.filter((r) => r !== accepted) : [];
 
   return (
-    <div className="tv-consultation-card" data-testid="tarven-consultation-card">
+    <div className="tv-consultation-card" data-testid="tavern-consultation-card">
       <div className="tv-chip-row" style={{ justifyContent: 'space-between' }}>
         <strong>{title}</strong>
         <span className="tv-badge">{status}</span>

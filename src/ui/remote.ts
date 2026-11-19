@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 
 // DSH scopes browser request IDs to the session and persists them on message sources.
-export const TARVEN_OPENING_REQUEST_ID = 'tarven-session-opening';
+export const TAVERN_OPENING_REQUEST_ID = 'tavern-session-opening';
 
 export const OBSERVER_DOMAINS = ['character', 'plot', 'world', 'scene', 'writing'] as const;
 export type ObserverDomain = (typeof OBSERVER_DOMAINS)[number];
@@ -321,7 +321,7 @@ export interface PreferenceCorrectionInput {
   directive: string;
 }
 
-export const TARVEN_RPC_METHODS = [
+export const TAVERN_RPC_METHODS = [
   'gamesList',
   'workspaceGames',
   'gamesDelete',
@@ -343,9 +343,9 @@ export const TARVEN_RPC_METHODS = [
   'flowWishSubmit',
 ] as const;
 
-export type TarvenRpcMethod = (typeof TARVEN_RPC_METHODS)[number];
+export type TavernRpcMethod = (typeof TAVERN_RPC_METHODS)[number];
 
-export interface TarvenRpcMap {
+export interface TavernRpcMap {
   gamesList: {
     input: Record<string, never>;
     output: GameSummary[];
@@ -458,25 +458,25 @@ export interface TarvenRpcMap {
 
 export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { code?: string; message: string } };
 
-export type TarvenRemoteClient = {
-  [K in TarvenRpcMethod]: (input: TarvenRpcMap[K]['input']) => Promise<RemoteResult<TarvenRpcMap[K]['output']>>;
+export type TavernRemoteClient = {
+  [K in TavernRpcMethod]: (input: TavernRpcMap[K]['input']) => Promise<RemoteResult<TavernRpcMap[K]['output']>>;
 };
 
 const codec = {
   mode: 'strict' as const,
-  typeSymbol: 'dsh-tarven-plugin#JsonValue',
+  typeSymbol: 'dsh-tavern-plugin#JsonValue',
   create: () => z.json(),
 };
 
 export const remote = createTypertRemoteInfo(
   {
-    package: 'dsh-tarven-plugin',
+    package: 'dsh-tavern-plugin',
     methods: Object.fromEntries(
-      TARVEN_RPC_METHODS.map((method) => [
-        `tarven/${method}`,
+      TAVERN_RPC_METHODS.map((method) => [
+        `tavern/${method}`,
         {
-          service: 'tarven',
-          description: `Tarven ${method}`,
+          service: 'tavern',
+          description: `Tavern ${method}`,
           invocation: { kind: 'direct' },
           parameters: [{ name: 'input', source: 'json', codec, strictCodec: codec }],
           result: codec,

@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
-  TarvenAgent,
+  TavernAgent,
   resolveModelRoute,
   type AgentRunTarget,
-  type TarvenHostRuntime,
+  type TavernHostRuntime,
 } from '../base.ts';
 import { createCoCreationTools } from '../../tools/co-creation-tools.ts';
 import { isDefaultOnlyProfileMd } from '../workspace.ts';
@@ -33,13 +33,13 @@ const CO_CREATION_SYSTEM_PROMPT = `你的职责是开篇共创，在正式故事
    - 不要创建或修改 \`player/\`、\`chapters/\` 等上级目录文件。
 5. 归档边界：只有当 \`WORLD.md\`、\`PROTAGONIST.md\`（含玩家亲自确认的 \`name\`）与 \`OPENING.md\` 均已获玩家确认并写入磁盘后，才调用 \`complete_co_creation\` 完成归档。共创会话只负责确立设定，绝不在当前会话中开始演绎第一幕正文。`;
 
-export class CoCreationAgent extends TarvenAgent {
+export class CoCreationAgent extends TavernAgent {
   readonly role = 'coCreation' as const;
   readonly presetId = undefined;
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
 
-  constructor(runtime: () => TarvenHostRuntime) {
+  constructor(runtime: () => TavernHostRuntime) {
     super(runtime);
   }
 

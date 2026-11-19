@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { TarvenAgent, type AgentRunTarget } from '../base.ts';
+import { TavernAgent, type AgentRunTarget } from '../base.ts';
 import { resolveStagingTarget } from '../../tools/designer-tools.ts';
 
 /**
@@ -8,7 +8,7 @@ import { resolveStagingTarget } from '../../tools/designer-tools.ts';
  * `FlowDesignerAgent`). Each run authors `PROPOSAL.md` with DSH built-in `bash` and file tools inside
  * an isolated staging directory (`games/<gameId>/.staging/<reviewId>/`).
  */
-export abstract class DesignerAgent<P> extends TarvenAgent {
+export abstract class DesignerAgent<P> extends TavernAgent {
   readonly useBuiltinWorkspaceTools = true;
   readonly sandboxMode = 'workspace-write' as const;
 

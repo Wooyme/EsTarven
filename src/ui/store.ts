@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { TARVEN_OPENING_REQUEST_ID } from './remote.ts';
+import { TAVERN_OPENING_REQUEST_ID } from './remote.ts';
 import type {
   DashboardState,
   GameSummary,
-  TarvenRemoteClient,
-  TarvenRpcMap,
-  TarvenRpcMethod,
+  TavernRemoteClient,
+  TavernRpcMap,
+  TavernRpcMethod,
 } from './remote.ts';
 
 export type CodexSubTab = 'player' | 'character' | 'location' | 'world';
@@ -38,7 +38,7 @@ export interface DeleteSaveTarget {
 }
 
 export interface DshClientBridge {
-  remoteTarven: TarvenRemoteClient;
+  remoteTavern: TavernRemoteClient;
   sessions?: any;
   workspaces?: any;
   uiWorkspace?: any;
@@ -47,7 +47,7 @@ export interface DshClientBridge {
   layout?: any;
 }
 
-export interface TarvenStoreSnapshot {
+export interface TavernStoreSnapshot {
   revision: number;
   dashboards: ReadonlyMap<string, DashboardState>;
   workspaceGames: ReadonlyMap<string, string>;
@@ -69,7 +69,7 @@ export interface TarvenStoreSnapshot {
   toastError: string | null;
 }
 
-export class TarvenUiController {
+export class TavernUiController {
   private readonly listeners = new Set<() => void>();
   private dashboards = new Map<string, DashboardState>();
   private workspaceGames = new Map<string, string>();
@@ -81,26 +81,26 @@ export class TarvenUiController {
   private mainlineLaunches = new Map<string, Promise<void>>();
   private codexFocus: CodexFocusRequest | null = null;
   private chapterSetupTarget: { gameId: string; workspaceId: string; mode: 'mainline' | 'episode' } | null = null;
-  private newStoryModal: TarvenStoreSnapshot['newStoryModal'] = {
+  private newStoryModal: TavernStoreSnapshot['newStoryModal'] = {
     open: false,
     games: [],
     busy: false,
     error: null,
   };
-  private flowWishModal: TarvenStoreSnapshot['flowWishModal'] = {
+  private flowWishModal: TavernStoreSnapshot['flowWishModal'] = {
     sessionId: null,
     source: 'toolbar',
   };
   private toastError: string | null = null;
   private revision = 0;
-  private snapshotCache: TarvenStoreSnapshot;
+  private snapshotCache: TavernStoreSnapshot;
   private disposed = false;
 
   constructor(public readonly bridge: DshClientBridge) {
     this.snapshotCache = this.buildSnapshot();
   }
 
-  private buildSnapshot(): TarvenStoreSnapshot {
+  private buildSnapshot(): TavernStoreSnapshot {
     return {
       revision: this.revision,
       dashboards: this.dashboards,
@@ -125,7 +125,7 @@ export class TarvenUiController {
     }
   }
 
-  getSnapshot(): TarvenStoreSnapshot {
+  getSnapshot(): TavernStoreSnapshot {
     return this.snapshotCache;
   }
 
@@ -152,11 +152,11 @@ export class TarvenUiController {
     this.emit();
   }
 
-  async call<K extends TarvenRpcMethod>(
+  async call<K extends TavernRpcMethod>(
     method: K,
-    input: TarvenRpcMap[K]['input'],
-  ): Promise<TarvenRpcMap[K]['output']> {
-    const fn = this.bridge.remoteTarven[method];
+    input: TavernRpcMap[K]['input'],
+  ): Promise<TavernRpcMap[K]['output']> {
+    const fn = this.bridge.remoteTavern[method];
     if (typeof fn !== 'function') {
       throw new Error(`远端接口未就绪：${method}`);
     }
@@ -170,7 +170,7 @@ export class TarvenUiController {
   activatePeerViews(sessionId: string | undefined): void {
     if (!sessionId || this.activatedSessions.has(sessionId)) return;
     try {
-      this.bridge.uiConversation?.binding?.(sessionId)?.activate?.('tarven-shell-active');
+      this.bridge.uiConversation?.binding?.(sessionId)?.activate?.('tavern-shell-active');
       this.activatedSessions.add(sessionId);
     } catch {
       // Binding may not be mounted yet; retried on next render/poll.
@@ -254,7 +254,7 @@ export class TarvenUiController {
     this.codexFocus = target;
     this.emit();
     const focusToken = `${target.subTab}:${target.entityId ?? ''}`;
-    openView?.('tarven-codex', focusToken);
+    openView?.('tavern-codex', focusToken);
   }
 
   consumeCodexFocus(): CodexFocusRequest | null {
@@ -273,7 +273,7 @@ export class TarvenUiController {
   ): void {
     this.chapterSetupTarget = { gameId, workspaceId, mode };
     this.emit();
-    this.bridge.layout?.selectPanel?.('tarven-chapter-setup');
+    this.bridge.layout?.selectPanel?.('tavern-chapter-setup');
   }
 
   closeChapterSetup(): void {
@@ -285,7 +285,7 @@ export class TarvenUiController {
   private async sendInitialPromptToSession(sessionId: string, prompt: string): Promise<void> {
     const binding = this.bridge.sessions?.binding?.(sessionId);
     if (binding?.session?.prompt) {
-      const res = await binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TARVEN_OPENING_REQUEST_ID);
+      const res = await binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TAVERN_OPENING_REQUEST_ID);
       if (res && !res.ok) {
         throw new Error(res.error?.message || '发送开篇消息失败');
       }
@@ -294,8 +294,8 @@ export class TarvenUiController {
     if (this.bridge.sessions?.using) {
       await this.bridge.sessions.using(
         sessionId,
-        { source: 'tarvenInit' },
-        (ref: any) => ref.binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TARVEN_OPENING_REQUEST_ID),
+        { source: 'tavernInit' },
+        (ref: any) => ref.binding.session.prompt([{ type: 'text', text: prompt }], 'queue', undefined, TAVERN_OPENING_REQUEST_ID),
       );
       return;
     }
@@ -332,7 +332,7 @@ export class TarvenUiController {
       : sessions?.using
         ? await sessions.using(
             sessionId,
-            { source: 'tarvenInit' },
+            { source: 'tavernInit' },
             (ref: any) => rename(ref.binding.session),
           )
         : await rename(undefined);
@@ -391,7 +391,7 @@ export class TarvenUiController {
   }
 
   async launchNewCoCreationStory(
-    inheritance: Pick<TarvenRpcMap['gamesCoCreateStart']['input'], 'inheritFromGameId' | 'inheritSetupFromGameId'> = {},
+    inheritance: Pick<TavernRpcMap['gamesCoCreateStart']['input'], 'inheritFromGameId' | 'inheritSetupFromGameId'> = {},
   ): Promise<string> {
     this.newStoryModal = { ...this.newStoryModal, busy: true, error: null };
     this.emit();
@@ -562,9 +562,9 @@ export class TarvenUiController {
   }
 }
 
-export function useTarvenStore<Selected>(
-  controller: TarvenUiController,
-  selector: (snapshot: TarvenStoreSnapshot) => Selected,
+export function useTavernStore<Selected>(
+  controller: TavernUiController,
+  selector: (snapshot: TavernStoreSnapshot) => Selected,
 ): Selected {
   const [selected, setSelected] = useState<Selected>(() => selector(controller.getSnapshot()));
   useEffect(() => {

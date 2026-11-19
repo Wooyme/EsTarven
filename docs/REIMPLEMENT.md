@@ -2,7 +2,7 @@
 
 ## 目录格式
 
-取消plugins/dsh-tarven-plugin，所有源码合并到同一个src里
+取消plugins/dsh-tavern-plugin，所有源码合并到同一个src里
 
 src目录下：
 src/ui/

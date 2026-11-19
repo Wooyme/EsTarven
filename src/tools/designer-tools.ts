@@ -1,14 +1,14 @@
 import path from 'node:path';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
-import type { TarvenHostRuntime } from '../agents/base.ts';
+import type { TavernHostRuntime } from '../agents/base.ts';
 
 /**
  * `{ gameId, reviewId }` of a Designer subagent, read from its staging working directory
  * (`games/<gameId>/.staging/<reviewId>`).
  */
 export function resolveStagingTarget(
-  host: TarvenHostRuntime,
+  host: TavernHostRuntime,
   agent: Agent,
 ): { gameId: string; reviewId: string } {
   const cwd: string = (host.ctx as any).workingDirectory.get(agent.session);
@@ -22,10 +22,10 @@ export function resolveStagingTarget(
 }
 
 /**
- * Read-only cross-agent query tool for `SceneDesignerAgent` (`tarven-scene`).
+ * Read-only cross-agent query tool for `SceneDesignerAgent` (`tavern-scene`).
  * Reads world setting, paginated subjects, paginated existing scenes, or a single subject/character card.
  */
-export function createSceneContextTool(runtime: () => TarvenHostRuntime): ToolDefinition {
+export function createSceneContextTool(runtime: () => TavernHostRuntime): ToolDefinition {
   return defineTool({
     name: 'read_scene_context',
     description:

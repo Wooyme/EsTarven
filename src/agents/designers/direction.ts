@@ -12,11 +12,11 @@ import {
   assertNoMetadataLeak,
 } from '../../validators/index.ts';
 import {
-  TarvenAgent,
+  TavernAgent,
   getOptionalService,
   type AgentRunTarget,
-  type TarvenHostRuntime,
-  type TarvenPluginConfig,
+  type TavernHostRuntime,
+  type TavernPluginConfig,
 } from '../base.ts';
 import type { ChapterFlowState, TranscriptTurnInput } from '../workspace.ts';
 import {
@@ -34,7 +34,7 @@ import {
   type DirectionLeadAction,
 } from '../workspace/flow.ts';
 
-export const DIRECTION_DESIGNER_PRESET_ID = 'tarven-direction-designer' as const;
+export const DIRECTION_DESIGNER_PRESET_ID = 'tavern-direction-designer' as const;
 export const MAX_DIRECTION_WAKES_BEFORE_ROTATION = 15;
 const MAX_DELTA_TURNS_IN_PACKET = 6;
 const MAX_DELTA_TURN_TEXT_CHARS = 420;
@@ -152,7 +152,7 @@ const DIRECTION_DESIGNER_SYSTEM_PROMPT = `<role>
 </channel_tools>`;
 
 function resolveDirectionModelRoute(
-  config: Partial<TarvenPluginConfig> | undefined,
+  config: Partial<TavernPluginConfig> | undefined,
   fallback: ModelRoute = {},
 ): AgentOptions {
   const routes = (config?.models?.get?.() ?? {}) as Record<string, ModelRoute | undefined>;
@@ -215,7 +215,7 @@ function formatFlowSnapshot(snapshot?: DirectorFlowSnapshot): string {
 }
 
 function resolveDirectionTargetFromAgent(
-  host: TarvenHostRuntime,
+  host: TavernHostRuntime,
   agent: Agent | undefined,
   activeBySession: ReadonlyMap<string, ActiveWakeContext>,
   activeByChapter?: ReadonlyMap<string, ActiveWakeContext>,
@@ -252,7 +252,7 @@ function resolveDirectionTargetFromAgent(
 }
 
 /**
- * Tier-1 Per-Chapter Persistent `DirectionDesignerAgent` (`tarven-direction-designer`).
+ * Tier-1 Per-Chapter Persistent `DirectionDesignerAgent` (`tavern-direction-designer`).
  *
  * Visibility + Isolation hybrid lifecycle:
  * - Wake 1 (fresh chapter session, when Story parent is live): starts via
@@ -268,7 +268,7 @@ function resolveDirectionTargetFromAgent(
  * - Uplink: trimmed delta `DirectorWakePacket` via `wake()` (or silent `injectDelta()`).
  * - Downlink: 3 lean tools (`set_chapter_direction`, `set_stage_cue`, `keep_direction`).
  */
-export class DirectionDesignerAgent extends TarvenAgent {
+export class DirectionDesignerAgent extends TavernAgent {
   readonly role: ModelRole = 'direction' as unknown as ModelRole;
   readonly presetId = DIRECTION_DESIGNER_PRESET_ID;
   readonly useBuiltinWorkspaceTools = false;
@@ -576,7 +576,7 @@ export class DirectionDesignerAgent extends TarvenAgent {
 
   private resolveParentAgent(
     ctx: any,
-    ws: TarvenHostRuntime['workspace'],
+    ws: TavernHostRuntime['workspace'],
     gameId: string,
     chapterId: string,
     explicitParentSessionId?: string,
@@ -596,7 +596,7 @@ export class DirectionDesignerAgent extends TarvenAgent {
 
   private resolveAgentOptions(
     ctx: any,
-    config: Partial<TarvenPluginConfig> | undefined,
+    config: Partial<TavernPluginConfig> | undefined,
     parent?: Agent,
   ): AgentOptions {
     const defaultModelService = getOptionalService(ctx, 'agentDefaultModel');
@@ -663,7 +663,7 @@ export class DirectionDesignerAgent extends TarvenAgent {
 
   /**
    * Lazily resolve, resume, or create a standalone persistent DSH agent for this chapter.
-   * Mounts the `tarven-direction-designer` preset on BOTH `create` and `resume`.
+   * Mounts the `tavern-direction-designer` preset on BOTH `create` and `resume`.
    */
   async ensureSession(
     gameId: string,
@@ -807,7 +807,7 @@ export class DirectionDesignerAgent extends TarvenAgent {
     live.inject(
       createUserMessage({
         content: [{ type: 'text', text }],
-        source: { kind: 'tarven-direction-delta' } as any,
+        source: { kind: 'tavern-direction-delta' } as any,
       }),
     );
     return true;

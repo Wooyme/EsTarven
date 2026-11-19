@@ -17,9 +17,9 @@ export const OBSERVER_DOMAIN_READ_TOOLS: Readonly<Record<ObserverDomain, readonl
  * The model never supplies `gameId`, preventing cross-game reads.
  */
 export function resolveObserverGameId(ctx: Context, exec: ToolRunContext): string {
-  const host = ctx.tarven;
+  const host = ctx.tavern;
   if (!host) {
-    throw new Error('Tarven 运行时尚未就绪');
+    throw new Error('Tavern 运行时尚未就绪');
   }
   const agent = exec.agent as any;
   const session = agent?.session;
@@ -59,7 +59,7 @@ export function resolveObserverGameId(ctx: Context, exec: ToolRunContext): strin
 }
 
 async function findMessageInGameSessions(ctx: Context, gameId: string, messageId: string): Promise<string | undefined> {
-  const host = ctx.tarven;
+  const host = ctx.tavern;
   const anyCtx = ctx as any;
   const game = host.workspace.getGame(gameId);
   const candidateSessionIds = [
@@ -134,7 +134,7 @@ export function createObserverReadTools(ctx: Context, domain: ObserverDomain): T
         throw new Error('messageId 不能为空');
       }
       const snapshot =
-        ctx.tarven.workspace.readTextSnapshot(gameId, messageId) ??
+        ctx.tavern.workspace.readTextSnapshot(gameId, messageId) ??
         (await findMessageInGameSessions(ctx, gameId, messageId));
       if (!snapshot) {
         throw new Error(`未找到消息原文：${messageId}`);
@@ -166,7 +166,7 @@ export function createObserverReadTools(ctx: Context, domain: ObserverDomain): T
           const gameId = resolveObserverGameId(ctx, exec);
           const id = args.characterId.trim();
           if (!id) throw new Error('characterId 不能为空');
-          const ws = ctx.tarven.workspace;
+          const ws = ctx.tavern.workspace;
           if (ws.hasCharacter(gameId, id)) {
             const card = ws.getCharacter(gameId, id);
             return `# ${card.name}（性别：${card.gender}）\n\n${card.content}`;
@@ -206,7 +206,7 @@ export function createObserverReadTools(ctx: Context, domain: ObserverDomain): T
           const gameId = resolveObserverGameId(ctx, exec);
           const id = args.sceneId.trim();
           if (!id) throw new Error('sceneId 不能为空');
-          const scene = ctx.tarven.workspace.getScene(gameId, id);
+          const scene = ctx.tavern.workspace.getScene(gameId, id);
           return [
             `# ${scene.name}（类型：${scene.spaceType}，归属：${scene.ownerName}）`,
             `## 空间结构\n${scene.structure}`,
@@ -233,7 +233,7 @@ export function createObserverReadTools(ctx: Context, domain: ObserverDomain): T
         isConcurrencySafe: () => true,
         async execute(args, exec) {
           const gameId = resolveObserverGameId(ctx, exec);
-          const ws = ctx.tarven.workspace;
+          const ws = ctx.tavern.workspace;
           const id = args.settingId?.trim();
           if (!id || id === 'world' || id === 'WORLD.md') {
             const worldMd = ws.readWorldMd(gameId).trim();

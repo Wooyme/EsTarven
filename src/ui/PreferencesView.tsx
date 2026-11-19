@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { cleanNarrativeMarkdown, SafeMarkdown } from './markdown.tsx';
 import { OBSERVER_DOMAINS, type ObserverDomain } from './remote.ts';
-import { type TarvenUiController, useTarvenStore } from './store.ts';
+import { type TavernUiController, useTavernStore } from './store.ts';
 
 export interface PreferencesViewProps {
   sessionId: string;
-  controller: TarvenUiController;
+  controller: TavernUiController;
 }
 
 const DOMAIN_TITLES: Record<ObserverDomain, string> = {
@@ -17,8 +17,8 @@ const DOMAIN_TITLES: Record<ObserverDomain, string> = {
   writing: '文笔偏好',
 };
 
-export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesViewProps) {
-  const dashboard = useTarvenStore(controller, (s) => s.dashboards.get(sessionId));
+export function TavernPreferencesTabView({ sessionId, controller }: PreferencesViewProps) {
+  const dashboard = useTavernStore(controller, (s) => s.dashboards.get(sessionId));
   const [selectedSubTab, setSelectedSubTab] = useState<'direction' | 'longterm'>();
   const [directionInput, setDirectionInput] = useState('');
   const [longTermDomain, setLongTermDomain] = useState<ObserverDomain>('plot');
@@ -59,7 +59,7 @@ export function TarvenPreferencesTabView({ sessionId, controller }: PreferencesV
     (game.coCreationSessionId === sessionId && combinedLongTermMarkdown ? 'longterm' : 'direction');
 
   return (
-    <div className="tv-peer-tab-view" data-testid="tarven-preferences-view">
+    <div className="tv-peer-tab-view" data-testid="tavern-preferences-view">
       <div className="tv-subtab-bar" role="tablist" aria-label="阅读偏好分类">
         <button
           type="button"
