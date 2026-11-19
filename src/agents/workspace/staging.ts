@@ -18,7 +18,6 @@ import {
   writeFileAtomic,
 } from './markdown.ts';
 import { assertSafeId, type WorkspacePaths } from './paths.ts';
-import type { CharacterProposalRecord } from './types.ts';
 import {
   getCharacter,
   getScene,
@@ -30,31 +29,55 @@ import {
   upsertSubject,
 } from './world.ts';
 
+export const CHARACTER_PROPOSAL_SECTIONS = [
+  '性格',
+  '外貌',
+  '常穿的打扮',
+  '日常的身份',
+] as const;
+
+export type CharacterProposalSection = (typeof CHARACTER_PROPOSAL_SECTIONS)[number];
+
+const ALLOWED_CHARACTER_PROPOSAL_SECTIONS = new Set<string>(CHARACTER_PROPOSAL_SECTIONS);
+
+export interface CharacterProposalPublicFields {
+  name: string;
+  gender: string;
+  ageRange: string;
+  personality: string;
+  appearance: string;
+  usualAttire: string;
+  dailyIdentity: string;
+  content: string;
+}
+
+export interface CharacterProposal extends CharacterProposalPublicFields {
+  explorationKeywords: string[];
+  rationale: string;
+}
+
 export function writeCharacterProposal(
   paths: WorkspacePaths,
   gameId: string,
   reviewId: string,
-  proposal: CharacterProposalRecord,
+  proposal: CharacterProposal,
 ): string {
   const dir = paths.stagingDir(gameId, reviewId);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'PROPOSAL.md');
   const sections: [string, string][] = [
-    ['身份与背景', proposal.identity.trim()],
-    ['外貌与穿搭', proposal.appearance.trim()],
-    ['性格与处事', proposal.personality.trim()],
+    ['性格', proposal.personality.trim()],
+    ['外貌', proposal.appearance.trim()],
+    ['常穿的打扮', proposal.usualAttire.trim()],
+    ['日常的身份', proposal.dailyIdentity.trim()],
   ];
-  if (proposal.heldItemsAndInfo?.trim()) {
-    sections.push(['相关线索与物品', proposal.heldItemsAndInfo.trim()]);
-  }
   writeFileAtomic(
     file,
     serializeMarkdownDocument({
       frontmatter: {
         name: proposal.name.trim(),
         gender: proposal.gender.trim() || '未知',
-        affiliations: proposal.affiliations,
-        candidateKeywords: proposal.candidateKeywords,
+        ageRange: proposal.ageRange.trim(),
         explorationKeywords: proposal.explorationKeywords,
         rationale: proposal.rationale.trim(),
       },
@@ -69,7 +92,7 @@ export function parseCharacterProposal(
   paths: WorkspacePaths,
   gameId: string,
   reviewId: string,
-): CharacterProposalRecord {
+): CharacterProposal {
   const file = path.join(paths.stagingDir(gameId, reviewId), 'PROPOSAL.md');
   if (!fs.existsSync(file)) {
     throw new Error('未找到人物提案文件 PROPOSAL.md，请先在当前目录写入 PROPOSAL.md');
@@ -77,32 +100,50 @@ export function parseCharacterProposal(
   const doc = parseMarkdownDocument(fs.readFileSync(file, 'utf-8'));
   const name = ((typeof doc.frontmatter.name === 'string' ? doc.frontmatter.name : '') || doc.title).trim();
   const gender = (typeof doc.frontmatter.gender === 'string' ? doc.frontmatter.gender : '').trim();
-  const identity = sectionOf(doc, ['身份与背景', '身份']).trim();
-  const appearance = sectionOf(doc, ['外貌与穿搭', '外貌']).trim();
-  const personality = sectionOf(doc, ['性格与处事', '性格']).trim();
-  const heldItemsAndInfo = sectionOf(doc, ['相关线索与物品', '所持信息与器物']).trim();
+  const ageRange = (typeof doc.frontmatter.ageRange === 'string' ? doc.frontmatter.ageRange : '').trim();
+
   if (!name) throw new Error('PROPOSAL.md 缺少人物姓名（name 或一级标题）');
   if (!gender) throw new Error('PROPOSAL.md 缺少 frontmatter 字段 gender');
-  if (!identity || !appearance || !personality) {
-    throw new Error('PROPOSAL.md 必须包含「## 身份与背景」「## 外貌与穿搭」「## 性格与处事」三个完整章节');
+  if (!ageRange) throw new Error('PROPOSAL.md 缺少 frontmatter 字段 ageRange');
+
+  for (const heading of doc.sections.keys()) {
+    if (!ALLOWED_CHARACTER_PROPOSAL_SECTIONS.has(heading)) {
+      throw new Error(
+        `PROPOSAL.md 包含未允许的章节「## ${heading}」，仅允许严格使用「## 性格」「## 外貌」「## 常穿的打扮」「## 日常的身份」四个章节。`,
+      );
+    }
   }
-  const affiliations = asStringArray(doc.frontmatter.affiliations).filter((id) => hasSubject(paths, gameId, id));
-  const candidateKeywords = asStringArray(doc.frontmatter.candidateKeywords);
+
+  const personality = sectionOf(doc, ['性格']).trim();
+  const appearance = sectionOf(doc, ['外貌']).trim();
+  const usualAttire = sectionOf(doc, ['常穿的打扮']).trim();
+  const dailyIdentity = sectionOf(doc, ['日常的身份']).trim();
+
+  const missing: string[] = [];
+  if (!personality) missing.push('## 性格');
+  if (!appearance) missing.push('## 外貌');
+  if (!usualAttire) missing.push('## 常穿的打扮');
+  if (!dailyIdentity) missing.push('## 日常的身份');
+  if (missing.length > 0) {
+    throw new Error(
+      `PROPOSAL.md 缺少必填章节：${missing.join('、')}（必须完整包含「## 性格」「## 外貌」「## 常穿的打扮」「## 日常的身份」）。`,
+    );
+  }
+
   const explorationKeywords = asStringArray(doc.frontmatter.explorationKeywords);
   const rationale = typeof doc.frontmatter.rationale === 'string' ? doc.frontmatter.rationale.trim() : '';
 
   return {
     name,
     gender,
-    identity,
-    appearance,
+    ageRange,
     personality,
-    ...(heldItemsAndInfo ? { heldItemsAndInfo } : {}),
-    affiliations,
-    content: doc.body,
-    candidateKeywords,
+    appearance,
+    usualAttire,
+    dailyIdentity,
     explorationKeywords,
     rationale,
+    content: doc.body,
   };
 }
 
@@ -136,13 +177,11 @@ export function promoteCharacterProposal(
 
   const charId = assertSafeId(options.charId ?? `char-${crypto.randomUUID().slice(0, 8)}`, '人物 ID');
   const sections: [string, string][] = [
-    ['身份与背景', proposal.identity],
-    ['外貌与穿搭', proposal.appearance],
-    ['性格与处事', proposal.personality],
+    ['性格', proposal.personality],
+    ['外貌', proposal.appearance],
+    ['常穿的打扮', proposal.usualAttire],
+    ['日常的身份', proposal.dailyIdentity],
   ];
-  if (proposal.heldItemsAndInfo) {
-    sections.push(['相关线索与物品', proposal.heldItemsAndInfo]);
-  }
 
   writeFileAtomic(
     path.join(paths.charactersDir(gameId), `${charId}.md`),
@@ -151,7 +190,7 @@ export function promoteCharacterProposal(
         id: charId,
         name: proposal.name,
         gender: proposal.gender,
-        affiliations: proposal.affiliations,
+        ageRange: proposal.ageRange,
       },
       title: proposal.name,
       sections,
@@ -162,8 +201,7 @@ export function promoteCharacterProposal(
     id: charId,
     name: proposal.name,
     kind: 'individual',
-    knownFacts: `${proposal.identity}\n${proposal.personality}`.trim(),
-    ...(proposal.heldItemsAndInfo ? { heldItemsAndInfo: proposal.heldItemsAndInfo } : {}),
+    knownFacts: `${proposal.dailyIdentity}\n${proposal.personality}`.trim(),
   });
 
   if (options.fromSubjectId) {

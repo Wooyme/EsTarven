@@ -175,7 +175,7 @@ export class SaveDeletion {
       ...this.workspace.listChapters(gameId).flatMap(chapter => [
         chapter.sessionId,
         chapter.summarySessionId,
-        chapter.wishAssistantSessionId,
+        this.workspace.readDirectionChannelState(gameId, chapter.id).sessionId,
       ]),
     ].filter((id): id is string => Boolean(id)).map(SessionId);
   }

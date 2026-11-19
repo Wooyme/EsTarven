@@ -22,7 +22,7 @@ function resolvePlayingChapterContext(host: TarvenHostRuntime, exec: any) {
     throw new Error('缺少当前故事会话标识');
   }
   const binding = host.resolveSession(sessionId);
-  if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+  if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
     throw new Error('该工具仅适用于进行中的故事章节会话');
   }
   const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
@@ -56,16 +56,17 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
   const designCharacter = defineTool({
     name: 'design_character',
     description:
-      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人或仅以职业称呼的简短互动无需调用），或需要正式命名、展开独立性格背景的已有简单人物记录生成去文风的结构化人物设定提案（词汇与短句事实底稿）。调用参数严禁夹带文风或文笔要求；等待玩家在界面确认接受后保存，正文中需依据玩家文笔偏好自然展开叙述；若玩家拒绝，不得采用该提案或自动重新调用。',
+      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人无需调用），或需正式命名的简单人物记录生成独立人物卡（仅含性格、外貌、常穿的打扮、日常的身份）。只需传性别、大概年龄及必要的客观已知事实约束，严禁传入剧情上下文、世界背景或文风要求；若拿到与当前处境反差很大的「日常的身份/性格」，请保留其原本底色不磨平，通过调整后续走势或补一句自然的前序契机让她融入现场。',
     parameters: {
-      worldContext: strParam('当前故事情境与人物出场契机（仅填客观情境事实，严禁传入文风、文笔或修辞要求）', true),
-      roleInStory: strParam('该人物在当下情境中的定位与互动关系（仅填客观定位与关系，严禁传入文风或行文要求）', true),
+      gender: strParam('人物性别（如：女 / 男 / 未知）', true),
+      ageRange: strParam('大概年龄段（如：二十岁出头 / 三十岁左右 / 少女 / 中年）', true),
       subjectId: strParam('若基于已有简单记录深化，填写对应记录编号；全新人物省略'),
-      constraints: strParam('正文中已提及的称呼、外貌细节或其他已知事实约束（仅限客观事实，严禁传入文风、文笔或修辞要求）'),
+      constraints: strParam('已知事实约束（仅限客观事实，严禁传入文风、文笔或剧情指令）'),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(
-      args: { worldContext: string; roleInStory: string; subjectId?: string; constraints?: string },
+      args: { gender: string; ageRange: string; subjectId?: string; constraints?: string },
       exec: any,
     ) {
       const host = runtime();
@@ -78,8 +79,8 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
         chapterId: chapter.id,
         parentSessionId: sessionId,
         callId: String(exec?.callId ?? `call-${Date.now()}`),
-        worldContext: args.worldContext,
-        roleInStory: args.roleInStory,
+        gender: args.gender,
+        ageRange: args.ageRange,
         ...(args.subjectId?.trim() ? { subjectId: args.subjectId.trim() } : {}),
         ...(args.constraints?.trim() ? { constraints: args.constraints.trim() } : {}),
         operationSeq,
@@ -100,6 +101,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       spatialConstraints: strParam('正文中已确定的方位、陈设或环境细节约束（仅限客观物理与情境事实，严禁传入文风、文笔或修辞要求）'),
     },
     output: renderText,
+    isConcurrencySafe: () => false,
     async execute(
       args: { name: string; spaceType: string; parentSceneId?: string; spatialConstraints?: string },
       exec: any,
@@ -160,6 +162,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       entityId: strParam('档案编号', true),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { entityId: string }, exec: any) {
       const host = runtime();
       const { gameId, chapter } = resolvePlayingChapterContext(host, exec);
@@ -212,6 +215,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       subjectId: strParam('记录编号', true),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { subjectId: string }, exec: any) {
       const host = runtime();
       const { gameId, chapter } = resolvePlayingChapterContext(host, exec);
@@ -245,6 +249,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       offset: numParam('起始偏移，默认 0'),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { subjectId?: string; archiveId?: string; offset?: number }, exec: any) {
       const host = runtime();
       const { gameId } = resolvePlayingChapterContext(host, exec);
@@ -275,6 +280,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       startLine: numParam('起始行号，默认 1'),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { archiveId: string; startLine?: number }, exec: any) {
       const host = runtime();
       const { gameId } = resolvePlayingChapterContext(host, exec);
@@ -306,6 +312,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       offset: numParam('起始偏移，默认 0'),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { offset?: number }, exec: any) {
       const host = runtime();
       const { gameId } = resolvePlayingChapterContext(host, exec);
@@ -333,6 +340,7 @@ export function createStoryTools(runtime: () => TarvenHostRuntime): ToolDefiniti
       archiveId: strParam('已归档章节编号', true),
     },
     output: renderText,
+    isConcurrencySafe: () => true,
     async execute(args: { archiveId: string }, exec: any) {
       const host = runtime();
       const { gameId } = resolvePlayingChapterContext(host, exec);

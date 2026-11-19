@@ -1175,12 +1175,41 @@ export class ArchiveAgent extends TarvenAgent {
     if (chapter.summarySessionId) {
       ctx.subagents?.interrupt?.(chapter.summarySessionId, { kind: 'user' });
       ctx.agents?.get?.(chapter.summarySessionId)?.cancel?.({ kind: 'user' });
+      this.purgeParentSettlementNotices(ctx, chapter.sessionId, chapter.summarySessionId);
     }
     const updated = host.workspace.updateChapter(params.gameId, params.chapterId, (c) => {
       delete c.summarySessionId;
       c.status = 'playing';
     });
     return { ...(updated.sessionId ? { sessionId: updated.sessionId } : {}) };
+  }
+
+  private purgeParentSettlementNotices(
+    ctx: any,
+    parentSessionId: string | undefined,
+    childSessionId: string,
+  ): void {
+    if (!parentSessionId) return;
+    const parentInbox = ctx.agents?.get?.(parentSessionId)?.inbox;
+    if (!parentInbox || typeof parentInbox.remove !== 'function') return;
+    for (const list of [parentInbox.nextTurn, parentInbox.nextStep]) {
+      if (!Array.isArray(list)) continue;
+      for (const msg of [...list]) {
+        const src = msg?.source;
+        if (
+          src &&
+          (src.kind === 'subagent-settled' || src.kind === 'agent-message') &&
+          (!src.senderSessionId || src.senderSessionId === childSessionId) &&
+          msg?.id
+        ) {
+          try {
+            parentInbox.remove(msg.id);
+          } catch {
+            // Ignore already-claimed inbox entries
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -1241,6 +1270,8 @@ export class ArchiveAgent extends TarvenAgent {
 
     const ctx = host.ctx as any;
     ctx.subagents?.interrupt?.(summarySessionId, { kind: 'user' });
+    this.purgeParentSettlementNotices(ctx, chapter.sessionId, summarySessionId);
+    await host.onChapterArchived?.(params.gameId, params.chapterId, published.continuation);
     return published;
   }
 }

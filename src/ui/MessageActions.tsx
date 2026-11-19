@@ -67,7 +67,7 @@ export function TarvenAssistantMessageActions({
 
   const game = dashboard?.game;
   const chapter = dashboard?.chapter;
-  if (!game || !chapter || chapter.summarySessionId === sessionId || chapter.wishAssistantSessionId === sessionId) {
+  if (!game || !chapter || chapter.summarySessionId === sessionId) {
     return null;
   }
 

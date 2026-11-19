@@ -21,6 +21,7 @@ import {
 } from '../../ui/remote.ts';
 import {
   TarvenAgent,
+  getOptionalService,
   resolveModelRoute,
   type AgentRunTarget,
   type CharacterHypothesisItem,
@@ -205,9 +206,21 @@ export function parseObserverAnalysis(raw: unknown, domain: ObserverDomain): Ext
   };
 }
 
+export const MAX_SUMMARY_BULLETS = 10;
+
+function countMarkdownBullets(content: string): number {
+  let count = 0;
+  for (const line of content.split(/\r?\n/)) {
+    if (/^[ \t]*(?:[-*+•]|\d+[.)、])\s+\S/.test(line)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
- * Verify that an Observer's Markdown documents exist, `SUMMARY.md` is non-empty,
- * and no file exposes machine IDs, hashes, numeric confidence scores, or internal filenames.
+ * Verify that an Observer's Markdown documents exist, `SUMMARY.md` is non-empty and within the
+ * concise bullet cap, and no file exposes machine IDs, hashes, numeric confidence scores, or internal filenames.
  */
 export function validateObserverDirectory(cwd: string): string | undefined {
   const requiredFiles = ['SUMMARY.md', 'MEMORY.md', 'HYPOTHESES.md'] as const;
@@ -217,8 +230,14 @@ export function validateObserverDirectory(cwd: string): string | undefined {
       return `缺少偏好文件 ${fileName}，请确保当前目录下存在 MEMORY.md、HYPOTHESES.md、SUMMARY.md`;
     }
     const content = fs.readFileSync(filePath, 'utf-8');
-    if (fileName === 'SUMMARY.md' && content.trim().length === 0) {
-      return 'SUMMARY.md 不能为空文件，请保留标题与精炼摘要内容';
+    if (fileName === 'SUMMARY.md') {
+      if (content.trim().length === 0) {
+        return 'SUMMARY.md 不能为空文件，请保留标题与精炼摘要内容';
+      }
+      const bulletCount = countMarkdownBullets(content);
+      if (bulletCount > MAX_SUMMARY_BULLETS) {
+        return `SUMMARY.md 要点过多（当前 ${bulletCount} 条，硬上限 ${MAX_SUMMARY_BULLETS} 条），请合并同类项并精炼为跨场景可迁移的抽象偏好`;
+      }
     }
     const leakError = firstMetadataLeakMessage(content, {
       label: fileName,
@@ -262,20 +281,23 @@ export abstract class ObserverAgent extends TarvenAgent {
 
   override buildSystemPrompt(): string {
     const readToolNames = OBSERVER_DOMAIN_READ_TOOLS[this.domain].join('、');
-    return [
-      `你是负责「${this.domainTitle}」领域的阅读偏好观察员。`,
-      this.buildDomainGuidelines().trim(),
-      `## 工作边界与文件维护规范
-1. 本次仅分析玩家在本领域提交的显式反馈；不构思新设定、不改写故事世界、不推进剧情。
-2. 可按需调用只读工具（${readToolNames}）查阅当前篇章的消息快照或对应设定资料。评价对象为 story_message 时，messageId 即其对象 ID；设定资料反映当前状态，分析玩家感受时以实际曝光与玩家原话为准。
-3. 保留证据中已知人物、店铺、群体或其他具体主体的自然归属语境；情况不明时保持留白，绝不自行编造背景或套用宏大阵营叙事。
-4. 不要求、不建议任何多章节长线规划或埋设伏笔；偏好结论聚焦当下情境体验、具体条件、反例与适用语境。
-5. 使用当前工作目录下的 bash、read、write、edit、apply_patch 工具直接维护 MEMORY.md（精炼长期结论）、HYPOTHESES.md（待验证假设与反证）、SUMMARY.md（供后续创作参考的简短摘要）。
-   - 先读取现有文件再修改，保留与本次反馈无关的有效经验，合并同类项并精炼篇幅，避免无限追加；若是重试运行，请核对现有内容避免重复写入。
-   - 若本次反馈的 scope 为 current_game（仅限本局调整），请只记录或校准参考假设，不要修改 SUMMARY.md。
-   - 三份 Markdown 文档严禁写入任何事件编号（如 evt-...）、假设编号（如 hyp-...）、对象 ID、哈希值、数值化置信度（如 0.8 或 80%）或内部文件名（如 MEMORY.md、SUMMARY.md、PROFILE.md）。
-6. 完成文件检查与更新后，调用一次 structured_output 提交本次分析摘要（仅用于追加事件日志，宿主不会用返回值覆盖你维护的 Markdown 文件）。`,
-    ].join('\n\n');
+    return `<role>
+你是「${this.domainTitle}」领域阅读偏好观察员。只提炼玩家跨场景可迁移的抽象偏好；不构思新设定、不改写世界、不推进剧情、不规划多章长线或埋设伏笔。
+${this.buildDomainGuidelines().trim()}
+</role>
+
+<rules>
+1. 四维抽象：写入 MEMORY.md、HYPOTHESES.md、SUMMARY.md 的每条偏好必须落在「情绪的 / 美感的 / 文学的 / 逻辑的」四维上，剥离单幕细节，确保能跨场景迁移。
+2. 抽象不等于高雅：直白、狗血、恶趣味、低俗爽点只要可跨场景复用，就是合格的抽象偏好；严禁绑定具体单幕的道具、人物名、地名或琐碎清点动作。
+3. 核对证据：按需调用只读工具（${readToolNames}）查阅原话或档案（story_message 的对象标识即 messageId）；仅据玩家真实反馈归纳，保留已知主体的自然归属，不脑补背景或套用宏大叙事。
+4. 直接维护文件：使用当前目录的 bash 与文件读写编辑工具先读后改 MEMORY.md（长期稳定偏好）、HYPOTHESES.md（待验假设与反例）、SUMMARY.md（供后续创作参考的摘要）；保留与本次反馈不冲突的既有摘要条目，合并同类项，重试时避免重复写入。scope 为 current_game 时勿改 SUMMARY.md。
+5. 洁净规范：三份文档严禁写入事件编号、假设编号、对象 ID、哈希、数值置信度（如 0.8 或 80%）或内部文件名。
+</rules>
+
+<output>
+- SUMMARY.md 硬上限：≤ 8～10 条精炼抽象要点，零人物名、零地名、零单幕具体道具。
+- 文件更新并自检无误后，调用一次 structured_output 提交分析摘要（仅记事件日志，宿主不会覆盖你维护的文件）。
+</output>`;
   }
 
   override validateTurnStop(agent: Agent): string | undefined {
@@ -312,16 +334,21 @@ export abstract class ObserverAgent extends TarvenAgent {
     const effectiveTimeoutMs = params.timeoutMs ?? this.resolveTimeoutMs();
     const host = this.runtime();
     const ctx = host.ctx as any;
-    const parent: Agent | undefined = params.parentSessionId ? ctx.agents?.get?.(params.parentSessionId) : undefined;
+    const agentsService = getOptionalService(ctx, 'agents');
+    const subagentsService = getOptionalService(ctx, 'subagents');
+    const parent: Agent | undefined = params.parentSessionId
+      ? agentsService?.get?.(params.parentSessionId)
+      : undefined;
 
-    if (parent && ctx.subagents) {
+    if (parent && subagentsService?.startActivation) {
       return super.runOneShotSubagent<TStructured>({ ...params, timeoutMs: effectiveTimeoutMs });
     }
 
-    // Cold-parent execution with full ObjectJsonSchema registration & turn conclusion on structured_output
+    // Cold-parent / headless fallback with full ObjectJsonSchema registration & turn conclusion on structured_output
     if (!this.presetId) {
       throw new Error(`${this.role} 未配置 presetId`);
     }
+    const presetId = this.presetId;
     const timeoutController = new AbortController();
     const signal = AbortSignal.any([timeoutController.signal, ...(params.signal ? [params.signal] : [])]);
     const timer = setTimeout(
@@ -332,7 +359,8 @@ export abstract class ObserverAgent extends TarvenAgent {
     try {
       signal.throwIfAborted();
       const childSessionId = crypto.randomUUID() as any;
-      const fallbackModel = ctx.agentDefaultModel?.currentSelection?.() ?? {};
+      const defaultModelService = getOptionalService<{ currentSelection?: () => any }>(ctx, 'agentDefaultModel');
+      const fallbackModel = parent?.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
       let capturedStructured: TStructured | undefined;
 
       const domain = this.domain;
@@ -341,14 +369,17 @@ export abstract class ObserverAgent extends TarvenAgent {
         meta: {
           cwd: params.cwd,
           origin: 'subagent',
-          agentPreset: this.presetId,
-          ...(params.parentSessionId ? { parentSession: params.parentSessionId } : {}),
+          agentPreset: presetId,
         },
         agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
         signal,
         setup: async (agentCtx: Context) => {
-          if (ctx.agentPresets) {
-            await ctx.agentPresets.mount(agentCtx, this.presetId);
+          const presetRegistry = getOptionalService<{ mount?: (c: Context, id: string) => Promise<unknown> }>(
+            ctx,
+            'agentPresets',
+          );
+          if (presetRegistry?.mount) {
+            await presetRegistry.mount(agentCtx, presetId);
           } else {
             await this.installPreset(agentCtx);
           }
@@ -463,7 +494,7 @@ function buildFeedbackTaskPrompt(params: {
     `### 当前 SUMMARY.md\n\`\`\`markdown\n${docs.summaryMd.trim()}\n\`\`\``,
     `### 当前 HYPOTHESES.md\n\`\`\`markdown\n${docs.hypothesesMd.trim()}\n\`\`\``,
     `### 当前 MEMORY.md\n\`\`\`markdown\n${docs.memoryMd.trim()}\n\`\`\``,
-    '请先使用工具按需查阅上下文并更新当前目录下的偏好文档，确认无编号、无哈希、无数值置信度后，调用 structured_output 提交分析结果。',
+    '请先按需查阅上下文，再将玩家反馈抽象为跨场景可迁移的偏好（情绪的/美感的/文学的/逻辑的；不绑定人物名、地名或单幕道具）并更新当前目录文档（保留与本次反馈不冲突的既有 SUMMARY.md 条目）。确认 SUMMARY.md 不超过 10 条且三份文档无编号、哈希、数值置信度或内部文件名后，调用 structured_output 提交分析结果。',
   );
 
   return lines.join('\n\n');

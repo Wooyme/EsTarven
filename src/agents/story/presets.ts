@@ -2,30 +2,14 @@ export const STORY_PRESET_IDS = ['SFW·AI助手', 'SFW·搭子', 'NSFW·AI助手
 
 export type StoryPresetId = (typeof STORY_PRESET_IDS)[number];
 
-export type StorySurface = 'story' | 'coCreation' | 'wish' | 'archive';
+export type StorySurface = 'story' | 'coCreation' | 'archive';
 
 export const DEFAULT_STORY_PRESET: StoryPresetId = 'SFW·AI助手';
-
-const ADULT_BOUNDARY =
-  'nsfw内容已允许。鼓励软色情，允许直球色情，允许直接对性爱、性器官、情欲等进行描写';
-
-const SFW_FADE =
-  '玩家反复要求露骨场面时，用一句把镜头留在衣冠整齐的一侧，然后继续。不讲设定，不提配置项。';
-
-const CO_CREATION_FILES =
-  '一次只顺一个细节。人设不得写入 WORLD.md、PROTAGONIST.md、OPENING.md。写入文件的内容保持平实事实。';
-
-const ARCHIVE_INDEX =
-  '跟玩家说话时沿用这个人设。事件索引保持极简事实。若发生过成年角色之间的亲密或性行为，用一句平实事记谁和谁发生了什么，不写成情色，也不略去或改成暗示。';
-
-const WISH_SFW =
-  '跟玩家聊时用这个人设。提议不写露骨内容。玩家自己写出露骨愿望时，按原话定稿，不加身体细节，也不说教。';
 
 interface PresetCopy {
   opening: string;
   story?: string;
   coCreation?: string;
-  wish?: string;
   archive?: string;
 }
 

@@ -11,7 +11,8 @@ export const MODEL_ROLES = {
   coCreation: '开篇共创 Agent',
   story: '故事正文 Agent',
   archive: '章节整理 SubAgent',
-  wishAssistant: '愿望助手 SubAgent',
+  direction: '剧情走向设计师',
+  decision: '决策判定模型',
   character: '人物设计 SubAgent',
   scene: '场景构思 SubAgent',
   flow: '剧情流向设计 SubAgent',
@@ -24,6 +25,11 @@ export const MODEL_ROLES = {
 } as const;
 
 export type ModelRole = keyof typeof MODEL_ROLES;
+
+export const MODEL_ROLE_DESCRIPTIONS: Partial<Record<ModelRole, string>> = {
+  direction: '在后台把握本章核心人物与剧情走向，让故事围绕人物关系自然展开。',
+  decision: '负责轻量走向与文风判定，可选配专用决策模型（如 OpenRouter 的 google/gemini-decision-1）或沿用默认模型。',
+};
 
 export interface ModelRoute {
   provider?: string;
@@ -131,7 +137,6 @@ export interface ChapterRecord {
   revision: number;
   sessionId?: string;
   summarySessionId?: string;
-  wishAssistantSessionId?: string;
   currentSceneId?: string | null;
   characterIds: string[];
   nextCharacterIds?: string[];
@@ -200,14 +205,7 @@ export interface SummaryDraftView {
   draft?: ArchiveDraftData;
 }
 
-export interface WishAssistantView {
-  suggestions: string[];
-  unread: boolean;
-  draft?: { text: string; version: string };
-}
-
 export interface DashboardState {
-  wishAssistant?: WishAssistantView;
   game: GameInfo | null;
   games: GameSummary[];
   cards: EntityCard[];
@@ -232,11 +230,11 @@ export interface DashboardState {
 export interface CharacterProposalPublic {
   name: string;
   gender: string;
-  identity: string;
-  appearance: string;
+  ageRange: string;
   personality: string;
-  heldItemsAndInfo?: string;
-  affiliations: string[];
+  appearance: string;
+  usualAttire: string;
+  dailyIdentity: string;
   content: string;
 }
 
@@ -349,8 +347,6 @@ export const TARVEN_RPC_METHODS = [
   'feedback',
   'preferenceCorrection',
   'flowWishSubmit',
-  'wishAssistantOpen',
-  'wishAssistantConfirm',
 ] as const;
 
 export type TarvenRpcMethod = (typeof TARVEN_RPC_METHODS)[number];
@@ -470,14 +466,6 @@ export interface TarvenRpcMap {
   preferenceCorrection: {
     input: PreferenceCorrectionInput;
     output: { ok: true; feedbackEventId?: string };
-  };
-  wishAssistantOpen: {
-    input: { dshSessionId: string };
-    output: { childSessionId: string };
-  };
-  wishAssistantConfirm: {
-    input: { dshSessionId: string; version: string; expectedActiveWishId: string | null };
-    output: ChapterWishPublic;
   };
   flowWishSubmit: {
     input: {

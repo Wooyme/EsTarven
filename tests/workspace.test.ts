@@ -5,12 +5,17 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { resolveModelRoute } from '../src/agents/base.ts';
 import { resolveDshProfile, setupDshProfile } from '../src/agents/profile.ts';
+import { MAX_SUMMARY_BULLETS, validateObserverDirectory } from '../src/agents/observers/base.ts';
 import {
+  DEFAULT_PROFILE_MD,
+  DEFAULT_WRITING_SUMMARY_MD,
   GameWorkspace,
+  isDefaultOnlyProfileMd,
   parseMarkdownDocument,
   serializeMarkdownDocument,
   writeFileAtomic,
 } from '../src/agents/workspace.ts';
+import { STRICT_NARRATIVE_LEAK_CATEGORIES, validateNoMetadataLeak } from '../src/validators/metadata-leak.ts';
 import { OBSERVER_DOMAINS, TARVEN_RPC_METHODS } from '../src/ui/remote.ts';
 
 function withTempWorkspace(fn: (ws: GameWorkspace, root: string) => void | Promise<void>) {
@@ -264,13 +269,12 @@ test(
     ws.writeCharacterProposal('g1', 'rev-char', {
       name: '阿瑟',
       gender: '男',
-      identity: '钟表铺学徒，擅长修复古董怀表。',
-      appearance: '棕发微卷，右眼常戴黄铜放大镜，手指沾有钟表油。',
-      personality: '专注寡言，聊起齿轮机械会滔滔不绝。',
-      heldItemsAndInfo: '正在检修林深留下的银壳怀表',
-      affiliations: [],
+      ageRange: '二十出头',
+      personality: '专注寡言，聊起齿轮机械会滔滔不绝',
+      appearance: '棕发微卷，鼻梁有雀斑，指节修长沾油污',
+      usualAttire: '深褐亚麻衬衫，棕色皮围裙，右眼挂黄铜放大镜',
+      dailyIdentity: '旧街区钟表铺学徒',
       content: '',
-      candidateKeywords: ['匠人', '沉静'],
       explorationKeywords: ['细节控'],
       rationale: '契合安静日常氛围',
     });
@@ -375,10 +379,10 @@ test(
     assert.equal(TARVEN_RPC_METHODS.includes('entitiesUpsert' as any), false);
     assert.equal(TARVEN_RPC_METHODS.includes('gamesCoCreateDraft' as any), false);
     assert.equal(TARVEN_RPC_METHODS.includes('flowWishSubmit'), true);
-    assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantOpen'));
-    assert.ok(TARVEN_RPC_METHODS.includes('wishAssistantConfirm'));
+    assert.equal(TARVEN_RPC_METHODS.includes('wishAssistantOpen' as any), false);
+    assert.equal(TARVEN_RPC_METHODS.includes('wishAssistantConfirm' as any), false);
     assert.ok(TARVEN_RPC_METHODS.includes('gamesDelete'));
-    assert.equal(TARVEN_RPC_METHODS.length, 23);
+    assert.equal(TARVEN_RPC_METHODS.length, 21);
   }),
 );
 
@@ -416,12 +420,12 @@ test(
     ws.writeCharacterProposal('g-flow', 'rev-c1', {
       name: '阿瑟',
       gender: '男',
-      identity: '- 钟表匠',
-      appearance: '- 银框眼镜',
-      personality: '- 温和',
-      affiliations: [],
+      ageRange: '二十多岁',
+      personality: '温和细心',
+      appearance: '短褐发，戴银框眼镜',
+      usualAttire: '灰马甲配白衬衫',
+      dailyIdentity: '修表匠',
       content: '',
-      candidateKeywords: [],
       explorationKeywords: [],
       rationale: '',
     });
@@ -546,12 +550,12 @@ test(
     ws.writeCharacterProposal('g-next-char', 'rev-arthur', {
       name: '阿瑟',
       gender: '男',
-      identity: '年轻修表匠',
-      appearance: '戴铜框眼镜',
+      ageRange: '二十出头',
       personality: '温和细心',
-      affiliations: [],
+      appearance: '戴铜框眼镜，肤色偏白',
+      usualAttire: '深蓝工装外套',
+      dailyIdentity: '年轻修表匠',
       content: '',
-      candidateKeywords: [],
       explorationKeywords: [],
       rationale: '',
     });
@@ -660,5 +664,60 @@ test(
     });
     assert.deepEqual(ch2.characterIds, ['char-arthur']);
     assert.deepEqual(ws.readChapter('g-next-char', ch2.id).characterIds, ['char-arthur']);
+  }),
+);
+
+test(
+  'New game without inheritance seeds default anti-AI-slop writing preference, while inheritance preserves custom or cleared writing SUMMARY.md',
+  withTempWorkspace((ws) => {
+    ws.createGame({ gameId: 'fresh-game', title: '新开篇章' });
+
+    const writingDocs = ws.readObserverDocs('fresh-game', 'writing');
+    assert.equal(writingDocs.summaryMd, DEFAULT_WRITING_SUMMARY_MD);
+    assert.equal(writingDocs.memoryMd, '# 长期偏好记忆\n');
+    assert.equal(writingDocs.hypothesesMd, '# 待验证偏好假设\n');
+    assert.equal(ws.readProfileMd('fresh-game'), DEFAULT_PROFILE_MD);
+    assert.equal(isDefaultOnlyProfileMd(ws.readProfileMd('fresh-game')), true);
+    assert.match(ws.readProfileMd('fresh-game'), /## 文笔偏好/);
+    assert.match(writingDocs.summaryMd, /不是……而是……/);
+    assert.match(writingDocs.summaryMd, /段尾总结升华/);
+
+    // Other 4 domains remain cleanly unseeded
+    for (const domain of OBSERVER_DOMAINS) {
+      if (domain === 'writing') continue;
+      const docs = ws.readObserverDocs('fresh-game', domain);
+      assert.equal(docs.summaryMd, '# 当前偏好摘要\n');
+      assert.equal(docs.memoryMd, '# 长期偏好记忆\n');
+      assert.equal(docs.hypothesesMd, '# 待验证偏好假设\n');
+    }
+
+    // Default preset satisfies bullet cap, directory validation, and zero metadata leaks
+    const bulletLines = DEFAULT_WRITING_SUMMARY_MD.split('\n').filter((line) => /^- \S/.test(line));
+    assert.ok(bulletLines.length >= 5 && bulletLines.length <= 7);
+    assert.ok(bulletLines.length <= MAX_SUMMARY_BULLETS);
+    assert.equal(validateObserverDirectory(ws.observerDir('fresh-game', 'writing')), undefined);
+    assert.deepEqual(
+      validateNoMetadataLeak(DEFAULT_WRITING_SUMMARY_MD, {
+        categories: STRICT_NARRATIVE_LEAK_CATEGORIES,
+      }),
+      [],
+    );
+
+    // Custom writing preference in source game is preserved untouched on inheritance
+    const customWritingSummary = '# 当前偏好摘要\n\n- 偏爱冷硬短句与高密度对白。\n';
+    writeFileAtomic(path.join(ws.observerDir('fresh-game', 'writing'), 'SUMMARY.md'), customWritingSummary);
+    const customProfile = ws.rebuildProfileMd('fresh-game');
+    assert.equal(isDefaultOnlyProfileMd(customProfile), false);
+
+    ws.createGame({ gameId: 'inherited-custom', title: '继承自定义', inheritFromGameId: 'fresh-game' });
+    assert.equal(ws.readObserverDocs('inherited-custom', 'writing').summaryMd, customWritingSummary);
+    assert.equal(ws.readProfileMd('inherited-custom'), customProfile);
+
+    // Explicitly cleared writing preference in source game is also preserved (not overwritten with default)
+    writeFileAtomic(path.join(ws.observerDir('fresh-game', 'writing'), 'SUMMARY.md'), '# 当前偏好摘要\n');
+    ws.rebuildProfileMd('fresh-game');
+    ws.createGame({ gameId: 'inherited-empty', title: '继承清空', inheritFromGameId: 'fresh-game' });
+    assert.equal(ws.readObserverDocs('inherited-empty', 'writing').summaryMd, '# 当前偏好摘要\n');
+    assert.equal(ws.readProfileMd('inherited-empty'), '# 阅读偏好画像\n');
   }),
 );

@@ -46,17 +46,37 @@ import {
 } from './chapters.ts';
 import {
   advanceChapterFlowNode,
+  appendArcLedger,
+  arcLedgerFilePath,
+  buildStoryDirectionPullBlock,
+  chapterDirectionDir,
+  chapterDirectionFilePath,
+  consumeStageCue,
   decrementChapterFlowTurn,
+  directionChannelStatePath,
   ensureChapterFlowSummary,
+  formatArcLedgerEntry,
   incrementChapterFlowTurn,
   parseFlowProposal,
   promoteFlowProposal,
+  readArcLedger,
+  readChapterDirection,
   readChapterFlow,
   readChapterFlowSummary,
+  readDirectionChannelState,
+  readStoryDirectionPullBlock,
   resetChapterFlowTimer,
+  writeChapterDirection,
   writeChapterFlow,
   writeChapterFlowSummary,
+  writeDirectionChannelState,
   writeFlowProposal,
+  type ArcLedgerEntry,
+  type ChapterDirection,
+  type ChapterDirectionInput,
+  type DirectionChannelState,
+  type DirectionLeadAction,
+  type StageCueState,
 } from './flow.ts';
 import {
   appendObservationEvent,
@@ -124,6 +144,43 @@ import {
 export * from './types.ts';
 export * from './paths.ts';
 export * from './markdown.ts';
+export {
+  MAX_ARC_LEDGER_CHAPTERS,
+  MAX_ARC_LEDGER_ENTRY_CHARS,
+  MAX_STAGE_CUE_CHARS,
+  MAX_STORY_PULL_BLOCK_CHARS,
+  appendArcLedger,
+  arcLedgerFilePath,
+  buildStoryDirectionPullBlock,
+  chapterDirectionDir,
+  chapterDirectionFilePath,
+  consumeStageCue,
+  directionChannelStatePath,
+  formatArcLedgerEntry,
+  readArcLedger,
+  readChapterDirection,
+  readDirectionChannelState,
+  readStoryDirectionPullBlock,
+  writeChapterDirection,
+  writeDirectionChannelState,
+  type ArcLedgerEntry,
+  type ChapterDirection,
+  type ChapterDirectionInput,
+  type DirectionChannelState,
+  type DirectionLeadAction,
+  type StageCueState,
+} from './flow.ts';
+export {
+  DEFAULT_PROFILE_MD,
+  DEFAULT_WRITING_SUMMARY_MD,
+  isDefaultOnlyProfileMd,
+} from './observers.ts';
+export {
+  CHARACTER_PROPOSAL_SECTIONS,
+  type CharacterProposal,
+  type CharacterProposalPublicFields,
+  type CharacterProposalSection,
+} from './staging.ts';
 
 /**
  * Markdown-first persistence layer for all games under `<workspaceRoot>/games/<gameId>/`.
@@ -562,6 +619,59 @@ export class GameWorkspace extends WorkspacePaths {
 
   resetChapterFlowTimer(gameId: string, chapterId: string): ChapterFlowState | null {
     return resetChapterFlowTimer(this, gameId, chapterId);
+  }
+
+  // ── Tier-1 Chapter Direction Channel (`chapters/<chapterId>/direction/`) & Arc Ledger ──
+
+  chapterDirectionDir(gameId: string, chapterId: string): string {
+    return chapterDirectionDir(this, gameId, chapterId);
+  }
+
+  readChapterDirection(gameId: string, chapterId: string): ChapterDirection | null {
+    return readChapterDirection(this, gameId, chapterId);
+  }
+
+  writeChapterDirection(
+    gameId: string,
+    chapterId: string,
+    input: ChapterDirectionInput & { updatedAt?: string },
+  ): ChapterDirection {
+    return writeChapterDirection(this, gameId, chapterId, input);
+  }
+
+  readDirectionChannelState(gameId: string, chapterId: string): DirectionChannelState {
+    return readDirectionChannelState(this, gameId, chapterId);
+  }
+
+  writeDirectionChannelState(
+    gameId: string,
+    chapterId: string,
+    state: DirectionChannelState,
+  ): DirectionChannelState {
+    return writeDirectionChannelState(this, gameId, chapterId, state);
+  }
+
+  consumeStageCue(
+    gameId: string,
+    chapterId: string,
+  ): { cue: string | null; remainingTurns: number; state: DirectionChannelState } {
+    return consumeStageCue(this, gameId, chapterId);
+  }
+
+  readStoryDirectionPullBlock(
+    gameId: string,
+    chapterId: string,
+    options?: { consumeCue?: boolean; maxChars?: number },
+  ): string {
+    return readStoryDirectionPullBlock(this, gameId, chapterId, options);
+  }
+
+  readArcLedger(gameId: string): string[] {
+    return readArcLedger(this, gameId);
+  }
+
+  appendArcLedger(gameId: string, entry: string | ArcLedgerEntry): string[] {
+    return appendArcLedger(this, gameId, entry);
   }
 
   // ── Dashboard State Aggregation ─────────────────────────────────────────────

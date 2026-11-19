@@ -8,6 +8,7 @@ import {
   type TarvenHostRuntime,
 } from '../base.ts';
 import { createCoCreationTools } from '../../tools/co-creation-tools.ts';
+import { isDefaultOnlyProfileMd } from '../workspace.ts';
 import { readStoryPreset, renderStoryPreset } from './presets.ts';
 
 const CO_CREATION_SYSTEM_PROMPT = `你的职责是开篇共创，在正式故事开始前陪伴玩家确立本篇的基础设定。
@@ -68,7 +69,7 @@ export class CoCreationAgent extends TarvenAgent {
       `当前 DIRECTION.md：\n${directionMd || '（尚未填写）'}`,
     ];
 
-    if (profileMd && profileMd !== '# 阅读偏好画像') {
+    if (profileMd && !isDefaultOnlyProfileMd(profileMd)) {
       parts.push(
         `既往阅读偏好参考（用于共创，以本篇明确表达的要求为准）：\n${profileMd}`,
       );

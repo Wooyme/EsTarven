@@ -18,6 +18,7 @@ import {
 } from '../ui/remote.ts';
 import {
   TarvenAgent,
+  getOptionalService,
   resolveModelRoute,
   type ConsultationReviewGatePort,
   type ObserverCoordinatorPort,
@@ -28,9 +29,22 @@ import {
 import {
   CharacterDesignerAgent,
   ConsultationReviewGate,
+  DIRECTION_DESIGNER_PRESET_ID,
+  DirectionDesignerAgent,
   FlowDesignerAgent,
   SceneDesignerAgent,
+  type DirectorDecisionSignals,
+  type DirectorFlowSnapshot,
+  type DirectorWakeReason,
 } from './designers/index.ts';
+import {
+  DEFAULT_OPENROUTER_DECISION_MODEL,
+  createDefaultDecisionEngine,
+  registerDefaultStoryDecisions,
+  type DecisionContext,
+  type DecisionEngine,
+  type DecisionTurnSnippet,
+} from '../decision/index.ts';
 import {
   CharacterObserverAgent,
   FlowObserverAgent,
@@ -48,12 +62,11 @@ import {
   effectiveAssistantMessageIds,
   extractChapterTranscript,
 } from './story/index.ts';
-import { WishAssistant, completedActionSeqs } from './story/wish-assistant.ts';
-import { GameWorkspace, type TranscriptTurnInput } from './workspace.ts';
+import { GameWorkspace, type ChapterDirection, type ChapterFlowState, type TranscriptTurnInput } from './workspace.ts';
 import { SaveDeletion, SaveDeletionError } from './save-deletion.ts';
 
 const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
-  'tarven-wish-assistant': 'wishAssistant',
+  [DIRECTION_DESIGNER_PRESET_ID]: 'direction',
   'tarven-archive': 'archive',
   'tarven-character': 'character',
   'tarven-scene': 'scene',
@@ -65,6 +78,8 @@ const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
   'tarven-scene-observer': 'sceneObserver',
   'tarven-writing-observer': 'writingObserver',
 };
+
+const PERIODIC_DIRECTION_CHECKIN_TURNS = 8;
 
 function inferFeedbackDomain(input: FeedbackInput): ObserverDomain | 'shared' {
   if (input.explicitDomain && OBSERVER_DOMAINS.includes(input.explicitDomain)) {
@@ -91,8 +106,8 @@ function inferFeedbackDomain(input: FeedbackInput): ObserverDomain | 'shared' {
 }
 
 /**
- * Polymorphic registry of all 10 Tarven `TarvenAgent` instances, model routing,
- * and Typert Remote host service (`ctx.tarven`).
+ * Polymorphic registry of all Tarven `TarvenAgent` instances, DecisionEngine,
+ * model routing, and Typert Remote host service (`ctx.tarven`).
  */
 export class TarvenService extends TypertRemoteService implements TarvenHostRuntime {
   readonly ctx: Context;
@@ -103,16 +118,20 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   readonly coCreationAgent: CoCreationAgent;
   readonly storyAgent: StoryAgent;
-  readonly wishAssistant: WishAssistant;
+  readonly directionDesigner: DirectionDesignerAgent;
+  readonly decisionEngine: DecisionEngine;
   private readonly submittingWishes = new Set<string>();
   readonly archiveAgent: ArchiveAgent;
   readonly characterDesigner: CharacterDesignerAgent;
   readonly sceneDesigner: SceneDesignerAgent;
   readonly flowDesigner: FlowDesignerAgent;
   readonly flowObserver: FlowObserverAgent;
-  readonly agentsByRole: Readonly<Record<ModelRole, TarvenAgent>>;
+  readonly agentsByRole: Readonly<Record<Exclude<ModelRole, 'decision'>, TarvenAgent>>;
 
   private readonly configuredTopLevelAgents = new Map<Agent, { key: string; dispose: () => void }>();
+  private readonly storyMicroAnchors = new Map<string, string>();
+  private readonly turnWokeDirection = new Set<string>();
+  private readonly disposeDefaultDecisions: () => void;
   private readonly saveDeletion: SaveDeletion;
 
   constructor(ctx: Context, config: TarvenPluginConfig) {
@@ -125,7 +144,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
     this.coCreationAgent = new CoCreationAgent(getRuntime);
     this.storyAgent = new StoryAgent(getRuntime);
-    this.wishAssistant = new WishAssistant(getRuntime, id => this.readSessionEvents(id));
+    this.directionDesigner = new DirectionDesignerAgent(getRuntime);
     this.archiveAgent = new ArchiveAgent(getRuntime);
     this.characterDesigner = new CharacterDesignerAgent(getRuntime);
     this.sceneDesigner = new SceneDesignerAgent(getRuntime);
@@ -142,7 +161,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       coCreation: this.coCreationAgent,
       story: this.storyAgent,
       archive: this.archiveAgent,
-      wishAssistant: this.wishAssistant,
+      direction: this.directionDesigner,
       character: this.characterDesigner,
       scene: this.sceneDesigner,
       flow: this.flowDesigner,
@@ -155,17 +174,165 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     };
 
     this.observers = new ObserverCoordinator(getRuntime);
-    this.saveDeletion = new SaveDeletion(ctx, this.workspace, gameId =>
-      this.observers.cancelGame?.(gameId) ?? this.observers.withStablePlayer(gameId, () => {}),
-    );
+    this.saveDeletion = new SaveDeletion(ctx, this.workspace, async (gameId) => {
+      await this.disposeGameDirectionSessions(gameId);
+      await (this.observers.cancelGame?.(gameId) ?? this.observers.withStablePlayer(gameId, () => {}));
+    });
     this.reviews = new ConsultationReviewGate(
       getRuntime,
       () => this.characterDesigner,
       () => this.sceneDesigner,
     );
+
+    this.decisionEngine = createDefaultDecisionEngine({
+      ctx,
+      openRouter: {
+        model: () => this.resolveDecisionOpenRouterModel(),
+        ...(config.decisionTimeoutMs ? { timeoutMs: config.decisionTimeoutMs } : {}),
+      },
+      llmFallback: {
+        route: () => this.resolveDecisionFallbackRoute(),
+        ...(config.decisionTimeoutMs ? { timeoutMs: config.decisionTimeoutMs } : {}),
+      },
+      logger: (ctx as any).logger,
+    });
+
+    this.disposeDefaultDecisions = registerDefaultStoryDecisions(this.decisionEngine, {
+      onLeadShift: async (ev) => {
+        const { gameId, chapterId, sessionId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        this.turnWokeDirection.add(`${gameId}:${chapterId}`);
+        await this.wakeDirectionForChapter({
+          gameId,
+          chapterId,
+          sessionId,
+          wakeReason: 'lead_shift_signal',
+          decisionSignals: {
+            leadShift: {
+              target: ev.targetCharacterName,
+              prob: ev.verdict.probability,
+              confidence: ev.verdict.confidence,
+            },
+          },
+        });
+      },
+      onArcPivot: async (ev) => {
+        const { gameId, chapterId, sessionId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        this.turnWokeDirection.add(`${gameId}:${chapterId}`);
+        await this.wakeDirectionForChapter({
+          gameId,
+          chapterId,
+          sessionId,
+          wakeReason: 'arc_stale_or_pivoted',
+          decisionSignals: {
+            arcStaleProb: ev.verdict.noul,
+          },
+        });
+      },
+      onFlowNodeReached: async (ev) => {
+        const { gameId, chapterId, sessionId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        const current = this.workspace.readChapterFlow(gameId, chapterId);
+        if (!current || current.status !== 'active' || current.currentNodeIndex !== ev.nodeIndex) {
+          return;
+        }
+        const advanced = this.workspace.advanceChapterFlowNode(gameId, chapterId);
+        if (advanced.status === 'completed') {
+          this.turnWokeDirection.add(`${gameId}:${chapterId}`);
+          await this.wakeDirectionForChapter({
+            gameId,
+            chapterId,
+            sessionId,
+            wakeReason: 'flow_completed',
+          });
+        }
+      },
+      onFlowDerailed: async (ev) => {
+        const { gameId, chapterId, sessionId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        await this.scheduleFlowObserverTimeout({ gameId, chapterId, sessionId });
+      },
+      onPaddingDetected: (ev) => {
+        const { gameId, chapterId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        const guidance = ev.severe
+          ? '本轮务必交付实质进展（新信息、冲突升级或关系变化），严禁复述动作、清点道具或空洞写景'
+          : '加快本轮推进节奏，优先交付实质信息或人物互动变化，减少过渡铺垫';
+        this.setStoryMicroAnchor(gameId, chapterId, guidance);
+      },
+      onStyleViolation: (ev) => {
+        const { gameId, chapterId } = ev.ctx;
+        if (!gameId || !chapterId) return;
+        this.setStoryMicroAnchor(
+          gameId,
+          chapterId,
+          '严格贴合玩家当前文笔偏好与本篇基调，避开已指出的忌讳写法',
+        );
+      },
+    });
+  }
+
+  private resolveDecisionOpenRouterModel(): string {
+    const routes = this.config?.models?.get?.() ?? {};
+    const configured = routes.decision;
+    if (
+      configured?.model?.trim() &&
+      (!configured.provider?.trim() || configured.provider.trim() === 'openrouter')
+    ) {
+      return configured.model.trim();
+    }
+    return this.config.decisionModel?.trim() || DEFAULT_OPENROUTER_DECISION_MODEL;
+  }
+
+  private resolveDecisionFallbackRoute() {
+    const defaultModel = getOptionalService(this.ctx, 'agentDefaultModel');
+    const fallback = defaultModel?.currentSelection?.() ?? {};
+    return resolveModelRoute(this.config, 'decision', fallback);
+  }
+
+  private microAnchorKey(gameId: string, chapterId: string): string {
+    return `${gameId}:${chapterId}`;
+  }
+
+  private setStoryMicroAnchor(gameId: string, chapterId: string, guidance: string): void {
+    const key = this.microAnchorKey(gameId, chapterId);
+    const trimmed = guidance.trim();
+    if (!trimmed) return;
+    const existing = this.storyMicroAnchors.get(key);
+    if (!existing) {
+      this.storyMicroAnchors.set(key, trimmed);
+      return;
+    }
+    if (!existing.includes(trimmed)) {
+      this.storyMicroAnchors.set(key, `${existing}；${trimmed}`);
+    }
+  }
+
+  peekStoryMicroAnchor(gameId: string, chapterId: string): string | undefined {
+    return this.storyMicroAnchors.get(this.microAnchorKey(gameId, chapterId));
+  }
+
+  clearStoryMicroAnchor(gameId: string, chapterId: string): void {
+    this.storyMicroAnchors.delete(this.microAnchorKey(gameId, chapterId));
+  }
+
+  private async disposeGameDirectionSessions(gameId: string): Promise<void> {
+    if (!this.workspace.hasGame(gameId)) return;
+    const chapters = this.workspace.listChapters(gameId);
+    for (const chapter of chapters) {
+      const key = this.microAnchorKey(gameId, chapter.id);
+      this.storyMicroAnchors.delete(key);
+      this.turnWokeDirection.delete(key);
+      this.decisionEngine.clearCooldowns(key);
+      await this.directionDesigner.disposeChapter(gameId, chapter.id).catch(() => undefined);
+    }
   }
 
   getAgentByRole(role: ModelRole): TarvenAgent {
+    if (role === 'decision') {
+      throw new Error('决策判定模型使用直接 LLM 判定接口，不作为独立预设 Agent 挂载');
+    }
     const agent = this.agentsByRole[role];
     if (!agent) {
       throw new Error(`未知 Tarven Agent 角色：${String(role)}`);
@@ -193,9 +360,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
             isSummarySession: false,
           };
         }
-        if (chapter.wishAssistantSessionId === sessionId) {
-          return { gameId: game.gameId, chapterId: chapter.id, phase: 'playing', isWishAssistant: true };
-        }
         if (chapter.summarySessionId === sessionId) {
           return {
             gameId: game.gameId,
@@ -219,7 +383,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   }
 
   private async configureBoundTopLevelAgent(agent: Agent, binding: SessionBinding): Promise<void> {
-    if (binding.isSummarySession || binding.isWishAssistant) return;
+    if (binding.isSummarySession) return;
     const targetKey = `${binding.phase}:${binding.gameId}:${binding.chapterId ?? ''}`;
     const existing = this.configuredTopLevelAgents.get(agent);
     if (existing?.key === targetKey) return;
@@ -248,7 +412,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
           when: ({ agent }: { agent: Agent }) => {
             if ((agent.session as any)?.header?.origin === 'subagent') return false;
             const b = this.tryResolveSession(agent.id);
-            return b?.phase === 'co_creation' && !b.isSummarySession && !b.isWishAssistant;
+            return b?.phase === 'co_creation' && !b.isSummarySession;
           },
         });
       }
@@ -257,7 +421,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
           when: ({ agent }: { agent: Agent }) => {
             if ((agent.session as any)?.header?.origin === 'subagent') return false;
             const b = this.tryResolveSession(agent.id);
-            return b?.phase === 'playing' && !b.isSummarySession && !b.isWishAssistant;
+            return b?.phase === 'playing' && !b.isSummarySession;
           },
         });
       }
@@ -315,14 +479,13 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   installAgentModels(): void {
     const ctx = this.ctx as any;
     ctx.on('session/event', (session: any, event: any) => {
-      if (event?.type === 'turn/end') this.wishAssistant.endTurn(session.id);
       if (event?.type !== 'turn/start') return;
       const presetId: string | undefined = session?.header?.agentPreset;
       let role: ModelRole | undefined = presetId ? PRESET_ROLE_BY_ID[presetId] : undefined;
       if (!role) {
         const binding = this.tryResolveSession(session.id);
         if (!binding) return;
-        role = binding.isWishAssistant ? 'wishAssistant' : binding.isSummarySession
+        role = binding.isSummarySession
           ? 'archive'
           : binding.phase === 'co_creation'
             ? 'coCreation'
@@ -339,11 +502,15 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
   }
 
   async dispose(): Promise<void> {
+    this.disposeDefaultDecisions();
     for (const { dispose } of this.configuredTopLevelAgents.values()) {
       dispose();
     }
     this.configuredTopLevelAgents.clear();
+    this.storyMicroAnchors.clear();
+    this.turnWokeDirection.clear();
     this.reviews.dispose();
+    await this.directionDesigner.disposeAll();
     await this.observers.dispose();
   }
 
@@ -420,9 +587,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       }
     }
 
-    if (baseState.game && baseState.chapter?.wishAssistantSessionId) {
-      baseState.wishAssistant = this.wishAssistant.view(baseState.game.gameId, baseState.chapter.id);
-    }
     return baseState;
   }
 
@@ -544,7 +708,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     input: TarvenRpcMap['chaptersEnd']['input'],
   ): Promise<{ parentSessionId: string; childSessionId: string; mode: 'continuable' }> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (binding.isWishAssistant) throw new Error('请从正文整理章节');
     const chapterId = input.chapterId?.trim() || binding.chapterId;
     if (!chapterId || (binding.chapterId && binding.chapterId !== chapterId)) {
       throw new Error('当前会话不属于目标章节');
@@ -564,7 +727,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   async chaptersConfirm(input: TarvenRpcMap['chaptersConfirm']['input']): Promise<ChapterRecord> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId || binding.isWishAssistant) {
+    if (!binding.chapterId) {
       throw new Error('当前会话未绑定章节');
     }
     const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
@@ -583,7 +746,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     input: TarvenRpcMap['chaptersCancel']['input'],
   ): Promise<{ sessionId?: string }> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId || binding.isWishAssistant) {
+    if (!binding.chapterId) {
       throw new Error('当前会话未绑定章节');
     }
     const chapterId = binding.chapterId;
@@ -595,7 +758,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
 
   async sessionEdit(input: TarvenRpcMap['sessionEdit']['input']): Promise<{ draft: string }> {
     const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+    if (!binding.chapterId || binding.isSummarySession) {
       throw new Error('只有进行中的故事正文会话支持撤回或重新生成');
     }
     const { gameId, chapterId } = binding;
@@ -781,36 +944,288 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     };
   }
 
-  async checkWishAssistant(sessionId: string): Promise<void> {
-    const binding = this.tryResolveSession(sessionId);
-    if (!binding || this.saveDeletion.isDeleting(binding.gameId)) return;
-    await this.saveDeletion.track(binding.gameId, () => this.wishAssistant.open(sessionId, true));
+  async onChapterArchived(
+    gameId: string,
+    chapterId: string,
+    summaryHint?: string,
+  ): Promise<void> {
+    const key = this.microAnchorKey(gameId, chapterId);
+    this.storyMicroAnchors.delete(key);
+    this.turnWokeDirection.delete(key);
+    this.decisionEngine.clearCooldowns(key);
+    await this.directionDesigner.recordChapterArchive(gameId, chapterId, summaryHint);
   }
 
-  async wishAssistantOpen(input: TarvenRpcMap['wishAssistantOpen']['input']) {
-    const { gameId } = this.resolveSession(input.dshSessionId);
-    const childSessionId = await this.saveDeletion.track(gameId, () => this.wishAssistant.open(input.dshSessionId, false));
-    return { childSessionId };
+  private buildFlowSnapshot(flow: ChapterFlowState | null): DirectorFlowSnapshot {
+    if (!flow) return { status: 'none' };
+    if (flow.status === 'completed') {
+      return {
+        status: 'completed',
+        completedNodesCount: flow.nodes.length,
+        totalNodesCount: flow.nodes.length,
+      };
+    }
+    const activeNode = flow.nodes[flow.currentNodeIndex];
+    return {
+      status: 'active',
+      ...(activeNode ? { currentNodeSummary: activeNode.summary, currentNodeOwners: activeNode.ownerNames, maxTurns: activeNode.maxTurns } : {}),
+      turnCounter: flow.turnCounter,
+      completedNodesCount: flow.currentNodeIndex,
+      totalNodesCount: flow.nodes.length,
+    };
   }
 
-  async wishAssistantConfirm(input: TarvenRpcMap['wishAssistantConfirm']['input']) {
-    const binding = this.resolveSession(input.dshSessionId);
-    if (!binding.isWishAssistant || !binding.chapterId) throw new Error('请在愿望助手中确认');
-    const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
-    const draft = this.wishAssistant.view(binding.gameId, chapter.id).draft;
-    if (!chapter.sessionId || !draft || draft.version !== input.version) throw new Error('定稿已更新，请重新查看');
-    const { sessionId } = chapter;
-    return this.saveDeletion.track(binding.gameId, () => this.submitWish({ dshSessionId: sessionId, wish: draft.text }, input));
+  private buildDecisionContext(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId: string;
+    playerInput?: string;
+    agentOutput?: string;
+    recentTurns: readonly TranscriptTurnInput[];
+  }): DecisionContext {
+    const { gameId, chapterId, sessionId, playerInput, agentOutput, recentTurns } = params;
+    const chapter = this.workspace.readChapter(gameId, chapterId);
+    const checkpoints = this.workspace.listTurnCheckpoints(gameId, chapterId);
+    const turnNumber = checkpoints.length + (agentOutput ? 0 : 1);
+    const direction = this.workspace.readChapterDirection(gameId, chapterId);
+    const flow = this.workspace.readChapterFlow(gameId, chapterId);
+    const activeNode =
+      flow && flow.status === 'active' ? flow.nodes[flow.currentNodeIndex] : undefined;
+
+    const allCharacters = this.workspace.listCharacters(gameId);
+    const visibleCharacters =
+      chapter.kind === 'episode'
+        ? allCharacters.filter((c) => chapter.characterIds.includes(c.id))
+        : allCharacters;
+    const characters = visibleCharacters.slice(0, 20).map((c) => ({
+      id: c.id,
+      name: c.name,
+      ...(c.gender ? { gender: c.gender } : {}),
+    }));
+
+    const leadCard = direction
+      ? visibleCharacters.find((c) => c.name === direction.chapterLead)
+      : undefined;
+
+    const writingSummary = this.workspace.readObserverDocs(gameId, 'writing').summaryMd.trim();
+    const directionTone = this.workspace.readDirectionMd(gameId).trim();
+    const writingPrefs = [
+      directionTone && directionTone !== '# 本篇故事基调' ? directionTone : '',
+      writingSummary && writingSummary !== '# 当前偏好摘要' ? writingSummary : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const snippets: DecisionTurnSnippet[] = recentTurns.slice(-6).map((t) => ({
+      role: t.role === 'user' ? 'player' : 'story',
+      text: t.text.slice(0, 400),
+    }));
+
+    return {
+      gameId,
+      chapterId,
+      sessionId,
+      scopeKey: this.microAnchorKey(gameId, chapterId),
+      turnNumber,
+      ...(playerInput ? { playerInput } : {}),
+      ...(agentOutput ? { agentOutput } : {}),
+      recentTurns: snippets,
+      ...(direction
+        ? {
+            activeDirection: {
+              ...(leadCard ? { leadId: leadCard.id } : {}),
+              leadName: direction.chapterLead,
+              relationshipArc: direction.relationshipArc,
+              curiosityHook: direction.curiosityHook,
+              selfActualization: direction.selfActualization,
+              directionBrief: direction.directionBrief,
+            },
+          }
+        : {}),
+      ...(activeNode && flow
+        ? {
+            activeFlow: {
+              index: flow.currentNodeIndex,
+              goal: activeNode.summary,
+              owners: activeNode.ownerNames,
+              turnCounter: flow.turnCounter,
+              maxTurns: activeNode.maxTurns,
+            },
+          }
+        : {}),
+      characters,
+      ...(writingPrefs ? { writingPrefs } : {}),
+    };
   }
 
-  async flowWishSubmit(input: TarvenRpcMap['flowWishSubmit']['input']) {
+  async wakeDirectionForChapter(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId?: string;
+    wakeReason: DirectorWakeReason;
+    decisionSignals?: DirectorDecisionSignals;
+  }): Promise<void> {
+    if (this.saveDeletion.isDeleting(params.gameId)) return;
+    const ctx = this.ctx as any;
+    if (!ctx.agents?.create && !ctx.subagents?.startActivation) return;
+    await this.saveDeletion.track(params.gameId, async () => {
+      if (!this.workspace.hasGame(params.gameId)) return;
+      const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
+      if (chapter.status !== 'playing' || chapter.summarySessionId) return;
+
+      const targetSessionId = params.sessionId ?? chapter.sessionId;
+      const channelState = this.workspace.readDirectionChannelState(params.gameId, params.chapterId);
+      const { turns: deltaTurns, latestSeq } = await this.extractTurnsSinceSeq(
+        targetSessionId,
+        channelState.lastWakeSeq,
+      );
+      const checkpoints = this.workspace.listTurnCheckpoints(params.gameId, params.chapterId);
+      const flow = this.workspace.readChapterFlow(params.gameId, params.chapterId);
+
+      await this.directionDesigner.wake({
+        gameId: params.gameId,
+        chapterId: params.chapterId,
+        ...(targetSessionId ? { parentSessionId: targetSessionId } : {}),
+        packet: {
+          wakeReason: params.wakeReason,
+          latestSeq,
+          currentTurn: checkpoints.length,
+          deltaTurns: deltaTurns.slice(-6),
+          ...(params.decisionSignals ? { decisionSignals: params.decisionSignals } : {}),
+          flowSnapshot: this.buildFlowSnapshot(flow),
+        },
+        onReplanFlow: async (direction: ChapterDirection, meta) => {
+          const currentChapter = this.workspace.readChapter(params.gameId, params.chapterId);
+          if (currentChapter.status !== 'playing' || currentChapter.summarySessionId) {
+            return;
+          }
+          return this.flowDesigner.generateFlow({
+            gameId: params.gameId,
+            chapterId: params.chapterId,
+            parentSessionId: targetSessionId,
+            chapterDirection: direction,
+            wishStartSeq: meta.packet.latestSeq ?? latestSeq,
+            lastDesignSeq: meta.packet.latestSeq ?? latestSeq,
+            recentTurns: meta.packet.deltaTurns,
+          });
+        },
+      });
+    });
+  }
+
+  async onPlayerInput(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId: string;
+    playerInput: string;
+  }): Promise<void> {
+    if (this.saveDeletion.isDeleting(params.gameId)) return;
+    await this.saveDeletion.track(params.gameId, async () => {
+      if (!this.workspace.hasGame(params.gameId)) return;
+      const events = await this.readSessionEvents(params.sessionId);
+      const recentTurns = extractChapterTranscript(events).slice(-6);
+      const decisionCtx = this.buildDecisionContext({
+        gameId: params.gameId,
+        chapterId: params.chapterId,
+        sessionId: params.sessionId,
+        playerInput: params.playerInput,
+        recentTurns,
+      });
+      await this.decisionEngine.evaluate('onPlayerInput', decisionCtx);
+    });
+  }
+
+  async onAgentOutput(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId: string;
+    playerInput: string;
+    assistantText: string;
+    latestSeq: number;
+    advancedFlowInTurn: boolean;
+  }): Promise<void> {
+    if (this.saveDeletion.isDeleting(params.gameId)) return;
+    await this.saveDeletion.track(params.gameId, async () => {
+      if (!this.workspace.hasGame(params.gameId)) return;
+      const chapter = this.workspace.readChapter(params.gameId, params.chapterId);
+      if (chapter.status !== 'playing' || chapter.summarySessionId) return;
+
+      const events = await this.readSessionEvents(params.sessionId);
+      const recentTurns = extractChapterTranscript(events).slice(-6);
+      const decisionCtx = this.buildDecisionContext({
+        gameId: params.gameId,
+        chapterId: params.chapterId,
+        sessionId: params.sessionId,
+        playerInput: params.playerInput,
+        agentOutput: params.assistantText,
+        recentTurns,
+      });
+      await this.decisionEngine.evaluate('onAgentOutput', decisionCtx);
+
+      const chapterKey = this.microAnchorKey(params.gameId, params.chapterId);
+      const alreadyWoke = this.turnWokeDirection.delete(chapterKey);
+      if (alreadyWoke) return;
+
+      const existingDirection = this.workspace.readChapterDirection(params.gameId, params.chapterId);
+      const channelState = this.workspace.readDirectionChannelState(params.gameId, params.chapterId);
+      const flow = this.workspace.readChapterFlow(params.gameId, params.chapterId);
+      const turnNumber = decisionCtx.turnNumber ?? 1;
+
+      if (!existingDirection) {
+        await this.wakeDirectionForChapter({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          sessionId: params.sessionId,
+          wakeReason: 'chapter_init',
+        });
+        return;
+      }
+
+      if (params.advancedFlowInTurn && flow?.status === 'completed') {
+        await this.wakeDirectionForChapter({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          sessionId: params.sessionId,
+          wakeReason: 'flow_completed',
+        });
+        return;
+      }
+
+      if (turnNumber - channelState.lastWakeTurn >= PERIODIC_DIRECTION_CHECKIN_TURNS) {
+        await this.wakeDirectionForChapter({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          sessionId: params.sessionId,
+          wakeReason: 'periodic_checkin',
+        });
+        return;
+      }
+
+      // Normal quiet turn: buffer compact delta into resident DirectionDesigner without waking LLM (0 tokens).
+      const deltaTurns: TranscriptTurnInput[] = [];
+      if (params.playerInput.trim()) {
+        deltaTurns.push({ role: 'user', text: params.playerInput.trim() });
+      }
+      if (params.assistantText.trim()) {
+        deltaTurns.push({ role: 'assistant', text: params.assistantText.trim() });
+      }
+      if (deltaTurns.length > 0) {
+        this.directionDesigner.injectDelta({
+          gameId: params.gameId,
+          chapterId: params.chapterId,
+          deltaTurns,
+        });
+      }
+    });
+  }
+
+  async flowWishSubmit(input: TarvenRpcMap['flowWishSubmit']['input']): Promise<ChapterWishPublic> {
     const { gameId } = this.resolveSession(input.dshSessionId);
     return this.saveDeletion.track(gameId, () => this.submitWish(input));
   }
 
   private async submitWish(
     input: TarvenRpcMap['flowWishSubmit']['input'],
-    confirmation?: TarvenRpcMap['wishAssistantConfirm']['input'],
   ): Promise<ChapterWishPublic> {
     const dshSessionId = input?.dshSessionId?.trim();
     const wish = input?.wish?.trim();
@@ -821,7 +1236,7 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       throw new Error('请输入具体的剧情心愿内容');
     }
     const binding = this.resolveSession(dshSessionId);
-    if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+    if (binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
       throw new Error('只能在正在进行的章节正文会话中提交心愿');
     }
     const chapter = this.workspace.readChapter(binding.gameId, binding.chapterId);
@@ -830,13 +1245,6 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
       if (latest.status !== 'playing' || latest.summarySessionId || latest.sessionId !== dshSessionId) {
         throw new Error('本章已开始整理，无法提交心愿');
       }
-      if (confirmation) {
-        const draft = this.wishAssistant.view(binding.gameId, chapter.id).draft;
-        const activeId = latest.activeWish?.status === 'active' ? latest.activeWish.wishId : null;
-        if (draft?.version !== confirmation.version || confirmation.expectedActiveWishId !== activeId) {
-          throw new Error('心愿或定稿已更新，请重新查看后确认');
-        }
-      }
     };
     validate();
     if (this.submittingWishes.has(dshSessionId)) throw new Error('正在提交本章心愿');
@@ -844,14 +1252,19 @@ export class TarvenService extends TypertRemoteService implements TarvenHostRunt
     try {
       const events = await this.readSessionEvents(dshSessionId);
       const latestSeq = events.at(-1)?.seq ?? 0;
+      const chapterDirection =
+        this.workspace.readChapterDirection(binding.gameId, chapter.id) ?? undefined;
       const saved = await this.flowDesigner.generateFlow({
-        gameId: binding.gameId, chapterId: chapter.id, parentSessionId: dshSessionId, wish,
-        wishStartSeq: latestSeq, lastDesignSeq: latestSeq, recentTurns: extractChapterTranscript(events).slice(-8),
+        gameId: binding.gameId,
+        chapterId: chapter.id,
+        parentSessionId: dshSessionId,
+        ...(chapterDirection ? { chapterDirection } : {}),
+        wish,
+        wishStartSeq: latestSeq,
+        lastDesignSeq: latestSeq,
+        recentTurns: extractChapterTranscript(events).slice(-8),
         beforePromote: validate,
       });
-      const liveSession = (this.ctx as any).agents?.get?.(dshSessionId)?.session;
-      const action = completedActionSeqs(liveSession?.snapshotEvents?.() ?? events).length;
-      this.wishAssistant.recordWish(binding.gameId, chapter.id, saved.wishId, action, confirmation?.version);
       return { wishId: saved.wishId, wish: saved.wish, status: saved.status, createdAt: saved.createdAt };
     } finally {
       this.submittingWishes.delete(dshSessionId);

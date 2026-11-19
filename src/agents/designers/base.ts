@@ -12,10 +12,9 @@ import {
   parseMarkdownDocument,
   serializeMarkdownDocument,
   writeFileAtomic,
-  type CharacterProposalRecord,
 } from '../workspace.ts';
+import type { CharacterProposal } from '../workspace/staging.ts';
 import type {
-  CharacterProposalPublic,
   ConsultationReviewRow,
   SceneProposalPublic,
   SubjectRecord,
@@ -70,14 +69,27 @@ export abstract class DesignerAgent<TPublic, TRecord = TPublic> extends TarvenAg
   }
 }
 
+export interface CharacterReviewRequest {
+  gameId: string;
+  chapterId: string;
+  parentSessionId: string;
+  callId: string;
+  gender: string;
+  ageRange: string;
+  subjectId?: string;
+  constraints?: string;
+  operationSeq?: number;
+  signal: AbortSignal;
+}
+
 interface PendingCharacterTask {
   kind: 'design_character';
   gameId: string;
   chapterId: string;
   parentSessionId: string;
   callId: string;
-  worldContext: string;
-  roleInStory: string;
+  gender: string;
+  ageRange: string;
   subjectId?: string;
   expectedSubjectSnapshot?: SubjectRecord;
   constraints?: string;
@@ -101,7 +113,7 @@ interface PendingSceneTask {
 interface LiveReviewEntry {
   row: ConsultationReviewRow;
   task: PendingCharacterTask | PendingSceneTask;
-  lastRecord?: CharacterProposalRecord | SceneProposalPublic;
+  lastRecord?: CharacterProposal | SceneProposalPublic;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
   signal: AbortSignal;
@@ -186,18 +198,16 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
     }
   }
 
-  async runCharacterReview(params: {
-    gameId: string;
-    chapterId: string;
-    parentSessionId: string;
-    callId: string;
-    worldContext: string;
-    roleInStory: string;
-    subjectId?: string;
-    constraints?: string;
-    operationSeq?: number;
-    signal: AbortSignal;
-  }): Promise<unknown> {
+  async runCharacterReview(params: CharacterReviewRequest): Promise<unknown> {
+    const gender = params.gender.trim();
+    const ageRange = params.ageRange.trim();
+    if (!gender) {
+      throw new Error('发起人物设计需要提供性别（gender）');
+    }
+    if (!ageRange) {
+      throw new Error('发起人物设计需要提供大致年龄（ageRange）');
+    }
+
     const ws = this.runtime().workspace;
     let expectedSubjectSnapshot: SubjectRecord | undefined;
     if (params.subjectId) {
@@ -217,8 +227,8 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
       chapterId: params.chapterId,
       parentSessionId: params.parentSessionId,
       callId: params.callId,
-      worldContext: params.worldContext,
-      roleInStory: params.roleInStory,
+      gender,
+      ageRange,
       ...(params.subjectId ? { subjectId: params.subjectId, expectedSubjectSnapshot } : {}),
       ...(params.constraints ? { constraints: params.constraints } : {}),
       ...(params.operationSeq !== undefined ? { operationSeq: params.operationSeq } : {}),
@@ -327,16 +337,16 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
           gameId: entry.task.gameId,
           chapterId: entry.task.chapterId,
           parentSessionId: entry.task.parentSessionId,
-          worldContext: entry.task.worldContext,
-          roleInStory: entry.task.roleInStory,
+          gender: entry.task.gender,
+          ageRange: entry.task.ageRange,
           subjectId: entry.task.subjectId,
-          constraints: entry.task.constraints,
+          ...(entry.task.constraints ? { constraints: entry.task.constraints } : {}),
           history: entry.row.history,
           latestPreference,
           signal: entry.signal,
         });
         entry.lastRecord = record;
-        entry.row.output = designer.toPublicProposal(record);
+        entry.row.output = designer.toPublicProposal(record) as unknown as ConsultationReviewRow['output'];
       } else {
         const designer = this.sceneDesigner();
         const record = await designer.generateProposal({
@@ -393,7 +403,7 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
           fromSubjectId: entry.task.subjectId,
           expectedSubjectSnapshot: entry.task.expectedSubjectSnapshot,
         });
-        const record = entry.lastRecord as CharacterProposalRecord | undefined;
+        const record = entry.lastRecord as CharacterProposal | undefined;
         ws.appendObservationEvent(entry.row.gameId, {
           kind: 'Exposure',
           domain: 'character',
@@ -402,7 +412,6 @@ export class ConsultationReviewGate implements ConsultationReviewGatePort {
           target: { type: 'character', id: card.id },
           payload: {
             status: 'accepted',
-            candidateKeywords: record?.candidateKeywords ?? [],
             explorationKeywords: record?.explorationKeywords ?? [],
           },
         });

@@ -12,27 +12,80 @@ import { parseMarkdownDocument, serializeMarkdownDocument, writeFileAtomic } fro
 import type { WorkspacePaths } from './paths.ts';
 import type { ObservationEnvelope } from './types.ts';
 
+export const DEFAULT_WRITING_SUMMARY_MD = `# 当前偏好摘要
+
+- 句式自然平实、长短错落，语境明确时省略多余主语，忌频繁使用“不是……而是……”“像……一样”、三段排比与密集破折号。
+- 动作、神态与对白白描优先，忌“眼里闪过一丝复杂”“空气仿佛凝固”“喉结滚动”等模板化情绪贴标签。
+- 对话口语贴合说话人身份与当下处境，忌翻译腔、书面宣讲腔与把潜台词直接说破。
+- 叙述点到为止，留出余韵与判断空间，忌段尾总结升华、强行点题与反复咀嚼同一心理活动。
+- 细节克制取舍，只留有信息量或情绪重量的动作与感官，忌空洞堆砌形容词与氛围废话。
+`;
+
+function composeProfileMd(summaries: Record<ObserverDomain, string>): string {
+  const domainLabels: Record<ObserverDomain, string> = {
+    character: '人物偏好',
+    plot: '情节偏好',
+    world: '世界观偏好',
+    scene: '场景偏好',
+    writing: '文笔偏好',
+  };
+  const sections: [string, string][] = [];
+  for (const domain of OBSERVER_DOMAINS) {
+    const doc = parseMarkdownDocument(summaries[domain]);
+    const body = [doc.preamble, ...[...doc.sections.entries()].map(([h, c]) => `### ${h}\n${c}`)]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    if (body) {
+      sections.push([domainLabels[domain], body]);
+    }
+  }
+  return serializeMarkdownDocument({
+    title: '阅读偏好画像',
+    sections,
+  });
+}
+
+export const DEFAULT_PROFILE_MD = composeProfileMd({
+  character: '# 当前偏好摘要\n',
+  plot: '# 当前偏好摘要\n',
+  world: '# 当前偏好摘要\n',
+  scene: '# 当前偏好摘要\n',
+  writing: DEFAULT_WRITING_SUMMARY_MD,
+});
+
+export function isDefaultOnlyProfileMd(profileMd: string): boolean {
+  const trimmed = profileMd.trim();
+  return !trimmed || trimmed === '# 阅读偏好画像' || trimmed === DEFAULT_PROFILE_MD.trim();
+}
+
 export function ensureObserverDirectories(paths: WorkspacePaths, gameId: string): void {
   const playerRoot = paths.playerDir(gameId);
   fs.mkdirSync(playerRoot, { recursive: true });
   fs.mkdirSync(paths.observerEventsDir(gameId), { recursive: true });
-  const profilePath = path.join(playerRoot, 'PROFILE.md');
-  if (!fs.existsSync(profilePath)) {
-    writeFileAtomic(profilePath, '# 阅读偏好画像\n');
-  }
   for (const domain of OBSERVER_DOMAINS) {
     const dir = paths.observerDir(gameId, domain);
     fs.mkdirSync(dir, { recursive: true });
-    for (const [fileName, heading] of [
-      ['MEMORY.md', '# 长期偏好记忆'],
-      ['HYPOTHESES.md', '# 待验证偏好假设'],
-      ['SUMMARY.md', '# 当前偏好摘要'],
+    for (const [fileName, initialContent] of [
+      ['MEMORY.md', '# 长期偏好记忆\n'],
+      ['HYPOTHESES.md', '# 待验证偏好假设\n'],
+      ['SUMMARY.md', domain === 'writing' ? DEFAULT_WRITING_SUMMARY_MD : '# 当前偏好摘要\n'],
     ] as const) {
       const p = path.join(dir, fileName);
       if (!fs.existsSync(p)) {
-        writeFileAtomic(p, `${heading}\n`);
+        writeFileAtomic(p, initialContent);
       }
     }
+  }
+  const profilePath = path.join(playerRoot, 'PROFILE.md');
+  if (!fs.existsSync(profilePath)) {
+    const summaries = Object.fromEntries(
+      OBSERVER_DOMAINS.map((domain) => [
+        domain,
+        fs.readFileSync(path.join(paths.observerDir(gameId, domain), 'SUMMARY.md'), 'utf-8'),
+      ]),
+    ) as Record<ObserverDomain, string>;
+    writeFileAtomic(profilePath, composeProfileMd(summaries));
   }
 }
 
@@ -70,28 +123,7 @@ export function readProfileMd(paths: WorkspacePaths, gameId: string): string {
 
 export function rebuildProfileMd(paths: WorkspacePaths, gameId: string): string {
   const summaries = readAllObserverSummaries(paths, gameId);
-  const domainLabels: Record<ObserverDomain, string> = {
-    character: '人物偏好',
-    plot: '情节偏好',
-    world: '世界观偏好',
-    scene: '场景偏好',
-    writing: '文笔偏好',
-  };
-  const sections: [string, string][] = [];
-  for (const domain of OBSERVER_DOMAINS) {
-    const doc = parseMarkdownDocument(summaries[domain]);
-    const body = [doc.preamble, ...[...doc.sections.entries()].map(([h, c]) => `### ${h}\n${c}`)]
-      .filter(Boolean)
-      .join('\n\n')
-      .trim();
-    if (body) {
-      sections.push([domainLabels[domain], body]);
-    }
-  }
-  const nextMd = serializeMarkdownDocument({
-    title: '阅读偏好画像',
-    sections,
-  });
+  const nextMd = composeProfileMd(summaries);
   writeFileAtomic(path.join(paths.playerDir(gameId), 'PROFILE.md'), nextMd);
   return nextMd;
 }

@@ -19,7 +19,6 @@ export interface ParsedMarkdownDoc {
 }
 
 export interface CharacterProposalRecord extends CharacterProposalPublic {
-  candidateKeywords: string[];
   explorationKeywords: string[];
   rationale: string;
 }

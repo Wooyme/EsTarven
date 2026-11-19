@@ -315,9 +315,11 @@ export class TarvenUiController {
     sessionId: string,
     rows: readonly ConsultationReviewRow[],
   ): void {
-    const active = rows.find(
-      (r) => r.status === 'generating' || r.status === 'pending' || r.status === 'failed',
-    );
+    // Prefer an actionable (`pending` / `failed`) review over a still-`generating` sibling
+    // when multiple concurrent `design_character` calls are in flight.
+    const active =
+      rows.find((r) => r.status === 'pending' || r.status === 'failed') ??
+      rows.find((r) => r.status === 'generating');
     const existing = this.pendingDisposers.get(sessionId);
     if (!active) {
       if (existing) {

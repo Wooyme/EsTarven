@@ -7,6 +7,8 @@ export { Config };
 export { TarvenService } from './agents/registry.ts';
 export { GameWorkspace } from './agents/workspace.ts';
 export { TarvenAgent } from './agents/base.ts';
+export { DirectionDesignerAgent } from './agents/designers/index.ts';
+export * from './decision/index.ts';
 
 export const name = 'dsh-tarven-plugin';
 

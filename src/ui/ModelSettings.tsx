@@ -15,6 +15,7 @@ import {
 } from '../agents/story/presets.ts';
 import {
   MODEL_ROLES,
+  MODEL_ROLE_DESCRIPTIONS,
   type ModelRole,
   type ModelRoute,
   type ModelRoutes,
@@ -164,7 +165,7 @@ export function ModelSettings({
   if (view === 'summary') {
     return (
       <span>
-        为共创、叙事、整理、构思与五类偏好观察分别指定模型或沿用会话默认。叙述预设也在此页选择。
+        为共创、叙事、整理、走向、判定、构思与五类偏好观察分别指定模型或沿用会话默认。叙述预设也在此页选择。
       </span>
     );
   }
@@ -308,9 +309,18 @@ export function ModelSettings({
       <div className="tv-model-settings-grid" data-testid="tarven-model-settings">
         <div className="tv-model-settings-row" data-testid="tarven-story-preset">
           <span>
-            <span style={{ fontSize: 13, fontWeight: 500 }}>叙述预设</span>
-            <span style={{ display: 'block', fontSize: 12, opacity: 0.75 }}>
-              全年龄：说书人、搭子。成人向：夜谈、放肆。保存后从下一轮对话生效。
+            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' }}>
+              叙述预设
+            </span>
+            <span
+              style={{
+                display: 'block',
+                fontSize: 12,
+                color: 'var(--dsw-alias-label-secondary, inherit)',
+                opacity: 0.8,
+              }}
+            >
+              全年龄：SFW·AI助手、SFW·搭子。成人向：NSFW·AI助手、NSFW·成熟姐姐。保存后从下一轮对话生效。
             </span>
           </span>
           <Menu
@@ -368,10 +378,26 @@ export function ModelSettings({
             ? encodeSelection(current.provider, current.model)
             : INHERIT_ITEM_ID;
           const isOpen = openMenuRole === role;
+          const description = MODEL_ROLE_DESCRIPTIONS[role];
 
           return (
             <div key={role} className="tv-model-settings-row" data-role={role}>
-              <span style={{ fontSize: 13, fontWeight: 500 }}>{MODEL_ROLES[role]}</span>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' }}>
+                  {MODEL_ROLES[role]}
+                </span>
+                {description && (
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--dsw-alias-label-secondary, inherit)',
+                      opacity: 0.8,
+                    }}
+                  >
+                    {description}
+                  </span>
+                )}
+              </span>
               <Menu
                 open={isOpen}
                 portal

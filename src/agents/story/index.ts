@@ -6,5 +6,6 @@ export {
   effectiveDialogueEvents,
   extractChapterTranscript,
   extractTextContent,
+  isBlockedSubagentMessage,
 } from './story.ts';
 export { ArchiveAgent } from './archive.ts';

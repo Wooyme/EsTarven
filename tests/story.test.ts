@@ -19,6 +19,7 @@ import {
   effectiveAssistantMessageIds,
   effectiveDialogueEvents,
   extractChapterTranscript,
+  isBlockedSubagentMessage,
 } from '../src/agents/story/index.ts';
 import { FlowDesignerAgent } from '../src/agents/designers/index.ts';
 import { FlowObserverAgent, validateFlowObserverDirectory } from '../src/agents/observers/index.ts';
@@ -51,6 +52,8 @@ interface MockAgentRecord {
   steer: (msg: any) => void;
   send: (msg: any, target: string, wakeup: boolean) => void;
   followup: (msg: any) => void;
+  whenIdle: () => Promise<void>;
+  interrupt: () => Promise<void>;
   cancel: () => void;
 }
 
@@ -104,6 +107,10 @@ function createMockHarness(rootDir: string) {
       followup(message: any) {
         record.sentMessages.push({ message, target: 'next-turn', wakeup: true });
         record.session.append('user/message', message, { surfaceOp: 'append' });
+      },
+      async whenIdle() {},
+      async interrupt() {
+        record.status = 'idle';
       },
       cancel() {
         record.status = 'idle';
@@ -303,7 +310,7 @@ function createMockHarness(rootDir: string) {
       workspaceDirectory: rootDir,
       personaCapsDirectory: path.join(rootDir, 'caps'),
       models: { get: () => ({}) },
-      storyPreset: { get: () => 'SFW·说书人' as const },
+      storyPreset: { get: () => 'SFW·AI助手' as const },
     },
     workspace,
     observers,
@@ -366,8 +373,7 @@ test('CoCreationAgent uses world/ cwd with built-in file tools and exposes ONLY 
     assert.match(prompt, /WORLD\.md/);
     assert.match(prompt, /PROTAGONIST\.md/);
     assert.match(prompt, /不做长线规划与伏笔/);
-    assert.match(prompt, /正式故事还没开始/);
-    assert.match(prompt, /陪玩家把这一篇的基础设定聊清楚/);
+    assert.match(prompt, /开篇共创/);
     assert.match(prompt, /注明相关事物、信息或事件由谁持有、提供或推动/);
     assert.ok(prompt.includes(SUBJECT_KINDS.join('/')));
     assert.doesNotMatch(prompt, /引导语气|<live_voice>|温柔年上姐姐|QQ/);
@@ -454,12 +460,12 @@ test('StoryAgent denies bash/file tools, omits Root/Owner & foreshadowing framin
     h.workspace.writeCharacterProposal('g1', 'rev-c1', {
       name: '温宁',
       gender: '女',
-      identity: '渡口茶摊摊主',
-      appearance: '青布围裙，束发利落',
+      ageRange: '二十多岁',
       personality: '爽朗健谈',
-      affiliations: [],
+      appearance: '黑发利落束起，眉眼明快',
+      usualAttire: '青布围裙配棉布短衫',
+      dailyIdentity: '渡口茶摊摊主',
       content: '',
-      candidateKeywords: [],
       explorationKeywords: [],
       rationale: '日常人物',
     });
@@ -550,10 +556,12 @@ test('StoryAgent denies bash/file tools, omits Root/Owner & foreshadowing framin
     // Verify mainline tools work (`design_character`, `consult_scene`, `enter_scene`, `read_entity`, `read_subject`)
     const storyTools = new Map(h.storyAgent.extraTools(h.ctx).map((t) => [t.name, t]));
     await storyTools.get('design_character')!.execute(
-      { worldContext: '渡口来客', roleInStory: '旅人' } as any,
+      { gender: '女', ageRange: '二十出头' } as any,
       { agent, callId: 'c-1', signal: new AbortController().signal } as any,
     );
     assert.equal(h.characterReviewCalls.length, 1);
+    assert.equal(h.characterReviewCalls[0].gender, '女');
+    assert.equal(h.characterReviewCalls[0].ageRange, '二十出头');
 
     await storyTools.get('consult_scene')!.execute(
       { name: '渡船船舱', spaceType: '船只' } as any,
@@ -582,7 +590,7 @@ test('StoryAgent denies bash/file tools, omits Root/Owner & foreshadowing framin
     await assert.rejects(
       () =>
         storyTools.get('design_character')!.execute(
-          { worldContext: '茶摊', roleInStory: '新客' } as any,
+          { gender: '男', ageRange: '三十岁左右' } as any,
           { agent: epAgent } as any,
         ),
       /单元剧仅限开章所选人物登场/,
@@ -919,12 +927,12 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
     h.workspace.writeCharacterProposal('g-arch', 'rev-taren', {
       name: '泰伦·奥克利',
       gender: '男',
-      identity: '熟悉后山兽道的本地猎手',
-      appearance: '挂着野猪牙护身符',
+      ageRange: '三十岁出头',
       personality: '健谈精明',
-      affiliations: [],
+      appearance: '短须浓眉，小麦肤色',
+      usualAttire: '旧皮猎装，颈挂野猪牙护身符',
+      dailyIdentity: '熟悉后山兽道的本地猎手',
       content: '',
-      candidateKeywords: [],
       explorationKeywords: [],
       rationale: '日常猎手',
     });
@@ -1298,12 +1306,12 @@ test('ArchiveAgent programmatic tools assemble ARCHIVE_DRAFT.md one EventLog per
     h.workspace.writeCharacterProposal('g-arch', 'rev-other', {
       name: '米拉',
       gender: '女',
-      identity: '草药铺学徒',
-      appearance: '麻布围裙沾着晒干薄荷叶',
+      ageRange: '十八九岁',
       personality: '慢热稳重',
-      affiliations: [],
+      appearance: '浅棕编发，指尖微带草汁色',
+      usualAttire: '麻布围裙沾着晒干薄荷叶',
+      dailyIdentity: '草药铺学徒',
       content: '',
-      candidateKeywords: [],
       explorationKeywords: [],
       rationale: '',
     });
@@ -1678,9 +1686,11 @@ test('StoryAgent & CoCreationAgent enforce setting-draft vs writing-style isolat
     const storySys = h.storyAgent.buildSystemPrompt();
     assert.match(storySys, /设定底稿与正文文风隔离/);
     assert.match(storySys, /严禁向设计工具传入任何关于文风、文笔、句式长短或修辞偏好的要求/);
-    assert.match(storySys, /去文风的直白结构化设定底稿（以词汇与短句呈现）/);
-    assert.match(storySys, /严禁照搬设定底稿的词条体或简短措辞/);
-    assert.match(storySys, /完全依据玩家的「文笔\/文风」偏好/);
+    assert.match(storySys, /去文风的客观事实底稿/);
+    assert.match(storySys, /严禁照搬词条体/);
+    assert.match(storySys, /玩家文笔偏好/);
+    assert.match(storySys, /反注水/);
+    assert.match(storySys, /好奇心挂在人身上/);
     assert.doesNotMatch(storySys, /Root|Owner|ownerId|ownerIds|群体意志|神秘意志|主导意志|归属主体/i);
 
     // 2. StoryAgent delegation & entity-reading tools forbid passing writing-style directives to Designers
@@ -1690,16 +1700,13 @@ test('StoryAgent & CoCreationAgent enforce setting-draft vs writing-style isolat
     const enterSceneTool = toolsByName.get('enter_scene')!;
     const readEntityTool = toolsByName.get('read_entity')!;
 
-    assert.match(designCharTool.description, /去文风的结构化人物设定提案/);
-    assert.match(designCharTool.description, /严禁夹带文风或文笔要求/);
-    for (const key of ['worldContext', 'roleInStory', 'constraints']) {
-      const desc = String(
-        (designCharTool.parameters as any).properties?.[key]?.description ??
-          (designCharTool.parameters as any)[key]?.description ??
-          '',
-      );
-      assert.match(desc, /严禁传入文风/, `design_character.${key} must forbid passing writing style`);
-    }
+    assert.match(designCharTool.description, /仅含性格、外貌、常穿的打扮、日常的身份/);
+    assert.match(designCharTool.description, /只需传性别、大概年龄及必要的客观已知事实约束/);
+    assert.match(designCharTool.description, /严禁传入剧情上下文、世界背景或文风要求/);
+    const charParamKeys = Object.keys((designCharTool.parameters as any).properties ?? designCharTool.parameters ?? {}).sort();
+    assert.deepEqual(charParamKeys, ['ageRange', 'constraints', 'gender', 'subjectId']);
+    assert.equal(designCharTool.isConcurrencySafe?.({ gender: '女', ageRange: '十七八岁' }), true);
+    assert.equal(consultSceneTool.isConcurrencySafe?.({ name: '刑场', spaceType: '荒野' }), false);
 
     assert.match(consultSceneTool.description, /去文风的结构化场所设定提案/);
     assert.match(consultSceneTool.description, /严禁夹带文风或文笔要求/);
@@ -1870,16 +1877,18 @@ test('Flow lifecycle: StoryAgent sees only single active node, advances via adva
     );
     assert.match(validateFlowObserverDirectory(flowDir) ?? '', /不得暴露内部文件名/);
 
-    // 4. FlowObserver Decision ① (`keep_current_node`): player is interested, just pacing slowly -> writes summary & resets timer
+    // 4. FlowObserver Decision ① (`keep_current_node`): registers in Story's subagent/catalog via `startActivation(..., { delivery: 'caller' })`
     const origStartActivation = h.ctx.subagents.startActivation;
+    const subagentStartsBeforeFlow = h.subagentStarts.length;
     h.ctx.subagents.startActivation = async (spec: any) => {
+      const started = await origStartActivation(spec);
       if (spec.agentPreset === 'tarven-flow-observer') {
         writeFileAtomic(
           path.join(spec.cwd, 'FLOW_SUMMARY.md'),
           '# 本章心愿流向观察总结\n\n- 玩家正沉浸于与阿瑟的泡茶日常互动，并不排斥码头来客话题，只是偏好慢节奏铺垫。\n',
         );
       }
-      return origStartActivation(spec);
+      return started;
     };
 
     const obsRes1 = await flowObserver.observeTimeout({
@@ -1889,6 +1898,10 @@ test('Flow lifecycle: StoryAgent sees only single active node, advances via adva
       turnsSinceWish: extractChapterTranscript(session.snapshotEvents()),
       latestSeq: 8,
     });
+    assert.equal(h.subagentStarts.length, subagentStartsBeforeFlow + 1, 'FlowObserver must register via startActivation for DSH UI visibility');
+    assert.equal(h.subagentStarts.at(-1).agentPreset, 'tarven-flow-observer');
+    assert.equal(h.subagentStarts.at(-1).delivery, 'caller');
+    assert.equal(h.subagentStarts.at(-1).parent, h.agentsMap.get(sessionId));
     assert.equal(obsRes1.decision, 'keep_current_node');
     assert.equal(obsRes1.flow?.currentNodeIndex, 0);
     assert.equal(obsRes1.flow?.turnCounter, 0);
@@ -1898,22 +1911,28 @@ test('Flow lifecycle: StoryAgent sees only single active node, advances via adva
     const redesignTool = flowObserver.extraTools(h.ctx).find((t) => t.name === 'redesign_flow')!;
     assert.ok(redesignTool);
 
+    const subagentStartsBeforeRedesign = h.subagentStarts.length;
     h.ctx.subagents.startActivation = async (spec: any) => {
+      const started = await origStartActivation(spec);
+      let pendingWork: Promise<void> = Promise.resolve();
       if (spec.agentPreset === 'tarven-flow-observer') {
         writeFileAtomic(
           path.join(spec.cwd, 'FLOW_SUMMARY.md'),
           '# 本章心愿流向观察总结\n\n- 玩家更关注店内的旧钟表图纸，偏离了码头客船切入点，适合改为借图纸线索引出修钟师苏瑾。\n',
         );
-        const obsSub = h.agentsMap.get(spec.childId ?? `sub-obs`) ?? {
-          session: { id: 'sub-obs', header: { cwd: spec.cwd, parentSession: sessionId } },
+        const mockObserverAgent = {
+          id: started.childId,
+          session: { header: { cwd: spec.cwd, parentSession: spec.parent?.id } },
         };
-        await (redesignTool as any).execute(
-          { guidance: '顺应玩家泡茶看图纸的节奏，直接由阿瑟认出图纸出自苏瑾之手' },
-          { agent: obsSub },
-        );
+        pendingWork = (redesignTool as any)
+          .execute(
+            { guidance: '顺应玩家泡茶看图纸的节奏，直接由阿瑟认出图纸出自苏瑾之手' },
+            { agent: mockObserverAgent },
+          )
+          .then(() => undefined);
       } else if (spec.agentPreset === 'tarven-flow') {
         // Verify FlowDesigner receives the observer summary!
-        const promptText = spec.prompt.map((b: any) => b.text).join('\n');
+        const promptText = (spec.prompt ?? []).map((b: any) => b.text ?? '').join('\n');
         assert.match(promptText, /偏离了码头客船切入点/);
         writeFileAtomic(
           path.join(spec.cwd, 'PROPOSAL.md'),
@@ -1939,7 +1958,10 @@ REDESIGNED_NODE_2：苏瑾恰好循着旧址找来钟表铺，向林深出示八
 `,
         );
       }
-      return origStartActivation(spec);
+      return {
+        ...started,
+        result: pendingWork.then(() => started.result),
+      };
     };
 
     const obsRes2 = await flowObserver.observeTimeout({
@@ -1949,6 +1971,15 @@ REDESIGNED_NODE_2：苏瑾恰好循着旧址找来钟表铺，向林深出示八
       turnsSinceWish: extractChapterTranscript(session.snapshotEvents()),
       latestSeq: 10,
     });
+    const redesignStarts = h.subagentStarts.slice(subagentStartsBeforeRedesign);
+    assert.equal(redesignStarts.length, 2, 'Both FlowObserver and FlowDesigner must register via startActivation for DSH UI visibility');
+    assert.deepEqual(
+      redesignStarts.map((s) => ({ preset: s.agentPreset, delivery: s.delivery })),
+      [
+        { preset: 'tarven-flow-observer', delivery: 'caller' },
+        { preset: 'tarven-flow', delivery: 'caller' },
+      ],
+    );
     assert.equal(obsRes2.decision, 'redesign_flow');
     assert.equal(obsRes2.flow?.designVersion, 2);
     assert.equal(obsRes2.flow?.currentNodeIndex, 0);
@@ -2046,6 +2077,217 @@ REDESIGNED_NODE_2：苏瑾恰好循着旧址找来钟表铺，向林深出示八
     assert.equal(flowArchiveFb.payload.uiEntry, 'flow_archive');
     assert.match(String(flowArchiveFb.payload.freeText), /偏离了码头客船切入点/);
     assert.ok(openedArchive.summarySessionId);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('StoryAgent blocks subagent-settled/agent-message leaks in pre-step and pulls @D0 direction/cue/ephemeral micro-anchor without mutating session logs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-story-isolation-d0-test-'));
+  try {
+    const h = createMockHarness(tmpDir);
+    let microAnchor: string | undefined;
+    const playerInputs: any[] = [];
+    const agentOutputs: any[] = [];
+    h.hostRuntime.peekStoryMicroAnchor = () => microAnchor;
+    h.hostRuntime.clearStoryMicroAnchor = () => {
+      microAnchor = undefined;
+    };
+    h.hostRuntime.onPlayerInput = (params) => {
+      playerInputs.push(params);
+    };
+    h.hostRuntime.onAgentOutput = (params) => {
+      agentOutputs.push(params);
+    };
+
+    h.workspace.createGame({ gameId: 'g-iso-d0', title: '盐港车站' });
+    writeFileAtomic(path.join(h.workspace.worldDir('g-iso-d0'), 'WORLD.md'), '# 盐港车站\n\n海边终点站。\n');
+    writeFileAtomic(
+      path.join(h.workspace.worldDir('g-iso-d0'), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 沈舟\n---\n\n站台售票员。\n',
+    );
+    writeFileAtomic(path.join(h.workspace.worldDir('g-iso-d0'), 'OPENING.md'), '# 开篇情境\n\n末班车进站。\n');
+    const { chapter } = h.workspace.confirmCoCreation('g-iso-d0');
+
+    const { sessionId } = await h.storyAgent.ensureChapterSession({
+      gameId: 'g-iso-d0',
+      chapterId: chapter.id,
+    });
+    const mockAgent = h.agentsMap.get(sessionId)!;
+
+    // 1. Subagent message isolation: `isBlockedSubagentMessage` & `agent/pre-step` filter/reject
+    const leakedSettlement = {
+      role: 'user',
+      content: [{ type: 'text', text: '[subagent settled]' }],
+      source: { kind: 'subagent-settled', childId: 'sub-ghost' },
+    };
+    const leakedAgentMsg = {
+      role: 'user',
+      content: [{ type: 'text', text: '[agent msg]' }],
+      source: { kind: 'agent-message', from: 'sub-ghost' },
+    };
+    const normalUserMsg = {
+      role: 'user',
+      content: [{ type: 'text', text: '我走到站台边看时刻表。' }],
+      source: { kind: 'user' },
+    };
+
+    assert.equal(isBlockedSubagentMessage(leakedSettlement), true);
+    assert.equal(isBlockedSubagentMessage(leakedAgentMsg), true);
+    assert.equal(isBlockedSubagentMessage(normalUserMsg), false);
+
+    assert.ok(mockAgent.preStepListeners.length > 0);
+    const preStep = mockAgent.preStepListeners[0]!;
+
+    const runtimeContextMsg = {
+      role: 'user',
+      content: [{ type: 'text', text: '<runtime-context>updated</runtime-context>' }],
+      source: { kind: 'runtime-context' },
+    };
+
+    // 1a. Pure subagent-settled batch is rejected before reaching model (even when next() appends runtime-context!)
+    const pureLeakRes = await preStep(
+      {},
+      async () => ({ kind: 'enter', messages: [leakedSettlement] }),
+    );
+    assert.equal(pureLeakRes.kind, 'reject');
+    assert.equal(playerInputs.length, 0);
+
+    let nextCalledOnFastReject = false;
+    const step1FastRejectRes = await preStep(
+      { step: 1, messages: [leakedSettlement] },
+      async () => {
+        nextCalledOnFastReject = true;
+        return { kind: 'enter', messages: [leakedSettlement, runtimeContextMsg] };
+      },
+    );
+    assert.equal(step1FastRejectRes.kind, 'reject');
+    assert.equal(nextCalledOnFastReject, false, 'Step 1 pure subagent-settled must fast-reject before next()');
+
+    const step1WithRuntimeCtxRes = await preStep(
+      {},
+      async () => ({ kind: 'enter', messages: [leakedSettlement, runtimeContextMsg] }),
+    );
+    assert.equal(
+      step1WithRuntimeCtxRes.kind,
+      'reject',
+      'Subagent-settled + runtime-context alone must STILL reject and never trigger Story generation',
+    );
+
+    // 1b. Mid-turn step > 1 stray subagent-settled steer drops all messages cleanly so ending turn finishes as `completed`
+    const step2StraySteerRes = await preStep(
+      { step: 2, messages: [leakedSettlement] },
+      async () => ({ kind: 'enter', messages: [leakedSettlement, runtimeContextMsg] }),
+    );
+    assert.equal(step2StraySteerRes.kind, 'enter');
+    assert.deepEqual(step2StraySteerRes.messages, []);
+    assert.equal(playerInputs.length, 0);
+
+    // 1c. Mixed batch strips leaked messages, keeps normal player message, and triggers `onPlayerInput`
+    const mixedRes = await preStep(
+      { step: 1, messages: [leakedAgentMsg, normalUserMsg] },
+      async () => ({ kind: 'enter', messages: [leakedAgentMsg, normalUserMsg, runtimeContextMsg] }),
+    );
+    assert.equal(mixedRes.kind, 'enter');
+    assert.equal(mixedRes.messages.some((m: any) => isBlockedSubagentMessage(m)), false);
+    assert.equal(mixedRes.messages.includes(normalUserMsg), true);
+    assert.equal(mixedRes.messages.includes(runtimeContextMsg), true);
+    assert.equal(playerInputs.length, 1);
+    assert.match(playerInputs[0].playerInput, /时刻表/);
+
+    // 2. `@D0` tail pull slot + stage cue TTL (NOT consumed by `buildRuntimeContext`, consumed once on `turn/end`) + ephemeral micro-anchor
+    h.workspace.writeChapterDirection('g-iso-d0', chapter.id, {
+      chapterLead: '沈舟',
+      leadAction: 'set',
+      relationshipArc: '围绕未领走的棕色皮箱展开试探',
+      curiosityHook: '候车室即将落锁，失主仍未现身',
+      selfActualization: '主角凭细心核对发现灯塔维修站线索',
+      freshnessNote: '首章引入物件线索',
+      directionBrief: '确认末班车未领走的棕色皮箱归属',
+    });
+    h.workspace.writeDirectionChannelState('g-iso-d0', chapter.id, {
+      lastWakeSeq: 0,
+      lastWakeTurn: 0,
+      wakeCount: 1,
+      activeCue: {
+        cue: '让站台广播先提醒距关站还有十分钟',
+        remainingTurns: 2,
+        setAt: new Date().toISOString(),
+      },
+    });
+    microAnchor = '本轮避免反复铺陈环境，直接推进皮箱线索。';
+
+    const ctx1 = h.storyAgent.buildRuntimeContext({ gameId: 'g-iso-d0', chapterId: chapter.id, sessionId });
+    const ctx2 = h.storyAgent.buildRuntimeContext({ gameId: 'g-iso-d0', chapterId: chapter.id, sessionId });
+    assert.match(ctx1, /沈舟/);
+    assert.match(ctx1, /让站台广播先提醒距关站还有十分钟/);
+    assert.match(ctx1, /\[本轮纠偏\] 本轮避免反复铺陈环境，直接推进皮箱线索。/);
+    // Calling `buildRuntimeContext` multiple times in one turn must NOT consume stageCue TTL or clear microAnchor
+    assert.equal(ctx2, ctx1);
+    assert.equal(h.workspace.readDirectionChannelState('g-iso-d0', chapter.id).activeCue?.remainingTurns, 2);
+    assert.equal(microAnchor, '本轮避免反复铺陈环境，直接推进皮箱线索。');
+    // Neither direction filenames nor internal ids leak into Story context
+    assert.doesNotMatch(ctx1, /CHAPTER_DIRECTION|CHANNEL_STATE|ARC_LEDGER/);
+
+    // Complete 1 turn -> consumes 1 turn of stageCue TTL (2 -> 1), clears ephemeral microAnchor, fires `onAgentOutput`
+    const eventCountBeforeTurn = mockAgent.session.snapshotEvents().length;
+    mockAgent.session.append('turn/start', { turn: 1 });
+    mockAgent.session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '我走到站台边看时刻表。' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    mockAgent.session.append(
+      'assistant/message',
+      {
+        turn: 1,
+        message: {
+          id: 'm-iso-1',
+          role: 'assistant',
+          content: [{ type: 'text', text: '广播响起关站提醒，检票口长椅旁孤零零放着一只棕色旧皮箱。' }],
+        },
+      },
+      { surfaceOp: 'append' },
+    );
+    mockAgent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    assert.equal(h.workspace.readDirectionChannelState('g-iso-d0', chapter.id).activeCue?.remainingTurns, 1);
+    assert.equal(microAnchor, undefined);
+    assert.equal(agentOutputs.length, 1);
+    assert.match(agentOutputs[0].assistantText, /棕色旧皮箱/);
+    // Ephemeral micro-anchor was NEVER written to StoryAgent's persistent session event log
+    const loggedJson = JSON.stringify(mockAgent.session.snapshotEvents().slice(eventCountBeforeTurn));
+    assert.doesNotMatch(loggedJson, /本轮纠偏|避免反复铺陈环境/);
+
+    // Complete 2nd turn -> stageCue TTL drops 1 -> 0 and clears from CHANNEL_STATE.json
+    mockAgent.session.append('turn/start', { turn: 2 });
+    mockAgent.session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: '我走近长椅查看皮箱挂牌。' }], source: { kind: 'user' } as any }),
+      { surfaceOp: 'append' },
+    );
+    mockAgent.session.append(
+      'assistant/message',
+      {
+        turn: 2,
+        message: {
+          id: 'm-iso-2',
+          role: 'assistant',
+          content: [{ type: 'text', text: '挂牌上写着寄往灯塔维修站的地址。' }],
+        },
+      },
+      { surfaceOp: 'append' },
+    );
+    mockAgent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+    assert.equal(h.workspace.readDirectionChannelState('g-iso-d0', chapter.id).activeCue, undefined);
+
+    // 3. Compact XML Story prompt enforces anti-padding & unexpected-persona integration
+    const sysPrompt = h.storyAgent.buildSystemPrompt();
+    assert.match(sysPrompt, /<role>/);
+    assert.match(sysPrompt, /<rules>/);
+    assert.match(sysPrompt, /反注水|不灌水|推进事态/);
+    assert.match(sysPrompt, /design_character/);
+    assert.match(sysPrompt, /拿到意外的|反常融入/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

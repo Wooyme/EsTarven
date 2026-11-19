@@ -22,8 +22,9 @@ import { STORY_PRESET_IDS, type StoryPresetId } from './story/presets.ts';
 import type { GameWorkspace, ObservationEnvelope } from './workspace.ts';
 
 export interface TarvenPluginConfig {
-  wishAssistantIntervalActions?: number;
   observerTimeoutMs: number;
+  decisionModel?: string;
+  decisionTimeoutMs?: number;
   workspaceDirectory: string;
   personaCapsDirectory: string;
   storyPreset: { get(): StoryPresetId };
@@ -31,8 +32,16 @@ export interface TarvenPluginConfig {
 }
 
 export const Config = z.object({
-  wishAssistantIntervalActions: z.number().step(1).min(1).default(5).description('愿望助手两次提议之间至少间隔的正文玩家行动数'),
   observerTimeoutMs: z.number().min(1).default(600000).description('Observer 超时毫秒数'),
+  decisionModel: z
+    .string()
+    .default('google/gemini-decision-1')
+    .description('OpenRouter Decisions API 默认决策模型 ID'),
+  decisionTimeoutMs: z
+    .number()
+    .min(500)
+    .default(10000)
+    .description('决策判定模型超时毫秒数'),
   workspaceDirectory: z.string().required(),
   personaCapsDirectory: z.string().required(),
   storyPreset: z
@@ -43,7 +52,7 @@ export const Config = z.object({
       z.const(STORY_PRESET_IDS[3]),
     ])
     .default(STORY_PRESET_IDS[0])
-    .description('叙述预设。全年龄：说书人、搭子。成人向：夜谈、放肆。保存后从下一轮对话生效。')
+    .description('叙述预设。全年龄：AI助手、搭子。成人向：AI助手、成熟姐姐。保存后从下一轮对话生效。')
     .volatile(),
   models: z
     .object(
@@ -87,7 +96,6 @@ export interface SessionBinding {
   chapterId?: string;
   phase: GamePhase;
   isSummarySession?: boolean;
-  isWishAssistant?: boolean;
 }
 
 export interface AgentRunTarget {
@@ -140,8 +148,8 @@ export interface ConsultationReviewGatePort {
     chapterId: string;
     parentSessionId: string;
     callId: string;
-    worldContext: string;
-    roleInStory: string;
+    gender: string;
+    ageRange: string;
     subjectId?: string;
     constraints?: string;
     operationSeq?: number;
@@ -174,7 +182,24 @@ export interface TarvenHostRuntime {
   resolveSession(sessionId: string): SessionBinding;
   tryResolveSession(sessionId: string): SessionBinding | undefined;
   getAgentByRole(role: ModelRole): TarvenAgent;
-  checkWishAssistant?(sessionId: string): Promise<void>;
+  onPlayerInput?(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId: string;
+    playerInput: string;
+  }): Promise<void> | void;
+  onAgentOutput?(params: {
+    gameId: string;
+    chapterId: string;
+    sessionId: string;
+    playerInput: string;
+    assistantText: string;
+    latestSeq: number;
+    advancedFlowInTurn: boolean;
+  }): Promise<void> | void;
+  peekStoryMicroAnchor?(gameId: string, chapterId: string): string | undefined;
+  clearStoryMicroAnchor?(gameId: string, chapterId: string): void;
+  onChapterArchived?(gameId: string, chapterId: string, summaryHint?: string): Promise<void> | void;
   scheduleFlowObserverTimeout?(params: {
     gameId: string;
     chapterId: string;
@@ -356,9 +381,13 @@ export abstract class TarvenAgent {
   }
 
   /**
-   * Spawn a one-shot managed subagent execution with dedicated `cwd`, timeout, and clean disposal.
-   * Uses `ctx.subagents.startActivation` when `parentSessionId` resolves to a live `Agent`,
-   * and falls back cleanly to `ctx.agents.create` + `agentPresets.mount` when no live parent is open.
+   * Spawn a one-shot managed background subagent with dedicated `cwd`, timeout, and clean disposal.
+   *
+   * Uses `ctx.subagents.startActivation(..., { delivery: 'caller' })` whenever `parentSessionId`
+   * resolves to a live `Agent` so the subagent is registered in the parent's `subagent/catalog`
+   * (visible in DSH WebUI) while NEVER triggering DSH `notifySettlement` back into StoryAgent.
+   * Falls back cleanly to standalone `ctx.agents.create` when no live parent is open or `ctx.subagents`
+   * is unavailable.
    */
   async runOneShotSubagent<TStructured = unknown>(
     params: SubagentSpawnParams,
@@ -377,11 +406,16 @@ export abstract class TarvenAgent {
       timeoutMs,
     );
 
-    const parent: Agent | undefined = params.parentSessionId ? ctx.agents?.get(params.parentSessionId) : undefined;
+    const agentsService = getOptionalService(ctx, 'agents');
+    const subagentsService = getOptionalService(ctx, 'subagents');
+    const defaultModelService = getOptionalService(ctx, 'agentDefaultModel');
+    const parent: Agent | undefined = params.parentSessionId
+      ? agentsService?.get?.(params.parentSessionId)
+      : undefined;
 
     try {
       signal.throwIfAborted();
-      if (parent && ctx.subagents) {
+      if (parent && subagentsService?.startActivation) {
         let activation: SubagentActivation | undefined;
         let disposal: Promise<void> | undefined;
         const cancel = () => {
@@ -390,8 +424,9 @@ export abstract class TarvenAgent {
           void disposal.catch(() => undefined);
         };
         try {
-          const fallbackModel = parent.model?.current?.() ?? ctx.agentDefaultModel?.currentSelection?.() ?? {};
-          const started: SubagentActivation = await ctx.subagents.startActivation({
+          const fallbackModel =
+            parent.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
+          const started: SubagentActivation = await subagentsService.startActivation({
             provider: 'spawn',
             parent,
             name: `${params.namePrefix}-${crypto.randomUUID().slice(0, 8)}`,
@@ -430,9 +465,10 @@ export abstract class TarvenAgent {
         }
       }
 
-      // Cold-parent fallback: create standalone scoped subagent directly via `ctx.agents.create`
+      // Cold-parent / headless fallback: create standalone scoped subagent directly via `ctx.agents.create`
       const childSessionId = crypto.randomUUID() as any;
-      const fallbackModel = ctx.agentDefaultModel?.currentSelection?.() ?? {};
+      const fallbackModel =
+        parent?.model?.current?.() ?? defaultModelService?.currentSelection?.() ?? {};
       let capturedStructured: TStructured | undefined;
       const handle = await ctx.agents.create({
         sessionId: childSessionId,
@@ -440,7 +476,6 @@ export abstract class TarvenAgent {
           cwd: params.cwd,
           origin: 'subagent',
           agentPreset: this.presetId,
-          ...(params.parentSessionId ? { parentSession: params.parentSessionId } : {}),
         },
         agentOptions: resolveModelRoute(host.config, this.role, fallbackModel),
         signal,
@@ -460,8 +495,9 @@ export abstract class TarvenAgent {
                 schema: { type: 'string' },
                 render: (_a: unknown, v: string) => [{ type: 'text', text: v }],
               },
-              async execute(args: unknown) {
+              async execute(args: unknown, exec: any) {
                 capturedStructured = args as TStructured;
+                exec?.concludeTurn?.();
                 return '已记录';
               },
             });

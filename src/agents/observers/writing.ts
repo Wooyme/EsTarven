@@ -2,23 +2,22 @@ import type { TarvenHostRuntime } from '../base.ts';
 import { ObserverAgent } from './base.ts';
 
 /**
- * Writing domain ObserverAgent: tracks preferences on prose style, sentence cadence, POV distance,
- * sensory detail density, and dialogue-to-narration balance.
+ * Writing domain ObserverAgent: tracks abstract, transferable preferences on prose style,
+ * sentence cadence, POV distance, and dialogue-to-narration balance.
  */
 export class WritingObserverAgent extends ObserverAgent {
   readonly role = 'writingObserver' as const;
   readonly presetId = 'tarven-writing-observer' as const;
   readonly domain = 'writing' as const;
-  readonly domainTitle = '文笔质感与叙述分寸';
+  readonly domainTitle = '文笔与表达';
 
   constructor(runtime: () => TarvenHostRuntime) {
     super(runtime);
   }
 
   override buildDomainGuidelines(): string {
-    return `## 观察重点（文笔与表达领域）
-- 关注玩家对文字详略、句式呼吸感、修辞克制或抒情程度、视角距离、动作神态白描与心理描写比例、对白口吻自然度的具体感受。
-- 识别玩家明显反感的文风习惯（如空洞套话、过度煽情、生硬网文腔、翻译腔或替玩家角色擅自做心理定论），并记录例外条件。
-- 将结论凝练为清晰可执行的写作分寸提示，保留具体适用语境（例如紧张对峙时宜短促利落、闲暇交谈时可留白舒缓）。`;
+    return `观察维度：叙事详略、句式呼吸、视角距离、白描与抒情比例、对白质感及反感的文风套路（如空洞排比、说教、替玩家做心理定论）。
+摘要演进：SUMMARY.md 预置了默认的去AI味文风基线；保留未被玩家反馈推翻的既有条目，仅按玩家真实偏好增补、改写或删去冲突项。
+正反示例：❌ 这段雨夜别写太多心理独白 → ✅ 高张力对峙忌长段内心总结，宜用短句动作与克制白描传递压迫感`;
   }
 }

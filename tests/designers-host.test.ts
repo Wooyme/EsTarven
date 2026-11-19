@@ -11,9 +11,9 @@ import {
   countEffectiveUnits,
 } from '../src/agents/designers/character.ts';
 import { assertConciseSceneProposal } from '../src/agents/designers/scene.ts';
-import { completedActionSeqs } from '../src/agents/story/wish-assistant.ts';
-import { TarvenService } from '../src/agents/registry.ts';
+import { PRESET_ROLE_BY_ID, TarvenService } from '../src/agents/registry.ts';
 import { writeFileAtomic } from '../src/agents/workspace.ts';
+import type { DecisionBatchRequest, DecisionDriver, DecisionVerdict } from '../src/decision/index.ts';
 import * as HostPlugin from '../src/index.ts';
 import { createSceneContextTool } from '../src/tools/designer-tools.ts';
 import {
@@ -33,6 +33,10 @@ function createMockHostEnvironment(options: {
   const emitter = new EventEmitter();
   const globalTools = new Map<string, { def: any; options?: any }>();
   const liveAgents = new Map<string, any>();
+  const persistedMeta = new Map<string, { cwd?: string; origin?: string; agentPreset?: string; parentSession?: string }>();
+  const createdStandaloneAgents: any[] = [];
+  const resumedAgentCalls: any[] = [];
+  const subagentStartCalls: any[] = [];
   const workspaces: { id: string; dir: string; name: string }[] = [];
   const registeredTypert: any[] = [];
 
@@ -113,8 +117,97 @@ function createMockHostEnvironment(options: {
     currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-default' }),
   };
 
+  function attachDriverCallbacks(
+    agent: any,
+    childId: string,
+    meta: { cwd?: string; origin?: string; agentPreset?: string; parentSession?: string },
+    signal?: AbortSignal,
+  ) {
+    let pending: Promise<void> = Promise.resolve();
+    agent.followup = (msg: any) => {
+      agent.sent.push({ message: msg, wakeup: true });
+      agent.session.append('user/message', msg);
+      if (options.subagentBehavior) {
+        pending = pending.then(() =>
+          options.subagentBehavior!({
+            childId,
+            cwd: meta.cwd,
+            agentPreset: meta.agentPreset,
+            meta,
+            prompt: msg?.content ?? [],
+            agent,
+            signal,
+          }),
+        );
+      }
+    };
+    agent.send = (msg: any, _target?: string, wakeup?: boolean) => {
+      agent.sent.push({ message: msg, wakeup: Boolean(wakeup) });
+      agent.session.append('user/message', msg);
+      if (wakeup && options.subagentBehavior) {
+        pending = pending.then(() =>
+          options.subagentBehavior!({
+            childId,
+            cwd: meta.cwd,
+            agentPreset: meta.agentPreset,
+            meta,
+            prompt: msg?.content ?? [],
+            agent,
+            signal,
+          }),
+        );
+      }
+    };
+    agent.whenIdle = async () => {
+      await pending;
+    };
+  }
+
   rawCtx.agents = {
     get: (id: string) => liveAgents.get(id),
+    async create(spec: any) {
+      const childId = spec.sessionId ?? `standalone-${Math.random().toString(36).slice(2, 10)}`;
+      const meta = {
+        cwd: spec.meta?.cwd,
+        origin: spec.meta?.origin,
+        agentPreset: spec.meta?.agentPreset,
+        ...(spec.meta?.parentSession ? { parentSession: spec.meta.parentSession } : {}),
+      };
+      const agent = registerMockAgent(childId, meta);
+      persistedMeta.set(childId, meta);
+      if (typeof spec.setup === 'function') {
+        await spec.setup(agent.ctx);
+      }
+      attachDriverCallbacks(agent, childId, meta, spec.signal);
+      createdStandaloneAgents.push({ childId, spec, agent });
+      return {
+        agent,
+        dispose: async () => {
+          liveAgents.delete(childId);
+        },
+      };
+    },
+    async resume(spec: any) {
+      resumedAgentCalls.push(spec);
+      let existing = liveAgents.get(spec.resumeSessionId);
+      const savedMeta = persistedMeta.get(spec.resumeSessionId);
+      if (!existing && !savedMeta) {
+        throw new Error(`Session ${spec.resumeSessionId} not found`);
+      }
+      if (!existing && savedMeta) {
+        existing = registerMockAgent(spec.resumeSessionId, savedMeta);
+      }
+      if (typeof spec.setup === 'function') {
+        await spec.setup(existing.ctx);
+      }
+      attachDriverCallbacks(existing, spec.resumeSessionId, savedMeta ?? existing.session.header, spec.signal);
+      return {
+        agent: existing,
+        dispose: async () => {
+          liveAgents.delete(existing.id);
+        },
+      };
+    },
   };
 
   rawCtx.subagents = {
@@ -122,15 +215,45 @@ function createMockHostEnvironment(options: {
     interrupt(sessionId: string) {
       this.interruptCalls.push(sessionId);
     },
+    async sendMessage() {
+      throw new Error('Tarven must NEVER call ctx.subagents.sendMessage (avoids DSH restoreTarget -> delivery: parent)');
+    },
     async startActivation(spec: any) {
+      subagentStartCalls.push(spec);
       const childId = spec.childId ?? `sub-${Math.random().toString(36).slice(2, 10)}`;
-      if (options.subagentBehavior) {
-        await options.subagentBehavior({ ...spec, childId });
+      const meta = {
+        cwd: spec.cwd,
+        origin: 'subagent' as const,
+        agentPreset: spec.agentPreset,
+        parentSession: spec.parent?.id,
+      };
+      const agent = registerMockAgent(childId, meta);
+      persistedMeta.set(childId, meta);
+      spec.parent?.session?.append?.('subagent/catalog', {
+        version: 3,
+        childId,
+        mode: 'continuable',
+        label: spec.label,
+        name: spec.name,
+      });
+      const role = spec.agentPreset ? PRESET_ROLE_BY_ID[spec.agentPreset] : undefined;
+      if (role && rawCtx.tarven?.getAgentByRole) {
+        const tarvenAgent = rawCtx.tarven.getAgentByRole(role);
+        await tarvenAgent.installPreset(agent.ctx);
       }
+      const runPromise = (async () => {
+        if (options.subagentBehavior) {
+          await options.subagentBehavior({ ...spec, childId, agent });
+        }
+        return { stopReason: 'completed', output: [], structured: spec.mockStructured };
+      })();
       return {
         childId,
-        result: Promise.resolve({ stopReason: 'completed', structured: spec.mockStructured }),
-        dispose: async () => {},
+        name: spec.name ?? childId,
+        result: runPromise,
+        dispose: async () => {
+          liveAgents.delete(childId);
+        },
       };
     },
   };
@@ -141,6 +264,7 @@ function createMockHostEnvironment(options: {
     const guards: any[] = [];
     const sections = new Map<string, () => string>();
     const contexts = new Map<string, () => string>();
+    const agentTools = new Map<string, any>();
     let selectedModel: { provider: string; model: string } | undefined;
 
     const session = {
@@ -162,9 +286,21 @@ function createMockHostEnvironment(options: {
       sections,
       contexts,
       steered: [] as any[],
+      sent: [] as { message: any; wakeup: boolean }[],
       steer(msg: any) {
         this.steered.push(msg);
       },
+      send(msg: any, _target?: string, wakeup?: boolean) {
+        this.sent.push({ message: msg, wakeup: Boolean(wakeup) });
+        session.append('user/message', msg);
+      },
+      followup(msg: any) {
+        this.sent.push({ message: msg, wakeup: true });
+        session.append('user/message', msg);
+      },
+      async whenIdle() {},
+      async interrupt() {},
+      cancel() {},
       model: {
         current: () => selectedModel ?? { provider: 'deepseek-official', model: 'session-current' },
         select(sel: { provider: string; model: string }) {
@@ -173,7 +309,24 @@ function createMockHostEnvironment(options: {
       },
       ctx: {
         on: rawCtx.on,
+        async plugin() {},
         tools: {
+          register(def: any) {
+            agentTools.set(def.name, def);
+            return () => agentTools.delete(def.name);
+          },
+          definitions() {
+            return [
+              { name: 'bash' },
+              { name: 'read' },
+              { name: 'write' },
+              { name: 'edit' },
+              { name: 'apply_patch' },
+              { name: 'web_search' },
+              ...[...globalTools.values()].map((x) => x.def),
+              ...[...agentTools.values()],
+            ];
+          },
           restrict(filter: any) {
             restrictions.push(filter);
             return () => {
@@ -198,6 +351,7 @@ function createMockHostEnvironment(options: {
           },
         },
       },
+      registeredTools: agentTools,
     };
     liveAgents.set(id, agent);
     return agent;
@@ -210,7 +364,7 @@ function createMockHostEnvironment(options: {
     models: {
       get: () => options.models ?? {},
     },
-    storyPreset: { get: () => 'SFW·说书人' as const },
+    storyPreset: { get: () => 'SFW·AI助手' as const },
   };
 
   return {
@@ -219,6 +373,9 @@ function createMockHostEnvironment(options: {
     config,
     globalTools,
     liveAgents,
+    createdStandaloneAgents,
+    resumedAgentCalls,
+    subagentStartCalls,
     workspaces,
     registeredTypert,
     registerMockAgent,
@@ -271,12 +428,12 @@ test('CharacterDesignerAgent & SceneDesignerAgent enforce staging validation, ba
     service.workspace.writeCharacterProposal(game.gameId, 'r-char-1', {
       name: '周叙',
       gender: '男',
-      identity: '老街修表匠',
-      appearance: '戴细框眼镜，袖口整洁',
-      personality: '耐心温和',
-      affiliations: [],
+      ageRange: '30岁上下',
+      personality: '耐心、温和',
+      appearance: '清瘦、细框眼镜',
+      usualAttire: '浅灰棉布衬衫、袖口整洁',
+      dailyIdentity: '老街修表匠',
       content: '',
-      candidateKeywords: ['温和'],
       explorationKeywords: ['手艺人'],
       rationale: '贴合小镇氛围',
     });
@@ -310,8 +467,8 @@ test('CharacterDesignerAgent & SceneDesignerAgent enforce staging validation, ba
           gameId: game.gameId,
           chapterId: 'ch-1',
           parentSessionId: 's-1',
-          worldContext: '街口',
-          roleInStory: '店主',
+          gender: '女',
+          ageRange: '28岁上下',
         }),
       /角色灵感资料目录不可用/,
     );
@@ -344,25 +501,28 @@ test('ConsultationReviewGate handles retry (with synchronous Observer wait), acc
             `---
 name: 角色版本${generatedVersion}
 gender: 女
-affiliations: []
-candidateKeywords: ["干练"]
+ageRange: 28岁上下
 explorationKeywords: ["温和"]
 rationale: 测试提案
 ---
 
 # 角色版本${generatedVersion}
 
-## 身份与背景
+## 性格
 
-茶铺掌柜（第 ${generatedVersion} 版）
+- 说话爽利、记性极好
 
-## 外貌与穿搭
+## 外貌
 
-素色棉麻围裙
+- 眉眼清亮、短发利落
 
-## 性格与处事
+## 常穿的打扮
 
-说话爽利，记性极好
+- 素色棉麻围裙、浅灰布衫
+
+## 日常的身份
+
+- 茶铺掌柜（第 ${generatedVersion} 版）
 `,
           );
         } else if (spec.agentPreset === 'tarven-scene') {
@@ -416,8 +576,8 @@ ownerId: protagonist
       chapterId: chapter.id,
       parentSessionId: storyAgent.id,
       callId: 'call-char-1',
-      worldContext: '茶街偶遇',
-      roleInStory: '茶铺掌柜',
+      gender: '女',
+      ageRange: '28岁上下',
       signal: new AbortController().signal,
     });
 
@@ -494,6 +654,9 @@ ownerId: protagonist
     const rejectedResult = (await sceneReviewPromise) as any;
     assert.equal(rejectedResult.reviewStatus, 'rejected');
     assert.equal(service.workspace.listScenes(game.gameId).length, 0);
+    // CharacterDesigner (2 runs) + SceneDesigner (1 run) all register via startActivation with delivery: 'caller' for DSH WebUI visibility
+    assert.equal(env.subagentStartCalls.length, 3);
+    assert.ok(env.subagentStartCalls.every((c) => c.delivery === 'caller' && c.parent === storyAgent));
 
     await service.dispose();
   } finally {
@@ -526,25 +689,28 @@ test('ConsultationReviewGate exposes status: "generating" during both initial De
             `---
 name: 角色候选${generatedVersion}
 gender: 女
-affiliations: []
-candidateKeywords: ["干练"]
+ageRange: 26岁上下
 explorationKeywords: ["沉稳"]
 rationale: 生成态校验
 ---
 
 # 角色候选${generatedVersion}
 
-## 身份与背景
+## 性格
 
-港务局文书（第 ${generatedVersion} 版）
+- 言简意赅、做事稳妥
 
-## 外貌与穿搭
+## 外貌
 
-深蓝呢绒短外套
+- 眉目沉静、中等身材
 
-## 性格与处事
+## 常穿的打扮
 
-言简意赅，做事稳妥
+- 深蓝呢绒短外套、帆布挎包
+
+## 日常的身份
+
+- 港务局文书（第 ${generatedVersion} 版）
 `,
           );
         }
@@ -577,8 +743,8 @@ rationale: 生成态校验
       chapterId: chapter.id,
       parentSessionId: storyAgent.id,
       callId: 'call-gen-1',
-      worldContext: '码头登记',
-      roleInStory: '港务局文书',
+      gender: '女',
+      ageRange: '26岁上下',
       signal: new AbortController().signal,
     });
 
@@ -736,8 +902,11 @@ test('Host plugin entry, polymorphic 10-role registry, preset bridge, model rout
     assert.equal(env.registeredTypert.length, 1);
     assert.equal(Object.keys(env.registeredTypert[0].invocations).length, TARVEN_RPC_METHODS.length);
 
-    // Every one of the 10 ModelRoles maps to a distinct polymorphic TarvenAgent instance
-    for (const role of Object.keys(MODEL_ROLES) as ModelRole[]) {
+    // Every agent ModelRole (all roles except direct-LLM `decision`) maps to a distinct polymorphic TarvenAgent instance
+    const agentRoles = (Object.keys(MODEL_ROLES) as ModelRole[]).filter((r) => r !== 'decision');
+    assert.equal(agentRoles.includes('direction'), true);
+    assert.equal('wishAssistant' in MODEL_ROLES, false);
+    for (const role of agentRoles) {
       const agentObj = service.getAgentByRole(role);
       assert.equal(agentObj.role, role);
       assert.equal(typeof (service as any)[TARVEN_RPC_METHODS[0]], 'function');
@@ -950,28 +1119,28 @@ test('CharacterDesignerAgent & SceneDesignerAgent isolate writing preferences fr
             `---
 name: 程墨
 gender: 男
-affiliations: []
-candidateKeywords: ["沉静"]
+ageRange: 25岁上下
 explorationKeywords: ["手艺人"]
 rationale: 修钟学徒短词条
 ---
 
 # 程墨
 
-## 身份与背景
+## 性格
 
-- 当下身份：钟表铺修表师 / 校验走时
-- 来历与隶属：本地学徒出身；独立从业
+- 沉静、专注、守时重诺
 
-## 外貌与穿搭
+## 外貌
 
-- 体态面貌：青年 / 清瘦 / 鼻梁浅痕
-- 衣着配饰：深灰亚麻工作衫、鹿皮工具袋
+- 青年、清瘦、鼻梁浅痕
 
-## 性格与处事
+## 常穿的打扮
 
-- 性情底色：沉静、专注
-- 言行分寸：语速平缓；守时重诺
+- 深灰亚麻工作衫、鹿皮工具袋
+
+## 日常的身份
+
+- 钟表铺修表师
 `,
           );
         } else if (spec.agentPreset === 'tarven-scene') {
@@ -1074,9 +1243,9 @@ ownerId: protagonist
 
     assert.equal(charRuntimeCtx, '');
     assert.equal(sceneRuntimeCtx, '');
-    assert.match(charSysPrompt, /能用词汇就用词汇/);
-    assert.match(charSysPrompt, /其次是短句/);
-    assert.match(charSysPrompt, /严禁使用长句描述/);
+    assert.match(charSysPrompt, /去文风、词汇优先/);
+    assert.match(charSysPrompt, /客观短词条/);
+    assert.match(charSysPrompt, /禁比喻抒情/);
     assert.match(sceneSysPrompt, /能用词汇就用词汇/);
     assert.match(sceneSysPrompt, /其次是短句/);
     assert.match(sceneSysPrompt, /严禁使用长句描述/);
@@ -1087,8 +1256,8 @@ ownerId: protagonist
       gameId: game.gameId,
       chapterId: chapter.id,
       parentSessionId: parentSession.id,
-      worldContext: '钟表铺早市',
-      roleInStory: '修表师',
+      gender: '男',
+      ageRange: '25岁上下',
     });
     await service.sceneDesigner.generateProposal({
       reviewId: 'r-iso-scene',
@@ -1193,25 +1362,28 @@ test('CharacterDesignerAgent & SceneDesignerAgent enforce vocabulary-first conci
       `---
 name: 梁秋水
 gender: 女
-affiliations: ["subj-guild"]
-candidateKeywords: ["干练"]
+ageRange: 30岁上下
 explorationKeywords: ["果决"]
 rationale: 货运管事
 ---
 
 # 梁秋水
 
-## 身份与背景
+## 性格
+
+- 干练、守信
+
+## 外貌
+
+- 高挑利落、右手虎口老茧
+
+## 常穿的打扮
+
+- 靛蓝短袄、牛皮护腕、铜哨
+
+## 日常的身份
 
 她自幼跟随老船工在烟波浩渺的江面上漂泊往来并独自撑起了整座临津北岸货栈的繁杂账目与船期调度
-
-## 外貌与穿搭
-
-- 衣着配饰：靛蓝短袄、牛皮护腕、铜哨
-
-## 性格与处事
-
-- 性情底色：干练、守信
 `,
     );
     assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /超长句|过长修饰分句/);
@@ -1226,25 +1398,28 @@ rationale: 货运管事
       `---
 name: 梁秋水
 gender: 女
-affiliations: ["subj-guild"]
-candidateKeywords: ["干练"]
+ageRange: 30岁上下
 explorationKeywords: ["果决"]
 rationale: 货运管事
 ---
 
 # 梁秋水
 
-## 身份与背景
-
-- 当下身份：北岸货栈管事 / 船期调度
-
-## 外貌与穿搭
-
-- 衣着配饰：靛蓝短袄、牛皮护腕
-
-## 性格与处事
+## 性格
 
 她说话向来简短有力，眼神里透着几分审视，遇事从不拖泥带水，对账目更是分毫不让
+
+## 外貌
+
+- 高挑利落
+
+## 常穿的打扮
+
+- 靛蓝短袄、牛皮护腕
+
+## 日常的身份
+
+- 北岸货栈管事
 `,
     );
     assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /多逗号连绵复句/);
@@ -1255,25 +1430,28 @@ rationale: 货运管事
       `---
 name: 梁秋水
 gender: 女
-affiliations: ["subj-guild"]
-candidateKeywords: ["干练"]
+ageRange: 30岁上下
 explorationKeywords: ["果决"]
 rationale: 货运管事
 ---
 
 # 梁秋水
 
-## 身份与背景
+## 性格
 
-- 当下身份：北岸货栈管事。早年随船跑江。如今专管大宗茶叶入库。
+- 干练、果决
 
-## 外貌与穿搭
+## 外貌
 
-- 衣着配饰：靛蓝短袄、牛皮护腕
+- 高挑利落
 
-## 性格与处事
+## 常穿的打扮
 
-- 性情底色：干练、果决
+- 靛蓝短袄、牛皮护腕
+
+## 日常的身份
+
+- 北岸货栈管事。早年随船跑江。如今专管大宗茶叶入库。
 `,
     );
     assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /多句连贯段落描写/);
@@ -1284,69 +1462,67 @@ rationale: 货运管事
       `---
 name: 梁秋水
 gender: 女
-affiliations: ["subj-guild"]
-candidateKeywords: ["干练"]
+ageRange: 30岁上下
 explorationKeywords: []
 rationale: 货运管事
 ---
 
 # 梁秋水
 
-## 身份与背景
+## 性格
 
-- 来历与隶属：隶属 subj-guild，参见 PROFILE.md
+- 干练
 
-## 外貌与穿搭
+## 外貌
 
-- 衣着配饰：靛蓝短袄
+- 高挑利落
 
-## 性格与处事
+## 常穿的打扮
 
-- 性情底色：干练
+- 靛蓝短袄
+
+## 日常的身份
+
+- 货栈管事，隶属 subj-guild，参见 PROFILE.md
 `,
     );
     assert.match(service.characterDesigner.validateTurnStop(charSub) ?? '', /不得包含内部文件名|不得暴露内部机器编号/);
 
-    // 1e. Accept valid vocabulary-first / `、` enumeration / short-clause proposal (including affiliations & natural names)
+    // 1e. Accept valid vocabulary-first 4-field proposal and promote cleanly
     writeFileAtomic(
       path.join(charStaging, 'PROPOSAL.md'),
       `---
 name: 梁秋水
 gender: 女
-affiliations: ["subj-guild"]
-candidateKeywords: ["干练", "重诺"]
+ageRange: 30岁上下
 explorationKeywords: ["冷面心热"]
 rationale: 水运管事特征词
 ---
 
 # 梁秋水
 
-## 身份与背景
+## 性格
 
-- 当下身份：北岸货栈大管事 / 船期与仓单核验
-- 来历与隶属：渔家出身；隶属临津漕帮
-- 当前处境：核对早船茶箱；与许岸交接货单
+- 干练、守信、外冷内热
+- 报数简短清晰；照顾学徒
 
-## 外貌与穿搭
+## 外貌
 
-- 体态面貌：三十上下 / 高挑利落 / 右手虎口老茧
-- 衣着配饰：靛蓝布短袄、牛皮护腕、黄铜船哨、腰挂木牌
+- 高挑利落、眉眼端正、右手虎口老茧
 
-## 性格与处事
+## 常穿的打扮
 
-- 性情底色：干练、守信、外冷内热
-- 言行分寸：报数简短清晰；按规章验货；照顾学徒
+- 靛蓝布短袄、牛皮护腕、黄铜船哨、腰挂木牌
 
-## 相关线索与物品
+## 日常的身份
 
-- 随身物品：三号仓黄铜钥匙（梁秋水本人保管 / 启闭茶仓）
-- 知晓情况：昨夜上游水涨延误两艘货船（临津漕帮哨船传讯）
+- 北岸货栈管事 / 船期与仓单核验
 `,
     );
     assert.equal(service.characterDesigner.validateTurnStop(charSub), undefined);
     const parsedChar = service.characterDesigner.parseProposal(game.gameId, charRev);
     assert.doesNotThrow(() => assertConciseCharacterProposal(parsedChar));
-    assert.deepEqual(parsedChar.affiliations, ['subj-guild']);
+    assert.equal(parsedChar.ageRange, '30岁上下');
     const promotedChar = service.workspace.promoteCharacterProposal(game.gameId, charRev, { charId: 'char-liang' });
     assert.equal(promotedChar.name, '梁秋水');
 
@@ -1644,6 +1820,12 @@ test('FlowDesignerAgent & flowWishSubmit compare emotional/logical arcs, enforce
     assert.equal(flow2.nodes[0]!.maxTurns, 3);
     assert.equal(flow2.currentNodeIndex, 0);
     assert.equal(flow2.turnCounter, 0);
+    assert.equal(env.subagentStartCalls.length, 2, 'FlowDesigner must register via startActivation(delivery: caller) for DSH UI visibility');
+    assert.ok(
+      env.subagentStartCalls.every(
+        (c) => c.agentPreset === 'tarven-flow' && c.delivery === 'caller' && c.parent === storySession,
+      ),
+    );
 
     await service.dispose();
   } finally {
@@ -1651,116 +1833,411 @@ test('FlowDesignerAgent & flowWishSubmit compare emotional/logical arcs, enforce
   }
 });
 
-test('wish assistant schedules chapter-local batches, resumes discussion and commits only the confirmed draft', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-wish-test-'));
+test('3-tier Direction -> Flow -> Story integration with Decision gating, quiet delta buffering, archive ARC_LEDGER, and zero SubAgent context pollution', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-3tier-host-test-'));
+  const capsDir = path.join(root, 'caps');
+  fs.mkdirSync(capsDir, { recursive: true });
+  fs.writeFileSync(path.join(capsDir, 'sample.md'), '茶馆账房，算盘轻快。\n', 'utf-8');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const launches: string[] = [];
+
+  const directionWakePrompts: string[] = [];
+  const flowPrompts: string[] = [];
+  let directionCalls = 0;
+
   const env = createMockHostEnvironment({
-    workspaceDir: root, personaCapsDir: root,
-    subagentBehavior: async spec => {
-      assert.equal(spec.agentPreset, 'tarven-wish-assistant');
-      assert.ok(spec.signal instanceof AbortSignal);
-      launches.push(spec.childId);
+    workspaceDir: path.join(root, 'ws'),
+    personaCapsDir: capsDir,
+    subagentBehavior: async (spec) => {
+      const promptText = (spec.prompt ?? []).map((b: any) => b.text ?? '').join('\n');
+      if (spec.agentPreset === 'tarven-direction-designer') {
+        directionCalls += 1;
+        directionWakePrompts.push(promptText);
+        const setDirTool = spec.agent.registeredTools.get('set_chapter_direction');
+        const setCueTool = spec.agent.registeredTools.get('set_stage_cue');
+        const keepDirTool = spec.agent.registeredTools.get('keep_direction');
+        assert.ok(setDirTool, 'DirectionDesignerAgent must register set_chapter_direction');
+        assert.ok(setCueTool, 'DirectionDesignerAgent must register set_stage_cue');
+        assert.ok(keepDirTool, 'DirectionDesignerAgent must register keep_direction');
+        if (directionCalls === 1) {
+          // Chapter init wake -> sets initial lead + replans flow + sets stage cue
+          await setDirTool.execute(
+            {
+              chapterLead: '沈雾',
+              leadAction: 'set',
+              relationshipArc: '与书店掌柜沈雾从旧书借阅试探走向默契互助',
+              curiosityHook: '夹在残本里的港务密电页脚指向今晚的渡船',
+              selfActualization: '主角独立还原残本编码并在夜渡前抢占先机',
+              freshnessNote: '首章采用旧书残页解谜切入',
+              directionBrief: '围绕沈雾与旧书密电推进初遇与合作，严禁原地寒暄',
+              replanFlow: true,
+            },
+            { agent: spec.agent },
+          );
+          await setCueTool.execute(
+            {
+              cue: '先让沈雾在柜台后抬眼点破残本页码缺失',
+              ttlTurns: 2,
+            },
+            { agent: spec.agent },
+          );
+        } else if (directionCalls === 2) {
+          // Lead shift wake -> switches lead to 苏晚 + replans flow
+          await setDirTool.execute(
+            {
+              chapterLead: '苏晚',
+              leadAction: 'switch',
+              relationshipArc: '顺应玩家转向，与码头调度员苏晚展开针锋相对的合作',
+              curiosityHook: '苏晚手中握有同批货船的真正舱单',
+              selfActualization: '主角以细致观察赢得苏晚认可并掌握夜航情报',
+              freshnessNote: '由书店查证转向码头实务谈判',
+              directionBrief: '主角已转向苏晚，围绕舱单核验推进本章后段',
+              replanFlow: true,
+            },
+            { agent: spec.agent },
+          );
+        } else {
+          // Flow completed wake -> keep current direction without forcing another replan
+          await keepDirTool.execute(
+            {
+              reason: '当前节点已完成，保持收束节奏等待归档',
+            },
+            { agent: spec.agent },
+          );
+        }
+      } else if (spec.agentPreset === 'tarven-flow') {
+        flowPrompts.push(promptText);
+        writeFileAtomic(
+          path.join(spec.cwd, 'PROPOSAL.md'),
+          `# 剧情流向节点方案
+
+## 剧情情绪比较
+
+- 顺应本章走向，保持克制而紧凑的悬念推进
+
+## 剧情逻辑比较
+
+- 先抛出关键物件细节，再引出正面对谈
+
+## 节点序列
+
+### [node-1] maxTurns: 3 | owners: 顾行, ${directionCalls === 1 ? '沈雾' : '苏晚'}
+
+${directionCalls === 1 ? 'FLOW_NODE_INIT_1：沈雾在柜台点出旧书缺页与渡船时刻的对应关系' : 'FLOW_NODE_SHIFT_1：苏晚展开货船舱单，提出以情报互换为条件'}
+`,
+        );
+      }
     },
   });
+
   const service = new TarvenService(env.ctx, env.config);
-  const ws = service.workspace;
-  const { gameId } = ws.createGame({});
-  const chapter = ws.createChapter(gameId, { kind: 'mainline' });
-  const story = env.registerMockAgent('wish-story');
-  ws.bindChapterSession(gameId, chapter.id, story.id);
-  let turn = 0;
-  function action(kind = 'user', reason = 'completed', rpcId?: string) {
-    const s = story.session;
-    s.append('turn/start', { turn: ++turn });
-    s.append('user/message', { source: { kind, rpcId }, content: [{ type: 'text', text: '继续走' }] });
-    s.append('assistant/message', { turn, message: { id: String(turn), content: [{ type: 'text', text: '她推开门。' }] } });
-    s.append('turn/end', { turn, reason: { kind: reason } });
-  }
-  action('tarven-chapter-opening');
-  action('user', 'completed', 'tarven-session-opening');
-  action('user', 'error');
-  for (let n = 0; n < 4; n++) action();
-  const events = story.session.snapshotEvents();
-  const lastInput = events.findLast((event: any) => event.type === 'user/message');
-  story.session.append('user/message', { source: { kind: 'tarven-rewind', fromSeq: lastInput.seq } });
-  assert.equal(completedActionSeqs(events).length, 3);
-  action();
-  assert.equal(completedActionSeqs(events).length, 4);
-  await service.checkWishAssistant(story.id);
-  assert.deepEqual(launches, []);
-  action();
-  await Promise.all([service.checkWishAssistant(story.id), service.checkWishAssistant(story.id)]);
-  assert.equal(launches.length, 1);
-  const child = env.registerMockAgent(launches[0]!, { origin: 'subagent', agentPreset: 'tarven-wish-assistant' });
-  const tools = service.wishAssistant.extraTools();
-  const publish = (ideas: string[]) => (tools.find(t => t.name === 'publish_wish_suggestions') as any)
-    .execute({ suggestions: ideas }, { agent: child });
-  const draft = (text: string) => (tools.find(t => t.name === 'save_wish_draft') as any).execute({ text }, { agent: child });
-  const view = () => service.wishAssistant.view(gameId, chapter.id);
-  await assert.rejects(publish(['甲', '乙', '丙', '丁']), /三个/);
-  await publish(['我想知道她为何推门。']);
-  assert.equal(view().unread, true);
-  service.wishAssistant.endTurn(child.id);
-  let refreshes = 0;
-  (env.ctx as any).subagents.sendMessage = async () => { refreshes++; };
-  for (let n = 0; n < 4; n++) action();
-  await service.checkWishAssistant(story.id);
-  assert.equal(refreshes, 0);
-  action();
-  await service.checkWishAssistant(story.id);
-  assert.equal(refreshes, 1);
-  await publish(['我想听她聊聊旧日的伙伴。']);
-  service.wishAssistant.endTurn(child.id);
-  assert.deepEqual(await service.wishAssistantOpen({ dshSessionId: story.id }), { childSessionId: child.id });
-  assert.equal(view().unread, false);
-  await draft('我想让她遇到旧友。');
-  const first = view().draft!;
-  await draft('我想让她给旧友写信。');
-  const confirm = (version: string) => service.wishAssistantConfirm({
-    dshSessionId: child.id, version, expectedActiveWishId: null,
-  });
-  await assert.rejects(confirm(first.version), /定稿已更新/);
-  const current = view().draft!;
-  service.flowDesigner.generateFlow = async () => { throw new Error('设计失败'); };
-  await assert.rejects(confirm(current.version), /设计失败/);
-  assert.deepEqual(view().draft, current);
-  service.flowDesigner.generateFlow = async input => {
-    input.beforePromote!();
-    return ws.writeChapterFlow(gameId, chapter.id, {
-      wishId: 'wish-test', wish: input.wish, status: 'active', createdAt: new Date().toISOString(),
-      wishStartSeq: input.wishStartSeq!, lastDesignSeq: input.lastDesignSeq!, currentNodeIndex: 0,
-      turnCounter: 0, designVersion: 1, emotionalComparison: '怀念', logicalComparison: '想要重逢',
-      nodes: [{ id: 'node-1', ownerNames: ['她'], maxTurns: 3, summary: '她寄出信。' }],
-    });
+  service.installHostHooks();
+
+  // Inject deterministic mock DecisionDriver so tests don't make network calls
+  let paddingScore = 0;
+  let triggerLeadShift = false;
+  let triggerNodeReached = false;
+  const mockDriver: DecisionDriver = {
+    name: 'mock-decision-driver',
+    isAvailable: () => true,
+    async evaluateBatch(request: DecisionBatchRequest) {
+      const verdicts: Record<string, DecisionVerdict> = {};
+      for (const [id, question] of Object.entries(request.questions)) {
+        if (id === 'lead_shift' && question.type === 'choice') {
+          if (triggerLeadShift && Object.hasOwn(question.criteria, 'char-suwan')) {
+            verdicts[id] = {
+              type: 'choice',
+              choice: 'char-suwan',
+              probabilities: { 'char-suwan': 0.92, stay_current: 0.05, none: 0.03 },
+              probability: 0.92,
+              confidence: 0.92,
+            };
+          } else {
+            verdicts[id] = {
+              type: 'choice',
+              choice: 'stay_current',
+              probabilities: { stay_current: 0.92, none: 0.08 },
+              probability: 0.92,
+              confidence: 0.92,
+            };
+          }
+        } else if (id === 'padding_check' && question.type === 'score') {
+          const probs = [0.01, 0.01, 0.01, 0.01];
+          probs[paddingScore] = 0.95;
+          verdicts[id] = {
+            type: 'score',
+            score: paddingScore,
+            probabilities: probs,
+            confidence: 0.95,
+          };
+        } else if (id === 'flow_node_reached' && question.type === 'noul') {
+          const prob = triggerNodeReached ? 0.91 : 0.08;
+          verdicts[id] = {
+            type: 'noul',
+            noul: prob,
+            value: prob >= 0.5,
+            confidence: 0.9,
+          };
+        } else if (question.type === 'noul') {
+          verdicts[id] = { type: 'noul', noul: 0.05, value: false, confidence: 0.95 };
+        }
+      }
+      return {
+        driver: 'mock-decision-driver',
+        model: 'mock-decision-1',
+        verdicts,
+        latencyMs: 1,
+      };
+    },
   };
-  await confirm(current.version);
-  assert.equal(view().draft, undefined);
-  assert.equal(ws.readChapterFlow(gameId, chapter.id)?.wish, current.text);
-  await assert.rejects(confirm(current.version), /定稿已更新/);
-  for (let n = 0; n < 4; n++) action();
-  ws.advanceChapterFlowNode(gameId, chapter.id);
-  await service.checkWishAssistant(story.id);
-  assert.equal(refreshes, 1);
-  action();
-  await service.checkWishAssistant(story.id);
-  assert.equal(refreshes, 2);
-  ws.updateChapter(gameId, chapter.id, ch => { ch.summarySessionId = 'archiving'; });
-  await assert.rejects(publish(['我想让她读回信。']), /无法使用/);
-  writeFileAtomic(path.join(ws.charactersDir(gameId), 'char-friend.md'), '# 旧友\n');
-  writeFileAtomic(path.join(ws.scenesDir(gameId), 'scene-home.md'), '# 老宅\n');
-  const other = ws.createChapter(gameId, {
-    kind: 'episode', characterIds: ['char-friend'], locationId: 'scene-home',
+  (service.decisionEngine as any).drivers = [mockDriver];
+
+  // Setup game, protagonist, 2 characters (`沈雾`, `苏晚`), and chapter 1
+  const { game } = await service.gamesCoCreateStart({ gameId: 'g-3tier' });
+  writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 盐港夜渡\n\n老码头与旧书店。\n');
+  writeFileAtomic(
+    path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+    '---\nrevision: 1\nname: 顾行\n---\n\n调查员。\n',
+  );
+  writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n雨夜推开旧书店木门。\n');
+  const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+
+  service.workspace.writeCharacterProposal(game.gameId, 'seed-c1', {
+    name: '沈雾',
+    gender: '女',
+    ageRange: '26岁上下',
+    personality: '克制、敏锐',
+    appearance: '黑框眼镜、瘦削',
+    usualAttire: '深褐针织开衫',
+    dailyIdentity: '旧书店掌柜',
+    content: '',
+    explorationKeywords: ['克制'],
+    rationale: '测试角色1',
   });
-  const secondStory = env.registerMockAgent('other-story');
-  ws.bindChapterSession(gameId, other.id, secondStory.id);
-  await service.checkWishAssistant(secondStory.id);
-  assert.equal(launches.length, 1);
-  const { childSessionId } = await service.wishAssistantOpen({ dshSessionId: secondStory.id });
-  assert.notEqual(childSessionId, child.id);
-  assert.equal(launches.length, 2);
-  const nextEnv = createMockHostEnvironment({ workspaceDir: root, personaCapsDir: root });
-  const restarted = new TarvenService(nextEnv.ctx, nextEnv.config);
-  assert.equal(restarted.resolveSession(child.id).isWishAssistant, true);
-  assert.deepEqual(restarted.wishAssistant.view(gameId, chapter.id), view());
+  service.workspace.promoteCharacterProposal(game.gameId, 'seed-c1', { charId: 'char-shenwu' });
+
+  service.workspace.writeCharacterProposal(game.gameId, 'seed-c2', {
+    name: '苏晚',
+    gender: '女',
+    ageRange: '28岁上下',
+    personality: '干练、警觉',
+    appearance: '利落短发',
+    usualAttire: '藏青防风外套',
+    dailyIdentity: '码头夜航调度员',
+    content: '',
+    explorationKeywords: ['干练'],
+    rationale: '测试角色2',
+  });
+  service.workspace.promoteCharacterProposal(game.gameId, 'seed-c2', { charId: 'char-suwan' });
+
+  const storySession = env.registerMockAgent('sess-3tier-story', { cwd: root });
+  env.emitter.emit('agent/created', { agent: storySession });
+  await service.bind({ dshSessionId: storySession.id, gameId: game.gameId, chapterId: chapter.id });
+
+  const appendTurn = (turn: number, userText: string, assistantText: string) => {
+    storySession.session.append('turn/start', { turn });
+    storySession.session.append('user/message', {
+      content: [{ type: 'text', text: userText }],
+      source: { kind: 'user' },
+    });
+    storySession.session.append('assistant/message', {
+      turn,
+      message: { id: `m-3t-${turn}`, role: 'assistant', content: [{ type: 'text', text: assistantText }] },
+    });
+    storySession.session.append('turn/end', { turn, reason: { kind: 'completed' } });
+  };
+
+  // 1. Turn 1 `onAgentOutput` -> no CHAPTER_DIRECTION yet -> wakes DirectionDesigner (`chapter_init`) -> replans Flow!
+  appendTurn(1, '我把雨伞立在门边，走向书店柜台。', '沈雾抬头看了一眼你手里的旧抄本。');
+  await service.onAgentOutput({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+    playerInput: '我把雨伞立在门边，走向书店柜台。',
+    assistantText: '沈雾抬头看了一眼你手里的旧抄本。',
+    latestSeq: storySession.session.snapshotEvents().at(-1)?.seq ?? 0,
+    advancedFlowInTurn: false,
+  });
+
+  assert.equal(directionCalls, 1);
+  assert.equal(flowPrompts.length, 1);
+  // Wake 1 DirectionDesigner + Tier-2 FlowDesigner both register in Story's subagent/catalog with delivery: 'caller'
+  assert.equal(env.subagentStartCalls.length, 2);
+  assert.equal(env.subagentStartCalls[0].agentPreset, 'tarven-direction-designer');
+  assert.equal(env.subagentStartCalls[0].delivery, 'caller');
+  assert.equal(env.subagentStartCalls[0].parent, storySession);
+  assert.equal(env.subagentStartCalls[1].agentPreset, 'tarven-flow');
+  assert.equal(env.subagentStartCalls[1].delivery, 'caller');
+  assert.equal(env.subagentStartCalls[1].parent, storySession);
+
+  const dir1 = service.workspace.readChapterDirection(game.gameId, chapter.id);
+  assert.ok(dir1);
+  assert.equal(dir1.chapterLead, '沈雾');
+  const chState1 = service.workspace.readDirectionChannelState(game.gameId, chapter.id);
+  assert.equal(chState1.activeCue?.cue, '先让沈雾在柜台后抬眼点破残本页码缺失');
+  const flow1 = service.workspace.readChapterFlow(game.gameId, chapter.id);
+  assert.ok(flow1);
+  assert.match(flow1.nodes[0]!.summary, /FLOW_NODE_INIT_1/);
+
+  // StoryAgent's `@D0` pull block surfaces the new direction + stage cue + active flow node
+  const d0AfterInit = service.storyAgent.buildRuntimeContext({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+  });
+  assert.match(d0AfterInit, /沈雾/);
+  assert.match(d0AfterInit, /FLOW_NODE_INIT_1/);
+  assert.match(d0AfterInit, /先让沈雾在柜台后抬眼点破残本页码缺失/);
+
+  // 2. Turn 2 quiet turn + padding_check = 2 -> does NOT wake DirectionDesigner (buffers 0-token delta), sets ephemeral micro-anchor!
+  paddingScore = 2;
+  appendTurn(2, '我把抄本放在桌面上。', '雨点敲打窗玻璃，店里灯影微微晃动。');
+  await service.onAgentOutput({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+    playerInput: '我把抄本放在桌面上。',
+    assistantText: '雨点敲打窗玻璃，店里灯影微微晃动。',
+    latestSeq: storySession.session.snapshotEvents().at(-1)?.seq ?? 0,
+    advancedFlowInTurn: false,
+  });
+
+  assert.equal(directionCalls, 1, 'Quiet turn must buffer delta without waking DirectionDesigner LLM');
+  const microAnchor = service.peekStoryMicroAnchor(game.gameId, chapter.id);
+  assert.ok(microAnchor);
+  assert.match(microAnchor!, /推进节奏|实质/);
+  const d0WithAnchor = service.storyAgent.buildRuntimeContext({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+  });
+  assert.match(d0WithAnchor, /\[本轮纠偏\]/);
+  service.clearStoryMicroAnchor(game.gameId, chapter.id);
+  assert.equal(service.peekStoryMicroAnchor(game.gameId, chapter.id), undefined);
+
+  // 3. Player shifts focus to 苏晚 (`onPlayerInput` + `lead_shift` verdict) -> wakes DirectionDesigner & switches lead + replans Flow!
+  paddingScore = 0;
+  triggerLeadShift = true;
+  await service.onPlayerInput({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+    playerInput: '我合上抄本，直接转身去码头调度室找苏晚核对今晚的货船舱单。',
+  });
+
+  assert.equal(directionCalls, 2);
+  assert.equal(flowPrompts.length, 2);
+  const dir2 = service.workspace.readChapterDirection(game.gameId, chapter.id);
+  assert.equal(dir2?.chapterLead, '苏晚');
+  const flow2 = service.workspace.readChapterFlow(game.gameId, chapter.id);
+  assert.match(flow2?.nodes[0]?.summary ?? '', /FLOW_NODE_SHIFT_1/);
+
+  // 4. `onAgentOutput` with `flow_node_reached` -> Decision Layer automatically advances flow node to completed
+  triggerLeadShift = false;
+  triggerNodeReached = true;
+  appendTurn(3, '我推开调度室门把残本编号报给苏晚。', '苏晚摊开舱单，提出以旧书线索换取夜航船号。');
+  await service.onAgentOutput({
+    gameId: game.gameId,
+    chapterId: chapter.id,
+    sessionId: storySession.id,
+    playerInput: '我推开调度室门把残本编号报给苏晚。',
+    assistantText: '苏晚摊开舱单，提出以旧书线索换取夜航船号。',
+    latestSeq: storySession.session.snapshotEvents().at(-1)?.seq ?? 0,
+    advancedFlowInTurn: false,
+  });
+  assert.equal(service.workspace.readChapterFlow(game.gameId, chapter.id)?.status, 'completed');
+  assert.equal(directionCalls, 3, 'Completing the final flow node must wake DirectionDesigner with flow_completed');
+
+  // 5. Chapter archived -> appends chapter direction summary into ARC_LEDGER.md & disposes resident Direction session
+  await service.onChapterArchived(game.gameId, chapter.id, '顾行与苏晚达成夜航情报交换约定。');
+  const ledger = service.workspace.readArcLedger(game.gameId);
+  assert.equal(ledger.length, 1);
+  assert.match(ledger[0]!, /苏晚/);
+  // DirectionDesigner used startActivation ONCE (Wake 1) and resumed via ctx.agents.resume on Wake 2+ (ZERO sendMessage, ZERO duplicate catalog rows!)
+  const directionActivations = env.subagentStartCalls.filter((c) => c.agentPreset === 'tarven-direction-designer');
+  const flowActivations = env.subagentStartCalls.filter((c) => c.agentPreset === 'tarven-flow');
+  assert.equal(directionActivations.length, 1);
+  assert.equal(flowActivations.length, 2);
+  assert.ok(env.subagentStartCalls.every((c) => c.delivery === 'caller' && c.parent === storySession));
+  assert.equal(env.resumedAgentCalls.length, 1);
+  assert.equal(env.resumedAgentCalls[0].resumeSessionId, directionActivations[0].childId);
+  assert.equal(storySession.sent.length, 0);
+  assert.equal(storySession.steered.length, 0);
+
+  await service.dispose();
+});
+
+test('Fresh game automatically feeds default anti-AI-slop writing preference into StoryAgent and DecisionEngine style_check', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarven-default-writing-test-'));
+  const env = createMockHostEnvironment({
+    workspaceDir: path.join(root, 'ws'),
+    personaCapsDir: path.join(root, 'caps'),
+  });
+  const service = new TarvenService(env.ctx, env.config);
+
+  try {
+    service.installHostHooks();
+    const { game } = await service.gamesCoCreateStart({ gameId: 'g-default-writing' });
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'WORLD.md'), '# 青石渡口\n\n江南水乡旧渡口。\n');
+    writeFileAtomic(
+      path.join(service.workspace.worldDir(game.gameId), 'PROTAGONIST.md'),
+      '---\nrevision: 1\nname: 周宁\n---\n\n渡口茶摊伙计。\n',
+    );
+    writeFileAtomic(path.join(service.workspace.worldDir(game.gameId), 'OPENING.md'), '# 开篇情境\n\n清晨支起茶摊棚子。\n');
+    const { chapter } = await service.gamesConfirmCoCreation({ gameId: game.gameId });
+
+    // 1. StoryAgent automatically picks up the default anti-AI-slop writing preference
+    const storyContext = service.storyAgent.buildRuntimeContext({
+      gameId: game.gameId,
+      chapterId: chapter.id,
+    });
+    assert.match(storyContext, /行文与笔触倾向/);
+    assert.match(storyContext, /不是……而是……/);
+    assert.match(storyContext, /段尾总结升华/);
+
+    // 2. DecisionEngine (`style_check`) receives `writingPrefs` automatically on `onAgentOutput`
+    let capturedStyleState: Record<string, unknown> | undefined;
+    const mockStyleDriver: DecisionDriver = {
+      name: 'mock-style-driver',
+      isAvailable: () => true,
+      async evaluateBatch(request: DecisionBatchRequest) {
+        if ('style_check' in request.questions) {
+          capturedStyleState = request.state;
+        }
+        const verdicts: Record<string, DecisionVerdict> = {};
+        for (const [id, question] of Object.entries(request.questions)) {
+          if (id === 'style_check' && question.type === 'noul') {
+            verdicts[id] = { type: 'noul', noul: 0.91, value: true, confidence: 0.85 };
+          } else if (question.type === 'score') {
+            verdicts[id] = { type: 'score', score: 0, probabilities: [0.95, 0.02, 0.02, 0.01], confidence: 0.9 };
+          } else if (question.type === 'noul') {
+            verdicts[id] = { type: 'noul', noul: 0.05, value: false, confidence: 0.9 };
+          }
+        }
+        return { driver: 'mock-style-driver', model: 'mock-style-1', verdicts, latencyMs: 1 };
+      },
+    };
+    (service.decisionEngine as any).drivers = [mockStyleDriver];
+
+    const storySession = env.registerMockAgent('sess-default-writing', { cwd: root });
+    env.emitter.emit('agent/created', { agent: storySession });
+    await service.bind({ dshSessionId: storySession.id, gameId: game.gameId, chapterId: chapter.id });
+
+    await service.onAgentOutput({
+      gameId: game.gameId,
+      chapterId: chapter.id,
+      sessionId: storySession.id,
+      playerInput: '我拎起茶壶给客人添水。',
+      assistantText: '他眼里闪过一丝复杂，空气仿佛凝固了——这不仅是一杯茶，更是命运的序章。',
+      latestSeq: 2,
+      advancedFlowInTurn: false,
+    });
+
+    assert.ok(capturedStyleState, 'style_check should run automatically with default writingPrefs');
+    assert.match(String(capturedStyleState?.writingPrefs ?? ''), /句式自然平实/);
+    assert.match(String(capturedStyleState?.writingPrefs ?? ''), /模板化情绪贴标签/);
+    assert.match(service.peekStoryMicroAnchor(game.gameId, chapter.id) ?? '', /文笔偏好/);
+  } finally {
+    await service.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

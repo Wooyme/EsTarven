@@ -24,6 +24,7 @@ import {
   validateObserverDirectory,
   type ExtendedObserverAnalysis,
 } from '../src/agents/observers/index.ts';
+import { MAX_SUMMARY_BULLETS } from '../src/agents/observers/base.ts';
 import { GameWorkspace, writeFileAtomic } from '../src/agents/workspace.ts';
 import { OBSERVER_DOMAIN_READ_TOOLS, createObserverReadTools } from '../src/tools/observer-tools.ts';
 import { OBSERVER_DOMAINS, type ModelRole, type ObserverDomain } from '../src/ui/remote.ts';
@@ -42,7 +43,7 @@ function createTestHarness(options: {
     workspaceDirectory: root,
     personaCapsDirectory: root,
     models: { get: () => ({}) },
-    storyPreset: { get: () => 'SFW·说书人' },
+    storyPreset: { get: () => 'SFW·AI助手' },
   };
 
   let runtimeRef!: TarvenHostRuntime;
@@ -158,16 +159,66 @@ test('All 5 ObserverAgent subclasses configure role, presetId, cwd, timeout, sch
       assert.equal('characterHypotheses' in (schema.properties ?? {}), domain === 'character');
     }
 
-    // PlotObserverAgent prompt must strictly forbid foreshadowing / multi-chapter planning
+    for (const domain of OBSERVER_DOMAINS) {
+      const prompt = h.domainAgents[domain].buildSystemPrompt();
+      // XML semantic isolation (<role>, <rules>, <output>)
+      assert.match(prompt, /<role>[\s\S]+<\/role>/);
+      assert.match(prompt, /<rules>[\s\S]+<\/rules>/);
+      assert.match(prompt, /<output>[\s\S]+<\/output>/);
+
+      // Compact prompt budget: ~400–650 Chinese-char sweet spot
+      const cjkCount = (prompt.match(/[\u4e00-\u9fff]/g) ?? []).length;
+      assert.ok(
+        cjkCount >= 400 && cjkCount <= 650,
+        `${domain} observer prompt CJK length ${cjkCount} should be within [400, 650]`,
+      );
+
+      // 4-Axis Abstraction Mandate & "abstract != highbrow" clarification
+      assert.match(prompt, /情绪的/);
+      assert.match(prompt, /美感的/);
+      assert.match(prompt, /文学的/);
+      assert.match(prompt, /逻辑的/);
+      assert.match(prompt, /抽象不等于高雅/);
+      assert.match(prompt, /低俗爽点/);
+      assert.match(prompt, /8～10 条/);
+
+      // Crisp 1-line Bad->Good contrast on domains that provide domain examples
+      if (domain !== 'plot') {
+        assert.match(prompt, /❌ .+ → ✅ .+/);
+      }
+
+      // Must NOT encourage scene-specific / single-turn concreteness
+      assert.equal(
+        /聚焦当下情境体验|聚焦玩家对\*\*单幕与当下情境\*\*|具体条件|具体感受|具体适用语境|具体元素/.test(prompt),
+        false,
+        `${domain} observer prompt must not contain scene-specific concreteness phrasing`,
+      );
+    }
+
+    // PlotObserverAgent prompt must forbid multi-chapter planning/foreshadowing
     const plotPrompt = h.domainAgents.plot.buildSystemPrompt();
     assert.equal(/悬念铺垫|开篇铺垫期/.test(plotPrompt), false);
-    assert.match(plotPrompt, /严禁总结或建议长线主线规划/);
-    assert.match(plotPrompt, /不要求、不建议任何多章节长线规划或埋设伏笔/);
+    assert.match(plotPrompt, /不规划多章长线或埋设伏笔/);
+    assert.match(plotPrompt, /严禁规划多章主线或埋设远期伏笔/);
 
     // CharacterObserverAgent prompt must distinguish appearance vs personality
     const charPrompt = h.domainAgents.character.buildSystemPrompt();
+    assert.match(charPrompt, /外貌与穿搭假设/);
+    assert.match(charPrompt, /性格与内在特征假设/);
     assert.match(charPrompt, /appearance/);
     assert.match(charPrompt, /personality/);
+
+    // WritingObserverAgent prompt must instruct preserving non-conflicting default baseline entries
+    const writingPrompt = h.domainAgents.writing.buildSystemPrompt();
+    assert.match(writingPrompt, /保留未被玩家反馈推翻的既有条目/);
+    assert.match(writingPrompt, /保留与本次反馈不冲突的既有摘要条目/);
+
+    // Fresh game's writing observer dir passes validation and surfaces default preset in trailing context
+    assert.equal(validateObserverDirectory(h.workspace.observerDir('g1', 'writing')), undefined);
+    const initialTrailing = h.coordinator.buildTrailingPreferenceContext('g1');
+    assert.match(initialTrailing, /行文与笔触倾向/);
+    assert.match(initialTrailing, /句式自然平实/);
+    assert.equal(/SUMMARY\.md|PROFILE\.md|MEMORY\.md/.test(initialTrailing), false);
   } finally {
     await h.cleanup();
   }
@@ -197,12 +248,12 @@ test('Domain-scoped read-only observer tools enforce cwd game confinement and re
     h.workspace.writeCharacterProposal('g1', 'rev-c1', {
       name: '沈青',
       gender: '女',
-      identity: '渡口摆渡人',
-      appearance: '靛青短衣，袖口挽起',
+      ageRange: '二十五六岁',
       personality: '爽利干脆',
-      affiliations: [],
+      appearance: '黑发利落束起，眉眼明朗，常年吹江风晒出小麦色皮肤',
+      usualAttire: '靛青短衣，袖口挽起',
+      dailyIdentity: '渡口摆渡人',
       content: '',
-      candidateKeywords: ['爽利'],
       explorationKeywords: [],
       rationale: '日常人物',
     });
@@ -322,6 +373,15 @@ test('validateObserverDirectory & validateTurnStop reject empty SUMMARY.md, mach
     // Clean natural-language Markdown passes
     writeFileAtomic(path.join(plotDir, 'HYPOTHESES.md'), '# 待验证偏好假设\n\n- 可能偏爱对话中夹带具体生活动作\n');
     assert.equal(h.domainAgents.plot.validateTurnStop(fakeAgent), undefined);
+
+    // SUMMARY.md bullet cap enforced: 10 bullets pass, 11 bullets rejected
+    const tenBullets = Array.from({ length: MAX_SUMMARY_BULLETS }, (_, i) => `- 抽象偏好第${i + 1}条`).join('\n');
+    writeFileAtomic(path.join(plotDir, 'SUMMARY.md'), `# 当前偏好摘要\n\n${tenBullets}\n`);
+    assert.equal(validateObserverDirectory(plotDir), undefined);
+
+    const elevenBullets = Array.from({ length: MAX_SUMMARY_BULLETS + 1 }, (_, i) => `- 抽象偏好第${i + 1}条`).join('\n');
+    writeFileAtomic(path.join(plotDir, 'SUMMARY.md'), `# 当前偏好摘要\n\n${elevenBullets}\n`);
+    assert.match(validateObserverDirectory(plotDir) ?? '', /SUMMARY\.md 要点过多/);
   } finally {
     await h.cleanup();
   }
@@ -654,6 +714,112 @@ test('ObserverAgent cold-parent runOneShotSubagent mounts structured_output with
     const res = await h.coordinator.processFeedback(fb);
     assert.equal(res.updatedSummary, true);
     assert.match(h.workspace.readProfileMd('g1'), /冷启动完成的人物偏好/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('ObserverAgent uses ctx.subagents.startActivation with delivery: "caller" when parent Story Agent is live (visible in DSH WebUI, zero notifySettlement)', async () => {
+  const h = createTestHarness();
+  try {
+    h.workspace.createGame({ gameId: 'g1', title: 'UI可见性与隔离测试' });
+    const cwd = h.workspace.observerDir('g1', 'plot');
+    let capturedActivationSpec: any;
+    let createCalled = false;
+    let parentFollowupCalled = false;
+    let parentSteerCalled = false;
+    let disposed = false;
+
+    const liveStoryParent: any = {
+      id: 'story-sess-live',
+      model: {
+        current: () => ({ provider: 'openrouter', model: 'deepseek/deepseek-v3.2' }),
+      },
+      followup: () => {
+        parentFollowupCalled = true;
+      },
+      steer: () => {
+        parentSteerCalled = true;
+      },
+    };
+
+    (h.runtime.ctx as any).subagents = {
+      async startActivation(spec: any) {
+        capturedActivationSpec = spec;
+        writeFileAtomic(
+          path.join(cwd, 'SUMMARY.md'),
+          '# 当前偏好摘要\n\n- 冲突余波忌琐碎收尾拖节奏，留一两处强视觉残象即速切下一推动点。\n',
+        );
+        return {
+          childId: 'sub-plot-obs-live-1',
+          name: spec.name,
+          result: Promise.resolve({
+            stopReason: 'completed',
+            output: [],
+            structured: {
+              judgment: 'dislike',
+              conclusionSummary: '冲突余波忌琐碎清点拖慢节奏',
+              actualKeywords: ['节奏紧凑', '强视觉残象'],
+              applicableConditions: ['冲突余波与转场'],
+              counterExamples: ['逐项清点物品'],
+              uncertainty: 'low',
+              hypothesisFeature: '冲突后快切推进',
+              alternativeExplanations: [],
+              questionsToTest: [],
+            },
+          }),
+          dispose: async () => {
+            disposed = true;
+          },
+        };
+      },
+    };
+
+    (h.runtime.ctx as any).agents = {
+      get: (id: string) => (id === 'story-sess-live' ? liveStoryParent : undefined),
+      async create() {
+        createCalled = true;
+        throw new Error('Live-parent Observer should use ctx.subagents.startActivation instead of ctx.agents.create');
+      },
+    };
+
+    const fb = h.workspace.recordFeedback({
+      gameId: 'g1',
+      uiEntry: 'message_plot',
+      target: { type: 'story_message', id: 'msg-1' },
+      domain: 'plot',
+      polarity: 'dislike',
+      freeText: '冲突刚停时一直在捡哨子和果子，太拖节奏了',
+    });
+
+    const res = await h.coordinator.processFeedback(fb, { parentSessionId: 'story-sess-live' });
+    assert.equal(res.updatedSummary, true);
+    assert.equal(res.nativeSessionId, 'sub-plot-obs-live-1');
+    assert.equal(createCalled, false);
+    assert.equal(parentFollowupCalled, false);
+    assert.equal(parentSteerCalled, false);
+    assert.equal(disposed, true);
+
+    // Must register in Story's subagent/catalog via startActivation with delivery: 'caller'
+    assert.ok(capturedActivationSpec);
+    assert.equal(capturedActivationSpec.provider, 'spawn');
+    assert.equal(capturedActivationSpec.parent, liveStoryParent);
+    assert.equal(capturedActivationSpec.delivery, 'caller');
+    assert.equal(capturedActivationSpec.cwd, cwd);
+    assert.equal(capturedActivationSpec.agentPreset, 'tarven-plot-observer');
+    assert.match(capturedActivationSpec.name, /^plot-observer-[0-9a-f]{8}$/);
+    assert.ok(capturedActivationSpec.outputSchema);
+
+    // Inherits parent model read-only as fallback when observer route is unset
+    assert.deepEqual(capturedActivationSpec.agentOptions, {
+      provider: 'openrouter',
+      model: 'deepseek/deepseek-v3.2',
+    });
+
+    // Task prompt reinforces 4-axis abstraction & SUMMARY.md bullet cap at @D0 tail
+    const capturedPromptText = capturedActivationSpec.prompt.map((b: any) => b.text ?? '').join('\n');
+    assert.match(capturedPromptText, /情绪的\/美感的\/文学的\/逻辑的/);
+    assert.match(capturedPromptText, /SUMMARY\.md 不超过 10 条/);
   } finally {
     await h.cleanup();
   }

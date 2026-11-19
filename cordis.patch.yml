@@ -1,14 +1,15 @@
 - insert:
-    - id: tarven-wish-assistant-preset
+    - id: tarven-direction-designer-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: tarven-wish-assistant
-        name: 愿望助手
+        id: tarven-direction-designer
+        name: 剧情走向设计师
+        description: 在后台持续把握本章核心人物与剧情走向，协调中层流向节点与微调提示
         plugins:
-          - id: tarven-wish-assistant-agent
+          - id: tarven-direction-designer-agent
             name: dsh-tarven-plugin/preset
             config:
-              role: wishAssistant
+              role: direction
     - id: tarven-archive-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

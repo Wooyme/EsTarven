@@ -85,7 +85,7 @@ export const ALL_METADATA_LEAK_CATEGORIES: readonly MetadataLeakCategory[] =
  */
 export const METADATA_LEAK_PATTERNS: Readonly<Record<MetadataLeakCategory, RegExp>> = {
   internal_filename:
-    /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|PROPOSAL|DIRECTION|WORLD|PROTAGONIST|OPENING|CHAPTER|GAME|REVIEW|AGENT|ARCHIVE_DRAFT|FLOW|FLOW_SUMMARY)\.md\b|\b(?:events|turns|text-snapshots)\.jsonl\b|\bsource-[A-Za-z0-9_-]{4,}\.(?:txt|jsonl)\b|(?:subjects|characters|scenes|settings|flow)\/[A-Za-z0-9_.*-]+\.md\b/i,
+    /\b(?:PROFILE|HYPOTHESES|MEMORY|SUMMARY|PROPOSAL|DIRECTION|WORLD|PROTAGONIST|OPENING|CHAPTER|GAME|REVIEW|AGENT|ARCHIVE_DRAFT|FLOW|FLOW_SUMMARY|CHAPTER_DIRECTION|ARC_LEDGER)\.md\b|\b(?:events|turns|text-snapshots)\.jsonl\b|\bCHANNEL_STATE\.json\b|\bsource-[A-Za-z0-9_-]{4,}\.(?:txt|jsonl)\b|(?:subjects|characters|scenes|settings|flow|direction)\/[A-Za-z0-9_.*-]+\.md\b/i,
   machine_id:
     /\b(?:evt|hyp|obs|turn|msg|char|subj|scene|setting|ch|rev|game|wish|node)-(?:[A-Za-z0-9_-]{3,}|\d[A-Za-z0-9_-]*)\b/i,
   hash_signature:

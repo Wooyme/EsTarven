@@ -15,6 +15,7 @@ import { resolveDshProfile, setupDshProfile } from '../src/agents/profile.ts';
 import { cleanNarrativeMarkdown, SafeMarkdown } from '../src/ui/markdown.tsx';
 import {
   MODEL_ROLES,
+  TARVEN_RPC_METHODS,
   type ConsultationReviewRow,
   type DashboardState,
   type TarvenRpcMap,
@@ -738,8 +739,6 @@ async function bootUiPlugin(options: {
     }),
     feedback: () => ({ accepted: true, feedbackEventId: 'evt-fb-1' }),
     preferenceCorrection: () => ({ ok: true, feedbackEventId: 'evt-pref-1' }),
-    wishAssistantOpen: () => ({ childSessionId: 'sess-wish' }),
-    wishAssistantConfirm: () => ({ wishId: 'wish-new', wish: '新愿望', status: 'active', createdAt: '2026-11-18' }),
     flowWishSubmit: (input) => ({
       wishId: 'wish-mock-1',
       wish: input.wish,
@@ -1303,6 +1302,47 @@ test('PreferencesView opens to long-term reading preferences during co-creation'
   }
 });
 
+test('PreferencesView renders default anti-AI-slop writing preset cleanly without internal jargon', async () => {
+  const { DEFAULT_PROFILE_MD, DEFAULT_WRITING_SUMMARY_MD } = await import('../src/agents/workspace.ts');
+  const dashboard = makeSampleDashboard();
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      state: () => ({
+        ...dashboard,
+        summaries: {
+          character: '# 当前偏好摘要\n',
+          plot: '# 当前偏好摘要\n',
+          world: '# 当前偏好摘要\n',
+          scene: '# 当前偏好摘要\n',
+          writing: DEFAULT_WRITING_SUMMARY_MD,
+        },
+        profileMd: DEFAULT_PROFILE_MD,
+      }),
+    },
+  });
+  try {
+    const prefSlot = env.registeredSlots
+      .get('conversation.view')!
+      .find((v) => v.options.id === 'tarven-preferences')!;
+    const tree = env.harness.mount(prefSlot.component, { sessionId: 'sess-play' });
+    await flushAsync();
+    tree.rerender();
+
+    tree.findButton('阅读偏好')!.props.onClick();
+    const ltText = tree.text();
+    assert.match(ltText, /文笔偏好/);
+    assert.match(ltText, /句式自然平实/);
+    assert.match(ltText, /模板化情绪贴标签/);
+    assert.match(ltText, /段尾总结升华/);
+    assert.equal(ltText.includes('SUMMARY.md'), false);
+    assert.equal(ltText.includes('PROFILE.md'), false);
+    assert.equal(ltText.includes('当前偏好摘要'), false);
+    tree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
 test('NewStoryPanel starts immediately with no modal when there are no old games', async () => {
   const emptyEnv = await bootUiPlugin({
     rpcHandlers: { gamesList: () => [] },
@@ -1376,10 +1416,11 @@ test('ConsultationCard hides private fields and ConsultationComposer submits acc
     output: {
       name: '莉赛尔',
       gender: '女',
-      identity: '港务局年轻记录员',
-      appearance: '浅麻色短发，随身携着防水皮封账册',
+      ageRange: '二十出头',
       personality: '条理分明，说话干脆',
-      affiliations: [],
+      appearance: '浅麻色短发，眼角带一点晒斑',
+      usualAttire: '浆洗发白的麻布衬衫配深蓝工装背带裤',
+      dailyIdentity: '港务局年轻记录员',
       content: '',
       // Ensure any extra leaked property on wire is never rendered
       ...({ candidateKeywords: ['PRIVATE_KW'], rationale: 'SECRET_RATIONALE' } as any),
@@ -1405,7 +1446,9 @@ test('ConsultationCard hides private fields and ConsultationComposer submits acc
 
     const cardText = cardTree.text();
     assert.match(cardText, /莉赛尔/);
+    assert.match(cardText, /二十出头/);
     assert.match(cardText, /港务局年轻记录员/);
+    assert.match(cardText, /深蓝工装背带裤/);
     assert.equal(cardText.includes('PRIVATE_KW'), false);
     assert.equal(cardText.includes('SECRET_RATIONALE'), false);
 
@@ -1661,10 +1704,24 @@ test('ModelSettings renders all model roles, refreshes catalog, and saves staged
     await flushAsync();
     pageTree.rerender();
 
-    assert.match(pageTree.text(), /SFW·说书人/);
+    const pageText = pageTree.text();
+    assert.match(pageText, /SFW·AI助手/);
+    assert.match(pageText, /全年龄：SFW·AI助手、SFW·搭子。成人向：NSFW·AI助手、NSFW·成熟姐姐。/);
+    assert.equal(MODEL_ROLES.direction, '剧情走向设计师');
+    assert.equal(MODEL_ROLES.decision, '决策判定模型');
+    assert.equal('wishAssistant' in MODEL_ROLES, false);
+    assert.equal((TARVEN_RPC_METHODS as readonly string[]).includes('wishAssistantOpen'), false);
+    assert.equal((TARVEN_RPC_METHODS as readonly string[]).includes('wishAssistantConfirm'), false);
+    assert.equal((TARVEN_RPC_METHODS as readonly string[]).includes('flowWishSubmit'), true);
+
     const rows = pageTree.findAll((n) => Boolean(n.props['data-role']));
     assert.equal(rows.length, Object.keys(MODEL_ROLES).length);
-    assert.ok(rows.some(row => row.props['data-role'] === 'wishAssistant'));
+    assert.ok(rows.some((row) => row.props['data-role'] === 'direction'));
+    assert.ok(rows.some((row) => row.props['data-role'] === 'decision'));
+    assert.equal(rows.some((row) => row.props['data-role'] === 'wishAssistant'), false);
+    assert.match(pageText, /剧情走向设计师/);
+    assert.match(pageText, /决策判定模型/);
+    assert.doesNotMatch(pageText, /CHAPTER_DIRECTION\.md|CHANNEL_STATE\.json|ARC_LEDGER\.md|FLOW\.md|PROFILE\.md/);
 
     // Open `coCreation` role dropdown and pick `deepseek-reasoner`
     const coCreationRow = rows.find((r) => r.props['data-role'] === 'coCreation')!;
@@ -1722,7 +1779,7 @@ test('ModelSettings shows the story preset above the model list and saves the ch
       status: 'ready',
       writable: true,
       revision: 4,
-      user: { storyPreset: 'NSFW·放肆', models: {} },
+      user: { storyPreset: 'NSFW·成熟姐姐', models: {} },
       value: {},
     },
   });
@@ -1737,17 +1794,17 @@ test('ModelSettings shows the story preset above the model list and saves the ch
     page.rerender();
 
     assert.match(page.text(), /叙述预设/);
-    assert.match(page.text(), /成人向：夜谈、放肆/);
+    assert.match(page.text(), /成人向：NSFW·AI助手、NSFW·成熟姐姐/);
     const presetRow = page.findByTestId('tarven-story-preset')!;
     const trigger = env.harness.mount(() => presetRow, {}).findAll((node) => node.type === 'button')[0]!;
-    assert.equal([trigger.props.children].flat().join(''), 'NSFW·放肆');
+    assert.equal([trigger.props.children].flat().join(''), 'NSFW·成熟姐姐');
     trigger.props.onClick();
     page.rerender();
 
-    const nightTalk = page.findAll(
-      (node) => node.props.role === 'menuitem' && node.props.children === 'NSFW·夜谈',
+    const nsfwAiHelper = page.findAll(
+      (node) => node.props.role === 'menuitem' && node.props.children === 'NSFW·AI助手',
     )[0]!;
-    nightTalk.props.onClick();
+    nsfwAiHelper.props.onClick();
     page.rerender();
 
     const save = page.findByTestId('settings-save-btn')!;
@@ -1758,7 +1815,7 @@ test('ModelSettings shows the story preset above the model list and saves the ch
     assert.equal(env.configMutations.length, 1);
     assert.equal(env.configMutations[0]!.expectedRevision, 4);
     assert.deepEqual(JSON.parse(JSON.stringify(env.configMutations[0]!.ops)), [
-      { op: 'set', path: ['storyPreset'], value: 'NSFW·夜谈' },
+      { op: 'set', path: ['storyPreset'], value: 'NSFW·AI助手' },
     ]);
     page.unmount();
   } finally {
@@ -1977,10 +2034,11 @@ test('ConsultationComposer & store publish PendingReviewInteraction immediately 
     const v1Output = {
       name: '温蒂',
       gender: '女',
-      identity: '灯塔守望学徒',
-      appearance: '粗织羊毛披肩与防风提灯',
+      ageRange: '十九岁左右',
       personality: '细心温和',
-      affiliations: [],
+      appearance: '微卷栗色长发，鼻梁架着细框眼镜',
+      usualAttire: '粗织羊毛披肩配厚实帆布工装裙',
+      dailyIdentity: '灯塔守望学徒',
       content: '',
     };
     currentRows = [{ ...currentRows[0]!, status: 'pending', output: v1Output }];
@@ -2039,6 +2097,76 @@ test('ConsultationComposer & store publish PendingReviewInteraction immediately 
 
     dockTree.unmount();
     cardTreeReady.unmount();
+    compTree.unmount();
+  } finally {
+    env.disposeAll();
+  }
+});
+
+test('TarvenUiController prioritizes pending review over generating sibling and ConsultationComposer displays target name & queue badge for concurrent reviews', async () => {
+  const rows: ConsultationReviewRow[] = [
+    {
+      id: 'rev-char-a',
+      gameId: 'g-1',
+      sessionId: 'sess-play',
+      callId: 'call-char-a',
+      tool: 'design_character',
+      version: 1,
+      status: 'generating',
+      output: null,
+      history: [],
+    },
+    {
+      id: 'rev-char-b',
+      gameId: 'g-1',
+      sessionId: 'sess-play',
+      callId: 'call-char-b',
+      tool: 'design_character',
+      version: 1,
+      status: 'pending',
+      output: {
+        name: '赫拉',
+        gender: '女',
+        ageRange: '二十五六岁',
+        personality: '- 冷静直接',
+        appearance: '- 深棕长发',
+        usualAttire: '- 暗红斗篷',
+        dailyIdentity: '- 边境驿站书记员',
+        content: '',
+      } as any,
+      history: [],
+    },
+  ];
+
+  const env = await bootUiPlugin({
+    rpcHandlers: {
+      consultationsState: () => rows.map((r) => structuredClone(r)),
+    },
+  });
+  try {
+    const dockSlot = env.registeredSlots.get('conversation.input.dock')![0]!;
+    const dockTree = env.harness.mount(dockSlot.component, { sessionId: 'sess-play' });
+    await flushAsync();
+    dockTree.rerender();
+
+    // Pending review #2 (`rev-char-b`) must be published ahead of still-generating #1 (`rev-char-a`)
+    const published = env.publishedInteractions.get('sess-play');
+    assert.ok(published);
+    assert.equal(published.review.id, 'rev-char-b');
+
+    const composerSlot = env.registeredSlots.get('conversation.composer')![0]!;
+    const compTree = env.harness.mount(composerSlot.component, {
+      sessionId: 'sess-play',
+      matched: composerSlot.options.select({ pendingInteraction: published }),
+    });
+    await flushAsync();
+    compTree.rerender();
+
+    assert.match(compTree.text(), /确认新登场人物设定：赫拉/);
+    assert.match(compTree.text(), /待确认 2 项/);
+    assert.equal(compTree.findButton('接受')!.props.disabled, false);
+
+    dockTree.unmount();
     compTree.unmount();
   } finally {
     env.disposeAll();
@@ -2525,12 +2653,14 @@ test('FlowWishModal & Toolbar/Dock entry support submitting and replacing chapte
     dockTree.rerender();
     toolbarTree.rerender();
 
-    // 1. Both Toolbar and DockBar show `许下心愿` button on active playing chapter
+    // 1. Both Toolbar and DockBar show `许下心愿` button on active playing chapter (and no WishAssistant button)
     const toolbarBtn = toolbarTree.findByTestId('tarven-flow-toolbar-btn');
     const dockWishBtn = dockTree.findByTestId('tarven-dock-wish-btn');
     assert.ok(toolbarBtn);
     assert.ok(dockWishBtn);
     assert.match(env.harness.mount(() => toolbarBtn, {}).text(), /许下心愿/);
+    assert.doesNotMatch(dockTree.text(), /愿望助手/);
+    assert.ok(dockTree.findButton('结束章节'));
 
     // 2. Click toolbar button -> opens Modal inside toolbarTree (and NOT inside dockTree)
     toolbarBtn.props.onClick();
@@ -2581,43 +2711,6 @@ test('FlowWishModal & Toolbar/Dock entry support submitting and replacing chapte
 
     dockTree.unmount();
     toolbarTree.unmount();
-  } finally {
-    env.disposeAll();
-  }
-});
-
-test('Wish assistant dock opens a continuable child and confirms the displayed replacement', async () => {
-  const dashboard = makeSampleDashboard();
-  dashboard.chapter!.wishAssistantSessionId = 'sess-wish';
-  dashboard.chapter!.activeWish = { wishId: 'wish-old', wish: '想见旧友', status: 'active', createdAt: '2026-11-18' };
-  dashboard.wishAssistant = { unread: true, suggestions: ['想收到旧友的信'], draft: { text: '想收到旧友的回信', version: 'v2' } };
-  const env = await bootUiPlugin({ rpcHandlers: { state: () => dashboard } });
-  try {
-    const dock = env.registeredSlots.get('conversation.input.dock')![0]!.component;
-    const main = env.harness.mount(dock, { sessionId: 'sess-play' });
-    await flushAsync();
-    main.rerender();
-    assert.doesNotMatch(main.text(), /想收到旧友的信/);
-    main.findButton('愿望助手有新提议')!.props.onClick();
-    await flushAsync();
-    assert.deepEqual(JSON.parse(JSON.stringify(env.openedSessions.at(-1))), {
-      childSessionId: 'sess-wish', parentSessionId: 'sess-play', mode: 'continuable',
-    });
-    const child = env.harness.mount(dock, { sessionId: 'sess-wish' });
-    await flushAsync();
-    child.rerender();
-    assert.match(child.text(), /想收到旧友的回信/);
-    assert.match(child.text(), /将替换当前心愿「想见旧友」/);
-    assert.equal(child.findButton('结束章节'), undefined);
-    child.findButton('许下这个愿望')!.props.onClick();
-    await flushAsync();
-    const confirm = env.rpcCalls.find(c => c.method === 'wishAssistantConfirm');
-    assert.deepEqual(JSON.parse(JSON.stringify(confirm?.input)), {
-      dshSessionId: 'sess-wish', version: 'v2', expectedActiveWishId: 'wish-old',
-    });
-    assert.equal(env.openedSessions.at(-1), 'sess-play');
-    main.unmount();
-    child.unmount();
   } finally {
     env.disposeAll();
   }

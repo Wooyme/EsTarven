@@ -13,27 +13,31 @@ import type { TranscriptTurnInput } from '../workspace.ts';
 import { createStoryTools } from '../../tools/story-tools.ts';
 import { readStoryPreset, renderStoryPreset } from './presets.ts';
 
-const STORY_SYSTEM_PROMPT = `你的职责是叙述互动故事，围绕当下的具体情境推进场景与人物互动。
+const STORY_SYSTEM_PROMPT = `<role>
+你是互动故事叙述者，围绕具体人物与眼前处境推进生动、克制、有推进感的正文。
+</role>
 
-创作与交互准则：
-1. 聚焦当下真实情境：细腻呈现眼前的环境声色、器物细节与在场人物的言行反应。不要做跨章节长线规划，不要预设剧情走向，也不要刻意埋设伏笔；无论玩家做出何种意料之外的举动，都顺着现场逻辑自然回应。
-2. 尊重玩家自主权：绝不替玩家角色发言、替玩家做决定或强行编写玩家的内心独白。不在正文末尾提供选择题、行动建议列表或引导检查项。
-3. 具名人物登场边界：
-   - 未具名路人或仅以日常职业相称的简短过场互动可直接叙述。
-   - 任何拥有个人姓名或专属称呼的新人物首次登场前，或需要将已有简单人物记录正式命名、展开独立性格与背景前，必须先调用 \`design_character\`。
-   - design_character会同时登记角色，这是保证记忆持久化的必须工作
-4. 场所移动与构思边界：
-   - 前往已建档的既有场所时，调用 \`enter_scene\`。
-   - 进入尚未建档的重要新场所时，调用 \`consult_scene\` 。
-   - enter_scene和consult_scene都是保证记忆持久化的必须工作。
-5. 按需查阅：历史章节纪要、事件记录或人物场所全文可通过 \`read_entity\`、\`read_subject\`、\`read_event_logs\`、\`read_chapter_archive\`、\`read_chapter_source\` 按需读取，以已确认的事实为准。
+<rules>
+1. 反注水（每轮必有实质推进）：每次回复必须交付新信息、关系变化、局势变动或人物主动抛钩；严禁空洞写景堆砌与段尾总结升华。
+2. 以「人」驱动四要素：
+   - 好奇心挂在人身上：借在场人物的言行自然展开线索，严禁告示牌式设定灌输。
+   - 互动与关系深化：强化与具体人物的对手戏、态度拉扯与情感变化。
+   - 自我实现舞台：递出让玩家借行动证明「我是/想成为什么样的人」的对手戏与处境。
+3. 尊重玩家自主权：绝不替玩家角色发言、做决定或强行编写内心独白；不在文末附选择题、行动建议列表或检查项。
+4. 具名新人物与反常融入：
+   - 未具名路人可直接叙述；任何具名新人物首次登场前，或需正式命名已有简单记录前，必须先调用 \`design_character\`（调用会自动完成登记持久化）。
+   - 调用 \`design_character\` 只需传入性别、大概年龄及必要的客观已知事实约束，严禁传剧情上下文或文风要求；拿到意外的「日常的身份/性格」时，保留角色原本底色，通过调整后续走势或补一句自然的前序契机让她融入现场。
+5. 场所与档案边界：前往已建档场所调 \`enter_scene\`，进入重要新场所调 \`consult_scene\`（二者保证记忆持久化）。历史纪要与详情通过 \`read_entity\`、\`read_subject\`、\`read_event_logs\`、\`read_chapter_archive\`、\`read_chapter_source\` 按需查阅。
 6. 设定底稿与正文文风隔离：
-   - 调用 \`design_character\` 与 \`consult_scene\` 时，参数仅限填写客观情境、人物定位、物理方位或已知事实约束。
-   - 设计工具返回的候选提案，以及上下文、\`enter_scene\`、\`read_entity\` 中的人物卡与场所档案，均为**去文风的直白结构化设定底稿**，仅提供客观事实、人物所属与往来关系、空间格局及感官要素。
-   - 撰写正式故事正文时，严禁照搬设定底稿的词条体或简短措辞，也绝不可被设定底稿的去文风表达带偏行文质感；必须将设定事实自然融入现场情境，完全依据玩家的「文笔/文风」偏好（本篇基调约定及「行文与笔触倾向」）进行文学化、风格化的叙事展开。
-7. 阶段性剧情流向节点：
-   - 当上下文中出现「当前阶段剧情流向节点」时，在充分尊重玩家当场行动与自主权的前提下，顺应现场逻辑与在场对象的主观能动性自然向该阶段情境过渡；严禁生硬强推剧情或替玩家做决定。
-   - 一旦判断正文中已自然达成该阶段情境目标，请立即调用 \`advance_flow_node\` 获取下一阶段节点。`;
+   - 调用 \`design_character\` 与 \`consult_scene\` 时，严禁向设计工具传入任何关于文风、文笔、句式长短或修辞偏好的要求。
+   - 工具与档案返回的人物卡与场所均为去文风的客观事实底稿；撰写正文时严禁照搬词条体，须依玩家文笔偏好与本篇基调自然展开。
+7. 阶段节点推进：上下文中出现「阶段节点」或「当前焦点」时，顺应现场逻辑与人物主观能动性自然过渡，达成后立即调用 \`advance_flow_node\`；严禁生硬强推或替玩家做决定。
+</rules>`;
+
+export function isBlockedSubagentMessage(message: any): boolean {
+  const kind = message?.source?.kind;
+  return kind === 'subagent-settled' || kind === 'agent-message';
+}
 
 /**
  * Extract structured message source metadata across user and developer session events.
@@ -222,18 +226,16 @@ export class StoryAgent extends TarvenAgent {
       .map((c) => ({ id: c.id, title: c.title, kind: c.kind }));
 
     const trailingPreferences = observers.buildTrailingPreferenceContext(gameId).trim();
-    const activeFlow = workspace.readChapterFlow(gameId, chapter.id);
-    const activeFlowNode =
-      activeFlow && activeFlow.status === 'active'
-        ? activeFlow.nodes[activeFlow.currentNodeIndex]
-        : undefined;
-    const flowNodeSection = activeFlowNode
-      ? [
-          '## 当前阶段剧情流向节点（达成后请调用 advance_flow_node）',
-          `- 阶段情境目标：${activeFlowNode.summary}`,
-          `- 关联对象：${activeFlowNode.ownerNames.join('、')}`,
-        ].join('\n')
-      : '';
+    const directionPull = workspace
+      .readStoryDirectionPullBlock(gameId, chapter.id, { consumeCue: false })
+      .trim();
+    const microAnchor = host.peekStoryMicroAnchor?.(gameId, chapter.id)?.trim();
+    const d0DirectionBlock = [
+      directionPull,
+      microAnchor ? `[本轮纠偏] ${microAnchor}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     return [
       worldMd,
@@ -247,9 +249,9 @@ export class StoryAgent extends TarvenAgent {
       archivedChapters.length > 0
         ? `已归档章节目录（使用 read_chapter_archive 或 read_event_logs 按需查阅）：${JSON.stringify(archivedChapters)}`
         : '',
-      flowNodeSection,
       directionMd && directionMd !== '# 本篇故事基调' ? directionMd : '',
       trailingPreferences,
+      d0DirectionBlock,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -265,7 +267,7 @@ export class StoryAgent extends TarvenAgent {
   prepareOpeningMessage(sessionId: string, events: readonly any[]): UserMessage | undefined {
     const host = this.runtime();
     const binding = host.tryResolveSession(sessionId);
-    if (!binding || binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+    if (!binding || binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
       return undefined;
     }
     const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
@@ -310,7 +312,7 @@ export class StoryAgent extends TarvenAgent {
         return;
       }
       const binding = host.tryResolveSession(session.id);
-      if (!binding || binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+      if (!binding || binding.phase !== 'playing' || !binding.chapterId || binding.isSummarySession) {
         return;
       }
 
@@ -373,11 +375,9 @@ export class StoryAgent extends TarvenAgent {
         .filter((e) => e?.type === 'user/message' && e?.data?.source?.kind === 'user')
         .at(-1)?.seq;
 
-      if (playerInput) {
-        void host.checkWishAssistant?.(session.id).catch((error) => {
-          ctx.logger.warn('愿望助手暂时无法提出建议', error);
-        });
-      }
+      // Consume passive stage-cue TTL and clear ephemeral Decision micro-anchor once per completed turn.
+      host.workspace.consumeStageCue(binding.gameId, binding.chapterId);
+      host.clearStoryMicroAnchor?.(binding.gameId, binding.chapterId);
 
       if (!advancedFlowInTurn) {
         const flowTick = host.workspace.incrementChapterFlowTurn(
@@ -393,6 +393,22 @@ export class StoryAgent extends TarvenAgent {
           });
         }
       }
+
+      if (host.onAgentOutput) {
+        void Promise.resolve(
+          host.onAgentOutput({
+            gameId: binding.gameId,
+            chapterId: binding.chapterId,
+            sessionId: session.id,
+            playerInput,
+            assistantText,
+            latestSeq: Number(event.seq ?? 0),
+            advancedFlowInTurn,
+          }),
+        ).catch((error) => {
+          ctx.logger?.warn?.('后台决策与走向协调失败', error);
+        });
+      }
     });
   }
 
@@ -406,24 +422,76 @@ export class StoryAgent extends TarvenAgent {
 
     if (!installedPreStepAgents.has(agent as object)) {
       installedPreStepAgents.add(agent as object);
-      agent.ctx.on('agent/pre-step', async (_payload: any, next: any) => {
+      agent.ctx.on('agent/pre-step', async (payload: any, next: any) => {
         const host = this.runtime();
         const binding = host.tryResolveSession(agent.session.id);
-        if (binding?.chapterId && !binding.isSummarySession && !binding.isWishAssistant) {
+        if (binding?.chapterId && !binding.isSummarySession) {
           const chapter = host.workspace.readChapter(binding.gameId, binding.chapterId);
           if (chapter.status !== 'playing' || chapter.summarySessionId) {
             return { kind: 'reject' as const };
           }
         }
+        const claimedMessages: UserMessage[] = Array.isArray(payload?.messages) ? payload.messages : [];
+        const stepNum: number | undefined = typeof payload?.step === 'number' ? payload.step : undefined;
+        // Fast-path: on step 1 (a brand-new turn), reject immediately when every claimed inbox message
+        // is a blocked subagent settlement/relay notice, BEFORE `next()` appends `runtime-context`.
+        if (
+          claimedMessages.length > 0 &&
+          claimedMessages.every((msg) => isBlockedSubagentMessage(msg)) &&
+          (stepNum === undefined || stepNum <= 1)
+        ) {
+          return { kind: 'reject' as const };
+        }
+
         const decision = await next();
-        if (decision.kind !== 'enter' || !binding?.chapterId || binding.isSummarySession || binding.isWishAssistant) {
+        if (decision.kind !== 'enter') {
           return decision;
+        }
+        // Defensively block any leaked subagent settlement or agent-message from entering Story
+        // session/LLM context or triggering unintended generation (even if `next()` appended `runtime-context`).
+        const rawMessages: UserMessage[] = Array.isArray(decision.messages) ? decision.messages : [];
+        const hadBlocked = rawMessages.some((msg) => isBlockedSubagentMessage(msg));
+        const safeMessages = rawMessages.filter((msg) => !isBlockedSubagentMessage(msg));
+        const hasTriggeringSafeMessage = safeMessages.some(
+          (msg: any) => msg?.source?.kind !== 'runtime-context',
+        );
+        if (hadBlocked && !hasTriggeringSafeMessage) {
+          if (stepNum !== undefined && stepNum > 1) {
+            return { ...decision, messages: [] };
+          }
+          return { kind: 'reject' as const };
+        }
+        if (!binding?.chapterId || binding.isSummarySession) {
+          return safeMessages.length === rawMessages.length
+            ? decision
+            : { ...decision, messages: safeMessages };
+        }
+        const playerInput = safeMessages
+          .filter((msg: any) => msg?.source?.kind === 'user')
+          .map((msg: any) => extractTextContent(msg?.content))
+          .join('\n')
+          .trim();
+        if (playerInput && host.onPlayerInput) {
+          void Promise.resolve(
+            host.onPlayerInput({
+              gameId: binding.gameId,
+              chapterId: binding.chapterId,
+              sessionId: agent.session.id,
+              playerInput,
+            }),
+          ).catch((error) => {
+            ctx.logger?.warn?.('玩家输入决策分流失败', error);
+          });
         }
         const openingMsg = this.prepareOpeningMessage(
           agent.session.id,
           agent.session.snapshotEvents?.() ?? [],
         );
-        return openingMsg ? { ...decision, messages: [openingMsg, ...decision.messages] } : decision;
+        return openingMsg
+          ? { ...decision, messages: [openingMsg, ...safeMessages] }
+          : safeMessages.length === rawMessages.length
+            ? decision
+            : { ...decision, messages: safeMessages };
       });
     }
 
