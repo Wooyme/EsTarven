@@ -25,7 +25,11 @@ import {
   type TavernPluginConfig,
 } from './base.ts';
 import {
+  CHARACTER_DIALOGUE_PRESET_ID,
+  CHARACTER_DIALOGUE_REVIEWER_PRESET_ID,
   CharacterDesignerAgent,
+  CharacterDialogueAgent,
+  CharacterDialogueReviewerAgent,
   DIRECTION_DESIGNER_PRESET_ID,
   DirectionDesignerAgent,
   SceneDesignerAgent,
@@ -61,6 +65,8 @@ const PRESET_ROLE_BY_ID: Readonly<Record<string, ModelRole>> = {
   [DIRECTION_DESIGNER_PRESET_ID]: 'direction',
   'tavern-archive': 'archive',
   'tavern-character': 'character',
+  [CHARACTER_DIALOGUE_PRESET_ID]: 'character',
+  [CHARACTER_DIALOGUE_REVIEWER_PRESET_ID]: 'characterDialogueReviewer',
   'tavern-scene': 'scene',
   'tavern-character-observer': 'characterObserver',
   'tavern-plot-observer': 'plotObserver',
@@ -111,8 +117,11 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
   private readonly submittingWishes = new Set<string>();
   readonly archiveAgent: ArchiveAgent;
   readonly characterDesigner: CharacterDesignerAgent;
+  readonly characterDialogueAgent: CharacterDialogueAgent;
+  readonly characterDialogueReviewer: CharacterDialogueReviewerAgent;
   readonly sceneDesigner: SceneDesignerAgent;
   readonly agentsByRole: Readonly<Record<Exclude<ModelRole, 'decision'>, TavernAgent>>;
+  private readonly presetAgentsById: Readonly<Record<string, TavernAgent>>;
 
   private readonly configuredTopLevelAgents = new Map<Agent, { key: string; dispose: () => void }>();
   private readonly saveDeletion: SaveDeletion;
@@ -130,6 +139,8 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
     this.directionDesigner = new DirectionDesignerAgent(getRuntime);
     this.archiveAgent = new ArchiveAgent(getRuntime);
     this.characterDesigner = new CharacterDesignerAgent(getRuntime);
+    this.characterDialogueAgent = new CharacterDialogueAgent(getRuntime);
+    this.characterDialogueReviewer = new CharacterDialogueReviewerAgent(getRuntime);
     this.sceneDesigner = new SceneDesignerAgent(getRuntime);
 
     const charObs = new CharacterObserverAgent(getRuntime);
@@ -144,12 +155,27 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
       archive: this.archiveAgent,
       direction: this.directionDesigner,
       character: this.characterDesigner,
+      characterDialogueReviewer: this.characterDialogueReviewer,
       scene: this.sceneDesigner,
       characterObserver: charObs,
       plotObserver: plotObs,
       worldObserver: worldObs,
       sceneObserver: sceneObs,
       writingObserver: writingObs,
+    };
+
+    this.presetAgentsById = {
+      [DIRECTION_DESIGNER_PRESET_ID]: this.directionDesigner,
+      'tavern-archive': this.archiveAgent,
+      'tavern-character': this.characterDesigner,
+      [CHARACTER_DIALOGUE_PRESET_ID]: this.characterDialogueAgent,
+      [CHARACTER_DIALOGUE_REVIEWER_PRESET_ID]: this.characterDialogueReviewer,
+      'tavern-scene': this.sceneDesigner,
+      'tavern-character-observer': charObs,
+      'tavern-plot-observer': plotObs,
+      'tavern-world-observer': worldObs,
+      'tavern-scene-observer': sceneObs,
+      'tavern-writing-observer': writingObs,
     };
 
     this.observers = new ObserverCoordinator(getRuntime);
@@ -204,6 +230,13 @@ export class TavernService extends TypertRemoteService implements TavernHostRunt
       throw new Error(`未知 Tavern Agent 角色：${String(role)}`);
     }
     return agent;
+  }
+
+  getPresetAgent(presetId: string | undefined, role: ModelRole): TavernAgent {
+    if (presetId && this.presetAgentsById[presetId]) {
+      return this.presetAgentsById[presetId]!;
+    }
+    return this.getAgentByRole(role);
   }
 
   tryResolveSession(sessionId: string): SessionBinding | undefined {

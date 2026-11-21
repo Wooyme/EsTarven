@@ -1,6 +1,15 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type { CharacterCard, CharacterProposal, DesignRevision } from '../../ui/remote.ts';
+import {
+  PROTOTYPE_SAMPLE_BATCH_SIZE,
+  PROTOTYPE_SAMPLE_MAX_ATTEMPTS,
+  PrototypeSampleTracker,
+  createCharacterPrototypeSamplerTool,
+} from '../../tools/designer-tools.ts';
 import {
   MAX_CHARACTER_CLAUSE_UNITS,
   MAX_CHARACTER_ENUM_ITEM_UNITS,
@@ -284,23 +293,58 @@ export interface CharacterDesignArgs {
 
 /**
  * Character Designer SubAgent (`tavern-character`).
- * Selects ONE concrete prototype from `personaCapsDirectory` via `bash` matching
- * `{ gender, ageRange, constraints }` (and avoiding `avoidList`), then strictly performs
- * translation, 4-field extraction, and minimal world-setting adaptation into `PROPOSAL.md`
- * without inventing original personas or blending multiple prototypes.
+ * Samples random prototype candidates via `sample_character_prototypes` (5 paths per call,
+ * up to 3 calls per session), reads them with `read` (with `bash` disabled), selects ONE
+ * concrete prototype, and strictly performs translation, 4-field extraction, and minimal
+ * world-setting adaptation into `PROPOSAL.md` without inventing original personas or
+ * blending multiple prototypes.
  */
 export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
   readonly role = 'character' as const;
   readonly presetId = 'tavern-character';
+  override readonly allowBashTool = false;
+  readonly sampleTracker = new PrototypeSampleTracker();
+
+  override extraTools(_ctx: Context): ToolDefinition[] {
+    return [createCharacterPrototypeSamplerTool(this.runtime, this.sampleTracker)];
+  }
+
+  override async installPreset(presetCtx: Context): Promise<void> {
+    await super.installPreset(presetCtx);
+    presetCtx.on('agent/created', ({ agent }) => {
+      agent.ctx.tools.guard((exec: any) => {
+        if (exec.name !== 'read') return undefined;
+        const rawPath =
+          typeof exec.arguments?.file_path === 'string'
+            ? exec.arguments.file_path
+            : typeof exec.arguments?.path === 'string'
+              ? exec.arguments.path
+              : '';
+        if (!rawPath.trim()) return undefined;
+        const capsDir = this.runtime().config.personaCapsDirectory;
+        if (!capsDir) return undefined;
+        const resolvedCaps = path.resolve(capsDir);
+        const cwd: string = (this.runtime().ctx as any).workingDirectory?.get?.(agent.session) ?? process.cwd();
+        const resolvedTarget = path.resolve(cwd, rawPath);
+        const relToCaps = path.relative(resolvedCaps, resolvedTarget);
+        const targetsCapsDir =
+          relToCaps === '' || (!relToCaps.startsWith('..') && !path.isAbsolute(relToCaps));
+        if (targetsCapsDir && !this.sampleTracker.isAllowedPath(agent.session.id, resolvedTarget)) {
+          return '禁止自行检索或读取未抽样的角色原型文档，请先调用 sample_character_prototypes 并仅读取工具返回的候选路径。';
+        }
+        return undefined;
+      });
+    });
+  }
 
   buildSystemPrompt(): string {
     return [
       '<role>',
-      '你是角色原型改编员。你从角色原型资料库（AniGamePersonaCaps）中挑选单个具体原型，仅做「翻译、截取、世界观适应」，整理为独立人物卡；严禁自己编写原创人设或拼凑多个原型。',
+      '你是角色原型改编员。你通过随机抽样工具获取候选原型路径，只能从抽样结果中挑选单个具体原型，仅做「翻译、截取、世界观适应」，整理为独立人物卡；严禁自行检索资料库、编写原创人设或拼凑多个原型。',
       '</role>',
       '',
       '<process>',
-      '1. 选取单个原型：用 bash 在资料库中抽样或按英文关键词检索（优先 `search/personality/human/` 与 `search/appearance/human/`，用 `shuf` 随机抽样或 `rg` 匹配后 `shuf`），阅读 `characters/` 下对应文档的 `## Description` 与 `### human` 段落（外貌不足时仅可补充参考 `Qwen2-VL-72B`，勿轻信 `7B` 推测），选定 1 个符合性别、大致年龄、已知事实约束且避开避撞清单的原型。',
+      `1. 随机抽样并选取单个原型：调用 \`sample_character_prototypes\` 随机抽取 ${PROTOTYPE_SAMPLE_BATCH_SIZE} 个角色文档路径（每次设计最多 ${PROTOTYPE_SAMPLE_MAX_ATTEMPTS} 次调用机会，每次会告知剩余次数）。用 \`read\` 工具阅读候选文档的 \`## Description\` 与 \`### human\` 段落（外貌不足时仅可补充参考 \`Qwen2-VL-72B\`，勿轻信 \`7B\` 推测）。只能从抽样返回的候选中选定 1 个符合性别、大致年龄、已知事实约束且避开避撞清单的原型；若当前批次均不合适且仍有剩余次数，可再次调用 \`sample_character_prototypes\`；若已用完最后一次机会仍无完全契合性别/年龄的候选，则从已抽到的候选中选性格与质感最鲜明的一个做最小必要适配。`,
       '2. 只做三件事：',
       '   - 翻译：把原型的性格、外貌（发色发型/脸型五官/身材肤色）、常穿的打扮、日常的身份自然直译为中文，忠实保留原型原有质感与具体细节，不加 AI 腔修饰、文艺排比或心理升华。',
       '   - 截取：仅截取上述四个维度，直接舍弃原作剧情剧透、复杂背景史、人际恩怨与技能表。',
@@ -308,7 +352,7 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
       '</process>',
       '',
       '<rules>',
-      '- 严禁原创与拼凑：全卡内容必须源自所选单个原型（及必要的世界观等价替换与已知事实约束），严禁杂糅多个原型或自行发挥。',
+      '- 严禁原创与拼凑：全卡内容必须源自所选单个抽样原型（及必要的世界观等价替换与已知事实约束），严禁杂糅多个原型或自行发挥。',
       `- 去文风、词汇优先：每节 2–5 条客观短词条（\`- 维度：词组 / 短句\`），单分句≤${MAX_CHARACTER_CLAUSE_UNITS}字、整句≤${MAX_CHARACTER_SENTENCE_UNITS}字、每节≤100字；禁比喻抒情、台词与心理描写。`,
       '- 零内部信息：正文与 frontmatter 不得出现内部编号、文件名、路径、原作名或系统术语；不修改当前目录外的文件。',
       '</rules>',
@@ -357,9 +401,14 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
 
   protected override validateAgentExecution(agent: Agent): string | undefined {
     const snapshot = (agent.session as { snapshotEvents?: () => readonly unknown[] }).snapshotEvents?.();
+    const samplerErr = validateRequiredToolCalls(snapshot, {
+      requiredAnyOf: ['sample_character_prototypes'],
+      message: '完成人物提案前，必须先调用 sample_character_prototypes 随机抽取候选原型。',
+    });
+    if (samplerErr) return samplerErr;
     return validateRequiredToolCalls(snapshot, {
-      requiredAnyOf: ['bash'],
-      message: '完成人物提案前，必须先使用 bash 工具在角色原型资料目录中检索或抽样并读取至少一条原型条目。',
+      requiredAnyOf: ['read'],
+      message: '完成人物提案前，必须使用 read 工具阅读至少一条抽样返回的角色原型文档。',
     });
   }
 
@@ -376,7 +425,7 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
     target: DesignTarget,
     revisions: readonly DesignRevision<CharacterProposal>[],
   ): Promise<CharacterProposal> {
-    const capsDir = this.assertPersonaCapsDirectory();
+    this.assertPersonaCapsDirectory();
     const ws = this.runtime().workspace;
     const cwd = this.resolveCwd(target);
 
@@ -403,7 +452,6 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
     const revisionNotes = formatRevisionNotes(revisions, (p) => p.name);
 
     const prompt = [
-      `角色原型资料库只读路径：${capsDir}`,
       `性别：${args.gender}`,
       `大致年龄：${args.ageRange}`,
       ...(args.constraints ? [`已知事实约束（仅限客观事实）：${args.constraints}`] : []),
@@ -422,15 +470,16 @@ export class CharacterDesignerAgent extends DesignerAgent<CharacterProposal> {
       ...(summaryBody ? [`玩家人物偏好摘要（选原型参考）：\n${summaryBody}`] : []),
       ...(hypothesesBody ? [`待验证人物偏好假设（选原型参考）：\n${hypothesesBody}`] : []),
       ...(revisionNotes ? [revisionNotes] : []),
-      '请先通过 bash 在角色原型资料库中选取并阅读 1 个具体原型文档（优先 `search/personality/human/` 与 `search/appearance/human/`），仅对该单个原型做「翻译、截取、世界观适应」，严禁原创或拼凑多个原型，再在当前工作目录写入严格包含四个章节的 `PROPOSAL.md`。',
+      `请先调用 \`sample_character_prototypes\` 随机抽取 ${PROTOTYPE_SAMPLE_BATCH_SIZE} 个候选原型路径（最多 ${PROTOTYPE_SAMPLE_MAX_ATTEMPTS} 次机会），用 \`read\` 阅读候选文档后只能从中选定 1 个具体原型，仅对该单个原型做「翻译、截取、世界观适应」，严禁原创或拼凑多个原型，再在当前工作目录写入严格包含四个章节的 \`PROPOSAL.md\`。`,
     ].join('\n\n');
 
-    await this.runPreset({
+    const run = await this.runPreset({
       parent: target.agent,
       label: `角色设计：${args.gender}·${args.ageRange.slice(0, 14)}`,
       cwd,
       prompt,
     });
+    this.sampleTracker.clear(run.childSessionId);
 
     return this.parseProposal(target.gameId, target.reviewId);
   }

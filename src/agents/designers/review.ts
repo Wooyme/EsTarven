@@ -30,7 +30,7 @@ export interface ProposalReview<P, R extends { id: string }> extends DesignTarge
   /** Player-facing Markdown of one proposal. */
   toMarkdown(proposal: P): string;
   /** Promote the accepted proposal into the live world and return the saved record. */
-  accept(proposal: P): R;
+  accept(proposal: P): Promise<R> | R;
 }
 
 export type ReviewOutcome<P, R> = DesignToolMeta<P> & { saved?: R };
@@ -90,7 +90,7 @@ export async function reviewProposal<P, R extends { id: string }>(
       }
 
       if (choice === ACCEPT && proposal !== undefined) {
-        const saved = review.accept(proposal);
+        const saved = await review.accept(proposal);
         if (feedback) {
           host.observers.enqueueFeedback(recordFeedback(review, 'like', saved.id, feedback), sessionId);
         }

@@ -140,6 +140,7 @@ export function promoteCharacterProposal(
     charId?: string;
     fromSubjectId?: string;
     expectedSubjectSnapshot?: SubjectRecord;
+    dialoguesMarkdown?: string;
   } = {},
 ): CharacterCard {
   const proposal = parseCharacterProposal(paths, gameId, reviewId);
@@ -161,11 +162,20 @@ export function promoteCharacterProposal(
   }
 
   const charId = assertSafeId(options.charId ?? `char-${crypto.randomUUID().slice(0, 8)}`, '人物 ID');
+  const dialoguesFile = path.join(paths.stagingDir(gameId, reviewId), 'DIALOGUES.md');
+  const rawDialogues =
+    options.dialoguesMarkdown !== undefined
+      ? options.dialoguesMarkdown.trim()
+      : fs.existsSync(dialoguesFile)
+        ? fs.readFileSync(dialoguesFile, 'utf-8').trim()
+        : '';
+
   const sections: [string, string][] = [
     ['性格', proposal.personality],
     ['外貌', proposal.appearance],
     ['常穿的打扮', proposal.usualAttire],
     ['日常的身份', proposal.dailyIdentity],
+    ...(rawDialogues ? ([['对白示例', rawDialogues]] as [string, string][]) : []),
   ];
 
   writeFileAtomic(

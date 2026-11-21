@@ -25,12 +25,37 @@
       config:
         id: tavern-character
         name: 角色设计
-        description: 根据故事情境与阅读偏好检索灵感并设计原创人物
+        description: 通过随机抽样选取原型并整理人物设定提案
         plugins:
           - id: tavern-character-agent
             name: dsh-tavern-plugin/preset
             config:
               role: character
+              presetId: tavern-character
+    - id: tavern-character-dialogue-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tavern-character-dialogue
+        name: 人物对白示例生成
+        description: 基于已确认的人物设定生成并修订 Plutchik 情绪轮与日常对白示例
+        plugins:
+          - id: tavern-character-dialogue-agent
+            name: dsh-tavern-plugin/preset
+            config:
+              role: character
+              presetId: tavern-character-dialogue
+    - id: tavern-character-dialogue-reviewer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tavern-character-dialogue-reviewer
+        name: 人物对白去 AI 味审核
+        description: 从多个维度审核人物对白示例的 AI 味并提出具体修改意见
+        plugins:
+          - id: tavern-character-dialogue-reviewer-agent
+            name: dsh-tavern-plugin/preset
+            config:
+              role: characterDialogueReviewer
+              presetId: tavern-character-dialogue-reviewer
     - id: tavern-scene-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

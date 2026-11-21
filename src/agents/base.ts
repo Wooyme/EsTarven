@@ -144,6 +144,7 @@ export interface TavernHostRuntime {
   resolveSession(sessionId: string): SessionBinding;
   tryResolveSession(sessionId: string): SessionBinding | undefined;
   getAgentByRole(role: ModelRole): TavernAgent;
+  getPresetAgent?(presetId: string | undefined, role: ModelRole): TavernAgent;
   onPlayerInput?(params: {
     gameId: string;
     chapterId: string;
@@ -213,6 +214,7 @@ export abstract class TavernAgent {
   abstract readonly presetId?: string;
   abstract readonly useBuiltinWorkspaceTools: boolean;
   abstract readonly sandboxMode: 'read-only' | 'workspace-write';
+  readonly allowBashTool: boolean = true;
   readonly maxValidationRetries: number = 3;
 
   constructor(protected readonly runtime: () => TavernHostRuntime) {}
@@ -252,7 +254,13 @@ export abstract class TavernAgent {
   protected applyToolMask(ctx: Context, agent: Agent, extraToolNames: readonly string[]): () => void {
     const allowed = new Set<string>(extraToolNames);
     if (this.useBuiltinWorkspaceTools) {
-      for (const name of this.sandboxMode === 'read-only' ? ['bash', 'read'] : BUILTIN_WORKSPACE_TOOL_NAMES) allowed.add(name);
+      const builtinNames =
+        this.sandboxMode === 'read-only'
+          ? (this.allowBashTool ? ['bash', 'read'] : ['read'])
+          : (this.allowBashTool
+              ? BUILTIN_WORKSPACE_TOOL_NAMES
+              : BUILTIN_WORKSPACE_TOOL_NAMES.filter((name) => name !== 'bash'));
+      for (const name of builtinNames) allowed.add(name);
     }
     const visibleInherited = ctx.tools
       .definitions(agent)
@@ -323,7 +331,9 @@ export abstract class TavernAgent {
    */
   async installPreset(presetCtx: Context): Promise<void> {
     if (this.useBuiltinWorkspaceTools) {
-      await presetCtx.plugin(BashTool, { enableRunInBackground: false, promoteOnTimeout: false });
+      if (this.allowBashTool) {
+        await presetCtx.plugin(BashTool, { enableRunInBackground: false, promoteOnTimeout: false });
+      }
       await presetCtx.plugin(FileTools, { readImage: false, applyPatch: true });
     }
     const extra = this.extraTools(presetCtx);
@@ -389,10 +399,18 @@ export abstract class TavernAgent {
     presetId: string,
     agentOptions: AgentOptions,
   ): Promise<PresetRunResult<S>> {
+    const rawPrefix =
+      presetId
+        .replace(/^tavern-/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+/, '')
+        .slice(0, 23)
+        .replace(/-+$/, '') || 'agent';
     const activation: SubagentActivation = await (this.runtime().ctx as any).subagents.startActivation({
       provider: 'spawn',
       parent,
-      name: `${presetId.replace(/^tavern-/, '')}-${crypto.randomUUID().slice(0, 8)}`,
+      name: `${rawPrefix}-${crypto.randomUUID().slice(0, 8)}`,
       label: run.label,
       cwd: run.cwd,
       agentPreset: presetId,

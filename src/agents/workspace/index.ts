@@ -328,6 +328,7 @@ export class GameWorkspace extends WorkspacePaths {
       charId?: string;
       fromSubjectId?: string;
       expectedSubjectSnapshot?: SubjectRecord;
+      dialoguesMarkdown?: string;
     } = {},
   ): CharacterCard {
     return promoteCharacterProposal(this, gameId, reviewId, options);

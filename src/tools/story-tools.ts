@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { TavernHostRuntime } from '../agents/base.ts';
 import type { CharacterDesignArgs, CharacterDesignerAgent } from '../agents/designers/character.ts';
+import {
+  CHARACTER_DIALOGUE_PRESET_ID,
+  generateAndReviewCharacterDialogues,
+  type CharacterDialogueAgent,
+  type CharacterDialogueReviewerAgent,
+} from '../agents/designers/character-dialogue.ts';
 import { reviewProposal, type DesignTarget } from '../agents/designers/review.ts';
 import type { SceneDesignArgs, SceneDesignerAgent } from '../agents/designers/scene.ts';
 import type { CharacterCard, CharacterProposal, DesignToolMeta, SceneCard, SceneProposal } from '../ui/remote.ts';
@@ -91,7 +97,7 @@ export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefiniti
   const designCharacter = defineTool({
     name: 'design_character',
     description:
-      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人无需调用），或需正式命名的简单人物记录生成独立人物卡（仅含性格、外貌、常穿的打扮、日常的身份）。只需传性别、大概年龄及必要的客观已知事实约束，严禁传入剧情上下文、世界背景或文风要求；若拿到与当前处境反差很大的「日常的身份/性格」，请保留其原本底色不磨平，通过调整后续走势或补一句自然的前序契机让她融入现场。',
+      '为即将首次登场的具名新人物（拥有个人姓名或专属称呼；未具名路人无需调用），或需正式命名的简单人物记录生成独立人物卡（含性格、外貌、常穿的打扮、日常的身份，以及确认后生成的日常与多种情绪对白示例）。只需传性别、大概年龄及必要的客观已知事实约束，严禁传入剧情上下文、世界背景或文风要求；若拿到与当前处境反差很大的「日常的身份/性格」，请保留其原本底色不磨平，通过调整后续走势或补一句自然的前序契机让她融入现场。',
     parameters: {
       gender: strParam('人物性别（如：女 / 男 / 未知）', true),
       ageRange: strParam('大概年龄段（如：二十岁出头 / 三十岁左右 / 少女 / 中年）', true),
@@ -141,10 +147,33 @@ export function createStoryTools(runtime: () => TavernHostRuntime): ToolDefiniti
         feedback: { domain: 'character', targetType: 'character' },
         design: (revisions) => designer.design(args, target, revisions),
         toMarkdown: (proposal) => designer.toMarkdown(proposal),
-        accept: (proposal) => {
+        accept: async (proposal) => {
+          let dialoguesMarkdown: string | undefined;
+          const dialogueAgent = host.getPresetAgent?.(
+            CHARACTER_DIALOGUE_PRESET_ID,
+            'character',
+          ) as CharacterDialogueAgent | undefined;
+          const reviewerAgent = host.getAgentByRole(
+            'characterDialogueReviewer',
+          ) as CharacterDialogueReviewerAgent | undefined;
+          if (dialogueAgent && reviewerAgent) {
+            try {
+              const generated = await generateAndReviewCharacterDialogues({
+                dialogueAgent,
+                reviewerAgent,
+                proposal,
+                target,
+                worldMd: host.workspace.readWorldMd(gameId),
+              });
+              dialoguesMarkdown = generated.dialoguesMarkdown;
+            } catch (error) {
+              (host.ctx as any).logger?.warn?.('人物对白示例生成或审核失败，已降级保存基础人物卡', error);
+            }
+          }
           const card = host.workspace.promoteCharacterProposal(gameId, target.reviewId, {
             fromSubjectId: args.subjectId,
             expectedSubjectSnapshot,
+            ...(dialoguesMarkdown ? { dialoguesMarkdown } : {}),
           });
           host.workspace.appendObservationEvent(gameId, {
             kind: 'Exposure',

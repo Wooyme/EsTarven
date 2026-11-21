@@ -230,6 +230,12 @@ importers:
         specifier: 4.6.6
         version: 4.6.6
     devDependencies:
+      '@deepseek-ai/dsh-agent-loop-testkit':
+        specifier: link:../deepseek-harness/packages/test-support/agent-loop-testkit
+        version: link:../deepseek-harness/packages/test-support/agent-loop-testkit
+      '@deepseek-ai/dsh-agent-team':
+        specifier: link:../deepseek-harness/packages/team/agent-team
+        version: link:../deepseek-harness/packages/team/agent-team
       '@deepseek-ai/dsh-api-gateway':
         specifier: link:../deepseek-harness/packages/api/gateway
         version: link:../deepseek-harness/packages/api/gateway
@@ -245,6 +251,15 @@ importers:
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: link:../deepseek-harness/packages/client/ui-slots
         version: link:../deepseek-harness/packages/client/ui-slots
+      '@deepseek-ai/dsh-session-persistence-jsonl':
+        specifier: link:../deepseek-harness/packages/session/session-persistence-jsonl
+        version: link:../deepseek-harness/packages/session/session-persistence-jsonl
+      '@deepseek-ai/dsh-subagent-spawn-in-process':
+        specifier: link:../deepseek-harness/packages/subagent/subagent-spawn-in-process
+        version: link:../deepseek-harness/packages/subagent/subagent-spawn-in-process
+      '@deepseek-ai/dsh-tool-agent-team':
+        specifier: link:../deepseek-harness/packages/team/tool-agent-team
+        version: link:../deepseek-harness/packages/team/tool-agent-team
       '@types/node':
         specifier: ^22.14.0
         version: 22.20.5
